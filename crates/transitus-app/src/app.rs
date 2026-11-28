@@ -435,8 +435,8 @@ pub struct App {
     system_motion: SystemMotion,
     /// The pulse of the application name's glow.
     glow: updates::GlowPulse,
-    /// The consent file state the Settings list was last read at; `None` before the first read.
-    allowed_scripts_seen: Option<automation::allowed_scripts::ConsentStamp>,
+    /// When the consent file is looked at for the Settings list, and what was read last.
+    allowed_scripts_watch: automation::allowed_scripts::ConsentWatch,
     /// Whether a timer is already out that polls a pending title bar name click again.
     name_click_timer: bool,
     /// Multi-line pastes under review, one popup in the window of each tab.
@@ -581,7 +581,8 @@ impl App {
 
     /// Reads the consent file again, off the UI thread, when the Settings window is open and the
     /// file changed since the list was read: an allow, a revoke in a Properties window or the
-    /// CLI all end here.
+    /// CLI all end here. The file is
+    /// looked at once per second at most, however many messages arrive.
     fn refresh_allowed_scripts(&mut self) -> Task<Message> {
         if self.settings_window().is_none() {
             return Task::none();
@@ -589,11 +590,12 @@ impl App {
         let Some(allowed) = self.automation.allowed_scripts() else {
             return Task::none();
         };
-        let stamp = allowed.stamp();
-        if self.allowed_scripts_seen == Some(stamp) {
+        if !self
+            .allowed_scripts_watch
+            .stale(std::time::Instant::now(), || allowed.stamp())
+        {
             return Task::none();
         }
-        self.allowed_scripts_seen = Some(stamp);
         Task::perform(allowed.read_off_thread(), Message::AllowedScriptsRead)
     }
 

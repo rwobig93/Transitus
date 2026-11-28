@@ -7,7 +7,7 @@
 //! so no other script's consent is touched. Nothing here records or widens a consent.
 
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use transitus_core::model::ScriptIdentity;
 use transitus_script::host::ScriptConsents;
@@ -25,6 +25,41 @@ pub struct AllowedScript {
 /// that is missing. Comparing two reads tells whether the list is stale without reading the
 /// file.
 pub type ConsentStamp = Option<(SystemTime, u64)>;
+
+/// Decides when the Settings list needs the consent file again. The app asks after every message,
+/// so the file is looked at no more than once per [`Self::INTERVAL`].
+#[derive(Debug, Default)]
+pub struct ConsentWatch {
+    seen: Option<ConsentStamp>,
+    checked: Option<Instant>,
+}
+
+impl ConsentWatch {
+    pub const INTERVAL: Duration = Duration::from_secs(1);
+
+    /// Whether the list must be read again: `stamp` is only called once the interval since the
+    /// last look has passed, and the answer is yes when it differs from the one read last.
+    pub fn stale(&mut self, now: Instant, stamp: impl FnOnce() -> ConsentStamp) -> bool {
+        if self
+            .checked
+            .is_some_and(|at| now.saturating_duration_since(at) < Self::INTERVAL)
+        {
+            return false;
+        }
+        self.checked = Some(now);
+        let stamp = stamp();
+        if self.seen == Some(stamp) {
+            return false;
+        }
+        self.seen = Some(stamp);
+        true
+    }
+
+    /// Forgets what was read, so the next look reads again at once.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
 
 /// Reads and revokes the consents of the scripts the user allowed.
 #[derive(Clone, Debug)]
@@ -195,6 +230,37 @@ mod tests {
             .collect();
         assert_eq!(listed, [second]);
         assert_ne!(allowed.stamp(), before, "the list is stale after a write");
+    }
+
+    #[test]
+    fn the_watch_looks_at_the_file_once_per_interval_and_reads_only_a_change() {
+        let start = Instant::now();
+        let mut watch = ConsentWatch::default();
+        let mut looks = 0;
+        let mut at = |watch: &mut ConsentWatch, offset: Duration, stamp: u64| {
+            watch.stale(start + offset, || {
+                looks += 1;
+                Some((SystemTime::UNIX_EPOCH, stamp))
+            })
+        };
+
+        assert!(at(&mut watch, Duration::ZERO, 1), "the first look reads");
+        assert!(
+            !at(&mut watch, Duration::from_millis(10), 2),
+            "too soon to look"
+        );
+        assert!(
+            !at(&mut watch, Duration::from_millis(999), 2),
+            "too soon to look"
+        );
+        assert!(!at(&mut watch, Duration::from_secs(1), 1), "unchanged");
+        assert!(at(&mut watch, Duration::from_secs(2), 2), "changed");
+        watch.reset();
+        assert!(
+            at(&mut watch, Duration::from_secs(2), 2),
+            "a reset reads at once"
+        );
+        assert_eq!(looks, 4, "the file is not looked at between intervals");
     }
 
     #[test]

@@ -588,8 +588,6 @@ pub(super) fn folder_view<'a>(folder: &FolderRow) -> Element<'a, Message> {
     .into()
 }
 
-/// The Import and export section: what it does and a button per mode, each saying why it is
-/// unavailable while its mode is.
 /// The card that says where the terminal input options, the remote action bar and the tab
 /// text went, with the button that opens them.
 pub(super) fn protocol_defaults_card<'a>() -> SectionCard<'a, Message> {
@@ -654,6 +652,8 @@ pub(super) fn about_card<'a>() -> SectionCard<'a, Message> {
         )
 }
 
+/// The Import and export section: what it does and a button per mode, each saying why it is
+/// unavailable while its mode is.
 pub(super) fn import_export_card<'a>() -> SectionCard<'a, Message> {
     let button = |direction: Direction, label: &'static str| {
         let available = direction.is_available();

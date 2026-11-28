@@ -3,7 +3,7 @@ name = "transitus-app"
 version.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Transitus terminal, serial, SSH, Telnet and RDP client (GUI)"
+description = "Transitus terminal and remote desktop client for SSH, Telnet, serial, RDP, VNC and file transfer (GUI)"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -54,7 +54,7 @@ name = "transitus"
 maintainer = "Rick Wobig <rickwobig93@gmail.com>"
 copyright = "2026, Rick Wobig and Transitus Contributors"
 license-file = ["../../LICENSE", "0"]
-extended-description = "Transitus is a terminal, serial, SSH, Telnet and RDP client."
+extended-description = "Transitus is a terminal and remote desktop client for SSH, Telnet, serial, RDP, VNC and file transfer."
 # $auto cannot resolve $ORIGIN for the bundled python-runtime, so its libraries are listed by hand.
 # Audited with readelf -d on python-build-standalone 3.12.14 (20260924, install_only_stripped,
 # 2026-10-18): besides glibc only _crypt links a system library (libcrypt.so.1); tcl/tk and the

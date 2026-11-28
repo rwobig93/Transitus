@@ -419,7 +419,7 @@ impl App {
             toolbar_focused: false,
             system_motion: SystemMotion::default(),
             glow: updates::GlowPulse::default(),
-            allowed_scripts_seen: None,
+            allowed_scripts_watch: Default::default(),
             name_click_timer: false,
             paste_reviews: PasteReviews::default(),
             pending_close: None,

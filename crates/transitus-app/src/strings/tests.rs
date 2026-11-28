@@ -750,3 +750,17 @@ fn the_sentence_case_scan_flags_a_title_case_label_only() {
     ));
     assert!(!flagged(r#"pub const NOTE_RUN: &str = "Run All";"#));
 }
+
+#[test]
+fn a_realvnc_security_reads_by_its_protocol_name() {
+    use transitus_rfb::security::{NegotiatedSecurity, Ra2Variant};
+
+    assert_eq!(
+        vnc_negotiated(NegotiatedSecurity::Ra2(Ra2Variant::Ra2ne256)),
+        "RealVNC RA2ne_256"
+    );
+    assert_eq!(
+        vnc_negotiated(NegotiatedSecurity::Ra2(Ra2Variant::Ra2)),
+        "RealVNC RA2"
+    );
+}

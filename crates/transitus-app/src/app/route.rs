@@ -123,7 +123,7 @@ impl App {
             }
             Message::AllowedScriptRevoked(result) => {
                 match result {
-                    Ok(()) => self.allowed_scripts_seen = None,
+                    Ok(()) => self.allowed_scripts_watch.reset(),
                     Err(reason) => self.settings.set_allowed_scripts_error(reason),
                 }
                 Task::none()

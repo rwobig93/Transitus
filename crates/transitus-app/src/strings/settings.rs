@@ -449,7 +449,7 @@ pub const LABEL_CLOSE_TAB_ON_DISCONNECT: &str = "Close tab on disconnect";
 pub const CLOSE_TAB_ON_DISCONNECT_ENABLE: &str = "Close a session tab when its session disconnects";
 pub const DESC_CLOSE_TAB_ON_DISCONNECT: &str =
     "Closes a session tab after its session ends. A tab whose connect failed stays open";
-pub const SECTION_SESSION_HISTORY: &str = "Session History";
+pub const SECTION_SESSION_HISTORY: &str = "Session history";
 pub const LABEL_HISTORY_MAX: &str = "Sessions to keep";
 pub const DESC_HISTORY_MAX: &str =
     "How many recent sessions the history keeps, 1 to 100. A lower number drops the oldest at once";
@@ -464,7 +464,7 @@ pub const LABEL_MARK_DOWNLOADS: &str = "Mark downloads as from the internet";
 pub const MARK_DOWNLOADS_ENABLE: &str =
     "Mark files downloaded from servers as coming from the internet";
 pub const DESC_MARK_DOWNLOADS: &str = "Windows only. Marks files you download as coming from the internet (Mark of the Web), so SmartScreen and Office warn about them";
-pub const SECTION_MOUSE_AND_SCROLLING: &str = "Mouse & Scrolling";
+pub const SECTION_MOUSE_AND_SCROLLING: &str = "Mouse & scrolling";
 pub const KEYWORDS_MOUSE_AND_SCROLLING: &str =
     "mouse scroll scrolling wheel notch zoom font size reset ctrl";
 pub const LABEL_ZOOM_RESET_SHORTCUT: &str = "Reset zoom";
@@ -482,7 +482,7 @@ pub const ZOOM_PERCENT_PLACEHOLDER: &str = "1-50";
 pub const ZOOM_PERCENT_UNIT: &str = "%";
 pub const NOTE_ZOOM_PERCENT_INVALID: &str = "Enter a percent from 1 to 50";
 
-/// The value of the Sessions to keep row of the Session History card.
+/// The value of the Sessions to keep row of the Session history card.
 pub fn history_max_label(sessions: u16) -> String {
     match sessions {
         1 => "1 session".to_owned(),

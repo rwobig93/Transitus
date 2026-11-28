@@ -572,7 +572,7 @@ impl SettingsModel {
         )]
     }
 
-    /// The Session History card of the Panels section.
+    /// The Session history card of the Panels section.
     pub(super) fn history_rows(&self) -> Vec<Row> {
         vec![
             Row::new(
@@ -605,7 +605,7 @@ impl SettingsModel {
         )]
     }
 
-    /// The Mouse & Scrolling card of the Panels section.
+    /// The Mouse & scrolling card of the Panels section.
     pub(super) fn mouse_rows(&self) -> Vec<Row> {
         let mouse = &self.effective.mouse;
         let number = |field: NumberField, label, value: String| {

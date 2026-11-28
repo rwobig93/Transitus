@@ -58,7 +58,7 @@ The API's event stream carries `session_created`, `session_updated`, `session_de
 Profile writes made through the API send `profile_changed` (for a create, an update and a delete) with the kind and id, and `profile_default_changed` with the kind. Edits made in the profile editors are not announced. Open tabs follow a profile write made through the API at once, as after a save in the profile editors
 ## Show progress and a result
 
-A run can tell Transitus how far it is and what it found (API 1.3). Both calls need no scope and are shown with the run: the progress on the card over the tab (see [While a script runs](scripting-capabilities.md#while-a-script-runs)) and as a percentage in the **Script Run History** row, and the result in the run's window, where it replaces the plain output as the first thing you read
+A run can tell Transitus how far it is and what it found (API 1.3). Both calls need no scope and are shown with the run: the progress on the card over the tab (see [While a script runs](scripting-capabilities.md#while-a-script-runs)) and as a percentage in the **Script run history** row, and the result in the run's window, where it replaces the plain output as the first thing you read
 
 | Call | Takes | Shows |
 | --- | --- | --- |

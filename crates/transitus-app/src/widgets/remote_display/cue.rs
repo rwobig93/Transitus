@@ -127,8 +127,8 @@ mod tests {
     fn the_pill_names_the_state_in_words_and_the_chord_follows_it() {
         assert_eq!(shown(true), [strings::REMOTE_DISPLAY_INPUT_CAPTURED, CHORD]);
         assert_eq!(shown(false), [strings::REMOTE_DISPLAY_INPUT_IGNORED, CHORD]);
-        assert_eq!(Cue::new(true).label(), "Input Captured");
-        assert_eq!(Cue::new(false).label(), "Input Ignored");
+        assert_eq!(Cue::new(true).label(), "Input captured");
+        assert_eq!(Cue::new(false).label(), "Input ignored");
     }
 
     #[test]

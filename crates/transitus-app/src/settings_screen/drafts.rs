@@ -57,7 +57,7 @@ impl HistoryMax {
     }
 }
 
-/// A number typed into a Typography or Mouse & Scrolling row.
+/// A number typed into a Typography or Mouse & scrolling row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumberField {
     UiFontSize,

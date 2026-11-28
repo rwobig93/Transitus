@@ -626,3 +626,127 @@ fn the_source_scan_recognises_an_inline_literal() {
         assert!(!flagged(line), "`{line}` should not be flagged");
     }
 }
+
+/// Words that keep their capital inside a label: proper nouns, products and acronyms.
+const LABEL_CAPITALISED_WORDS: &[&str] = &[
+    "Transitus",
+    "NetBox",
+    "RDP",
+    "VNC",
+    "SSH",
+    "SFTP",
+    "FTP",
+    "FTPS",
+    "GPU",
+    "KeePass",
+    "Bitwarden",
+    "Windows",
+    "Linux",
+    "Lua",
+    "Python",
+    "Docker",
+    "TLS",
+    "URL",
+    "UTC",
+    "API",
+    "HTTP",
+    "HTTPS",
+    "RPC",
+    "JSON",
+    "TOML",
+    "OSC",
+    "PEM",
+    "PuTTY",
+    "SecureCRT",
+    "MobaXterm",
+    "PowerShell",
+    "View",
+    "RD",
+    "PIN",
+    "Gateway",
+    "X11",
+    "ID",
+    "IP",
+    "DNS",
+    "CPU",
+    "RAM",
+    "OK",
+    "GitHub",
+    "GitLab",
+];
+
+/// Constants whose text is deliberately in capitals: a security alert that must stand out.
+const LABEL_ALLOWED_SHOUTING: &[&str] = &["HOSTKEY_CHANGED_TITLE"];
+
+/// Whether a constant holds a short label (a menu entry, button, title, tab or section name)
+/// rather than a sentence.
+fn is_label_constant(name: &str) -> bool {
+    ["LABEL", "BUTTON", "SECTION", "MENU", "TAB_", "TITLE"]
+        .iter()
+        .any(|part| name.contains(part))
+}
+
+/// The constants of one strings source whose text is a label in Title Case.
+fn title_case_labels(source: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for line in source.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("pub const ") else {
+            continue;
+        };
+        let Some((name, value)) = rest.split_once(": &str = \"") else {
+            continue;
+        };
+        let Some(text) = value.strip_suffix("\";") else {
+            continue;
+        };
+        if LABEL_ALLOWED_SHOUTING.contains(&name) {
+            continue;
+        }
+        if !is_label_constant(name) || text.contains(['.', ':', ',', '{', '(']) {
+            continue;
+        }
+        let words: Vec<&str> = text.split(' ').collect();
+        let shouting = words.iter().skip(1).any(|word| {
+            word.starts_with(|c: char| c.is_uppercase()) && !LABEL_CAPITALISED_WORDS.contains(word)
+        });
+        if words.len() >= 2 && shouting {
+            found.push((name.to_owned(), text.to_owned()));
+        }
+    }
+    found
+}
+
+#[test]
+fn labels_are_in_sentence_case() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/strings");
+    let mut offenders = Vec::new();
+    for entry in fs::read_dir(&dir).expect("strings directory") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("tests.rs") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("strings source");
+        for (name, text) in title_case_labels(&source) {
+            offenders.push(format!("{}: {name} = {text:?}", path.display()));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "labels use sentence case (only the first word and proper nouns or acronyms are \
+         capitalised); fix the text or add the word to LABEL_CAPITALISED_WORDS: {offenders:#?}"
+    );
+}
+
+#[test]
+fn the_sentence_case_scan_flags_a_title_case_label_only() {
+    let flagged = |line: &str| !title_case_labels(line).is_empty();
+    assert!(flagged(r#"pub const BUTTON_RUN_ALL: &str = "Run All";"#));
+    assert!(flagged(
+        r#"pub const MENU_OPEN_THE_Thing: &str = "Open The Thing";"#
+    ));
+    assert!(!flagged(r#"pub const BUTTON_RUN_ALL: &str = "Run all";"#));
+    assert!(!flagged(
+        r#"pub const BUTTON_CLOSE: &str = "Close Transitus";"#
+    ));
+    assert!(!flagged(r#"pub const NOTE_RUN: &str = "Run All";"#));
+}

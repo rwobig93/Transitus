@@ -1,4 +1,4 @@
-//! The runs half of the Scripts panel: the Script Run History list, one item per run with its
+//! The runs half of the Scripts panel: the Script run history list, one item per run with its
 //! status pill and, while it runs, a Cancel button.
 
 use std::time::{Duration, Instant};

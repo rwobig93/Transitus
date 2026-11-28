@@ -93,7 +93,7 @@ pub enum Message {
     RemoveStale,
     /// An edit of the Default value control of a parameter.
     Default(String, Edit),
-    /// Use Default of a parameter turned on (`true`: drop the user's default) or off.
+    /// Use default of a parameter turned on (`true`: drop the user's default) or off.
     UseDefault(String, bool),
     /// Where a parameter takes its default from.
     Source(String, ParamSource),

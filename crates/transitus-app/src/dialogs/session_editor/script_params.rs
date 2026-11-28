@@ -4,7 +4,7 @@
 //! The section lists the scripts that have defaults for the target and offers the others in an
 //! Add script list. It edits the same `[[script.scope]]` data as the Script Properties window,
 //! through [`ScopeDraft`]: a control shows the value a run would start with when the target has
-//! none, and Use Default goes back to it. Secrets are never offered here; they are bound per script.
+//! none, and Use default goes back to it. Secrets are never offered here; they are bound per script.
 
 use std::fmt;
 use std::sync::Arc;
@@ -77,9 +77,9 @@ pub enum ParamsEdit {
     Add(ScriptIdentity),
     /// An edit of the Default value control of a parameter.
     Set(ScriptIdentity, String, ValueEdit),
-    /// Use Default turned on: drop the target's default of a parameter.
+    /// Use default turned on: drop the target's default of a parameter.
     Clear(ScriptIdentity, String),
-    /// Use Default turned off: the target gets its own default of a parameter.
+    /// Use default turned off: the target gets its own default of a parameter.
     Override(ScriptIdentity, String),
     /// Drop the target's choice for a parameter the script does not declare any more.
     Remove(ScriptIdentity, String),

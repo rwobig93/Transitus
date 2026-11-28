@@ -58,9 +58,9 @@ The **Session history** section at the bottom of the session list shows the save
 | Connect again | Double-click a row. The session moves to the top |
 | Remove one | Right-click a row and choose **Remove** |
 | Empty it | Right-click a row and choose **Clear history** |
-| Hide or show it | **Session History** in the toolbar's [View menu](window-modes.md#view-menu); hidden, the tree takes the whole list. It is shown in both window modes |
+| Hide or show it | **Session history** in the toolbar's [View menu](window-modes.md#view-menu); hidden, the tree takes the whole list. It is shown in both window modes |
 
-Every connect of a saved session you start yourself is recorded: from the tree, from the history, from the connect bar or a tile's connect prompt. A session connected again moves to the top instead of being listed twice. Connects made by scripts or the local API, reconnects and quick connects to a typed host are not recorded, and a session you delete leaves the history. Under **Session History** on the **Panels & tabs** page of [Settings](settings.md), **Sessions to keep** sets how many sessions it keeps (default 20, 1 to 100) and **Clear history on exit** (on by default) empties it when Transitus exits; turn it off to keep the history from one start to the next. The history is saved in `session-history.toml` in the config folder and holds session ids only
+Every connect of a saved session you start yourself is recorded: from the tree, from the history, from the connect bar or a tile's connect prompt. A session connected again moves to the top instead of being listed twice. Connects made by scripts or the local API, reconnects and quick connects to a typed host are not recorded, and a session you delete leaves the history. Under **Session history** on the **Panels & tabs** page of [Settings](settings.md), **Sessions to keep** sets how many sessions it keeps (default 20, 1 to 100) and **Clear history on exit** (on by default) empties it when Transitus exits; turn it off to keep the history from one start to the next. The history is saved in `session-history.toml` in the config folder and holds session ids only
 
 ### Pin or auto-hide the session list
 

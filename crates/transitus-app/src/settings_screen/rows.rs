@@ -190,7 +190,7 @@ impl RowId {
     /// The rows of the Tabs card of the Panels section, in display order.
     pub(super) const TABS: [Self; 1] = [Self::CloseTabOnDisconnect];
 
-    /// The rows of the Session History card of the Panels section, in display order.
+    /// The rows of the Session history card of the Panels section, in display order.
     pub(super) const HISTORY: [Self; 2] = [Self::HistoryMax, Self::HistoryClearOnExit];
 
     /// The rows of the Downloads card of the Panels section, in display order.
@@ -208,7 +208,7 @@ impl RowId {
         Self::BoldWeight,
     ];
 
-    /// The rows of the Mouse & Scrolling card of the Panels section, in display order.
+    /// The rows of the Mouse & scrolling card of the Panels section, in display order.
     pub(super) const MOUSE: [Self; 4] = [
         Self::ZoomResetShortcut,
         Self::ZoomMinPx,

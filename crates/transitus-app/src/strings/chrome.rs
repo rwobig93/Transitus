@@ -23,10 +23,10 @@ pub const fn region_label(region: Region) -> &'static str {
 // Toolbar
 pub const NAV_SETTINGS: &str = "Settings";
 pub const NAV_VIEW: &str = "View";
-pub const VIEW_MENU_SESSION_LIST: &str = "Session List";
-pub const VIEW_MENU_DRAWER: &str = "Extensibility Drawer";
-pub const VIEW_MENU_STATUS_BAR: &str = "Status Bar";
-pub const VIEW_MENU_SESSION_HISTORY: &str = "Session History";
+pub const VIEW_MENU_SESSION_LIST: &str = "Session list";
+pub const VIEW_MENU_DRAWER: &str = "Extensibility drawer";
+pub const VIEW_MENU_STATUS_BAR: &str = "Status bar";
+pub const VIEW_MENU_SESSION_HISTORY: &str = "Session history";
 pub const VIEW_MENU_KEYMAPS: &str = "Keyboard shortcuts";
 
 // Keyboard shortcuts window
@@ -51,7 +51,7 @@ pub const KEYMAP_FOCUS_RIGHT: &str = "Focus the tile to the right";
 pub const KEYMAP_FOCUS_UP: &str = "Focus the tile above";
 pub const KEYMAP_FOCUS_DOWN: &str = "Focus the tile below";
 pub const KEYMAP_DISPLAY_KEYBOARD: &str = "Give the keyboard to the remote display";
-pub const KEYMAP_SETTINGS: &str = "Open Settings";
+pub const KEYMAP_SETTINGS: &str = "Open settings";
 pub const KEYMAP_WORKSPACE: &str = "Focus the workspace";
 pub const KEYMAP_PROFILE_EDITORS: &str = "Open the profile editors";
 pub const KEYMAP_VIEW_MENU: &str = "Open the View menu";
@@ -284,9 +284,9 @@ pub const SESSION_PROPERTIES_LIVE_TABS: &str = "Open tabs keep their settings un
 /// The heading of the section that sets script parameter defaults for a session or profile.
 pub const EDITOR_SCRIPT_PARAMS: &str = "Script parameters";
 /// Explains the section in a session's editor.
-pub const EDITOR_SCRIPT_PARAMS_SESSION_NOTE: &str = "Default values for the parameters of scripts that run on this session. A value here replaces the script's own default; Use Default goes back to it";
+pub const EDITOR_SCRIPT_PARAMS_SESSION_NOTE: &str = "Default values for the parameters of scripts that run on this session. A value here replaces the script's own default; Use default goes back to it";
 /// Explains the section in a protocol profile's editor.
-pub const EDITOR_SCRIPT_PARAMS_PROFILE_NOTE: &str = "Default values for the parameters of scripts that run on sessions using this profile. A session's own value wins; Use Default goes back to the script's own default";
+pub const EDITOR_SCRIPT_PARAMS_PROFILE_NOTE: &str = "Default values for the parameters of scripts that run on sessions using this profile. A session's own value wins; Use default goes back to the script's own default";
 /// The placeholder of the list that adds a script to the section.
 pub const EDITOR_SCRIPT_PARAMS_ADD: &str = "Add script";
 /// Removes the override of one parameter.

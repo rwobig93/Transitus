@@ -82,7 +82,7 @@ icacls "$env:USERPROFILE\netbox-token.txt" /inheritance:r /grant:r "${env:USERNA
    | Protocol rules | `protocol_rules` | One rule per line, or empty to leave the protocols alone |
    | Save the changes | `apply` | Leave it off for the first run |
 
-2. Choose **Run** with **Save the changes** off. Open the run's row in **Script Run History**. **Summary** shows the counts and **Output** has one line for each change the run would make
+2. Choose **Run** with **Save the changes** off. Open the run's row in **Script run history**. **Summary** shows the counts and **Output** has one line for each change the run would make
 3. Read the lines, then run again with **Save the changes** on. The new sessions and folders appear in the session tree
 
 **Run (Defaults)** opens the same form only while a required value, the `url`, is missing

@@ -705,7 +705,7 @@ pub const fn protocol_kind_label(kind: ProtocolKind) -> &'static str {
 pub const TAB_MENU_DISCONNECT: &str = "Disconnect";
 pub const TAB_MENU_RECONNECT: &str = "Reconnect";
 pub const TAB_MENU_PROPERTIES: &str = "Properties";
-pub const TAB_MENU_CONVERT_TO_SAVED: &str = "Convert To Saved Session";
+pub const TAB_MENU_CONVERT_TO_SAVED: &str = "Convert to saved session";
 pub const TAB_MENU_CLOSE: &str = "Close";
 pub const TAB_MENU_CLOSE_RIGHT: &str = "Close tabs to the right";
 pub const TAB_MENU_CLOSE_LEFT: &str = "Close tabs to the left";

@@ -571,7 +571,7 @@ impl PropertiesWindow {
         })
     }
 
-    /// The Use Default check of a parameter: on while the user has no default of their own.
+    /// The Use default check of a parameter: on while the user has no default of their own.
     pub(super) fn use_default_check<'a>(
         &self,
         parameter: &ParamSummary,
@@ -587,7 +587,7 @@ impl PropertiesWindow {
             .into()
     }
 
-    /// The default a run starts with while Use Default is on, read-only.
+    /// The default a run starts with while Use default is on, read-only.
     pub(super) fn inherited_control<'a>(
         &self,
         parameter: &ParamSummary,

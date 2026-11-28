@@ -57,7 +57,7 @@ pub enum ScriptRunState {
     Declined,
 }
 
-pub const SCRIPTS_HISTORY_TITLE: &str = "Script Run History";
+pub const SCRIPTS_HISTORY_TITLE: &str = "Script run history";
 pub const SCRIPTS_RUNNING: &str = "Running";
 pub const SCRIPTS_RUN_FINISHED: &str = "Finished";
 pub const SCRIPTS_RUN_FAILED: &str = "Failed";
@@ -363,8 +363,8 @@ pub fn script_props_declared_default(value: &str) -> String {
 
 // Script properties window: a parameter's default and vault secret
 
-pub const SCRIPT_PROPS_USE_DEFAULT: &str = "Use Default";
-/// What a parameter without a default shows while Use Default is on.
+pub const SCRIPT_PROPS_USE_DEFAULT: &str = "Use default";
+/// What a parameter without a default shows while Use default is on.
 pub const SCRIPT_PROPS_NO_DEFAULT: &str = "No default";
 /// Between the parts of a parameter header.
 pub const SCRIPT_PROPS_SEPARATOR: &str = "|";

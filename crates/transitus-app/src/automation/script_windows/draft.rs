@@ -131,8 +131,8 @@ pub struct ParamDraft {
     source: ParamSource,
     /// The vault field picked, kept while the source is switched back and forth.
     vault: VaultPick,
-    /// The user overrides the default: Use Default is off. Set by loading an override or by
-    /// turning Use Default off, so a control the user has not typed in yet still counts.
+    /// The user overrides the default: Use default is off. Set by loading an override or by
+    /// turning Use default off, so a control the user has not typed in yet still counts.
     overriding: bool,
 }
 
@@ -213,7 +213,7 @@ impl ParamDraft {
         self.binding_result().ok().flatten()
     }
 
-    /// Whether the user overrides the default, so Use Default is off.
+    /// Whether the user overrides the default, so Use default is off.
     pub fn is_overriding(&self) -> bool {
         self.overriding
     }
@@ -290,7 +290,7 @@ impl ParamDraft {
         }
     }
 
-    /// Use Default: drops a typed value and a vault field.
+    /// Use default: drops a typed value and a vault field.
     fn clear_default(&mut self) {
         self.overriding = false;
         self.kept.default = None;
@@ -309,7 +309,7 @@ impl ParamDraft {
         }
     }
 
-    /// Turns Use Default off; the control keeps showing the value a run would start with.
+    /// Turns Use default off; the control keeps showing the value a run would start with.
     fn start_override(&mut self) {
         if self.default.is_some() {
             self.overriding = true;
@@ -410,7 +410,7 @@ impl ScopeDraft {
         }
     }
 
-    /// Turns Use Default off for `name`.
+    /// Turns Use default off for `name`.
     pub fn start_override(&mut self, name: &str) {
         if let Some(param) = self.params.iter_mut().find(|param| param.name == name) {
             param.start_override();
@@ -609,7 +609,7 @@ impl SettingsDraft {
         }
     }
 
-    /// Turns Use Default off for `name`, in the selected scope when there is one.
+    /// Turns Use default off for `name`, in the selected scope when there is one.
     pub fn start_override(&mut self, name: &str) {
         if let Some(scope) = self.selected_mut() {
             scope.start_override(name);

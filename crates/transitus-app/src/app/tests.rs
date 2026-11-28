@@ -69,6 +69,7 @@ mod multi_send;
 mod open_sessions;
 mod open_windows;
 mod panel_settings_rows;
+mod pill_dismissal;
 mod pointer_moves;
 mod profile_editors_window;
 mod renderer_health;

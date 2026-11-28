@@ -9,15 +9,12 @@ impl App {
     pub(super) fn failures_pill(&self) -> Option<Element<'_, Message>> {
         let count = self.trigger_failures.unread();
         (count > 0).then(|| {
-            let pill = Pill::new(PillKind::Danger, strings::trigger_failures_pill(count))
+            Pill::new(PillKind::Danger, strings::trigger_failures_pill(count))
                 .on_press(Message::TriggerFailuresPillClicked)
+                .on_dismiss(Message::DismissFailuresPill)
+                .tip(strings::TRIGGER_FAILURES_TIP)
                 .id(FAILURES_PILL)
-                .view();
-            crate::widgets::named_button::tip(
-                pill,
-                iced::widget::text(strings::TRIGGER_FAILURES_TIP),
-                iced::widget::tooltip::Position::Top,
-            )
+                .view()
         })
     }
 

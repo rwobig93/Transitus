@@ -406,6 +406,20 @@ pub fn startup_data_dirs_failed(reason: &str) -> String {
 
 pub const GPU_LOST_EXIT: &str = "The graphics driver was reset or updated and Transitus had to close. Start it again; your tabs are offered at the next start.";
 
+/// Said on hover by a status bar pill a right click dismisses.
+pub const PILL_DISMISS_HINT: &str = "Right-click to dismiss";
+
+/// The tip of a status bar pill: its own `tip`, then the dismiss hint when a right click dismisses
+/// it; `None` when there is nothing to say.
+pub fn pill_tip(tip: Option<&str>, dismissible: bool) -> Option<String> {
+    match (tip, dismissible) {
+        (Some(tip), true) => Some(format!("{tip}\n{PILL_DISMISS_HINT}")),
+        (Some(tip), false) => Some(tip.to_owned()),
+        (None, true) => Some(PILL_DISMISS_HINT.to_owned()),
+        (None, false) => None,
+    }
+}
+
 // Renderer health: a rebuilt display, no graphics device, a restart after a driver reset.
 pub const RENDERER_REBUILT: &str =
     "The graphics driver was reset. Transitus rebuilt its display; your sessions kept running.";

@@ -171,4 +171,19 @@ mod tests {
         );
         assert_eq!(CHORD, "Ctrl+Shift+K");
     }
+
+    #[test]
+    fn a_right_click_on_the_capture_cue_does_nothing() {
+        for captured in [true, false] {
+            let mut probe = Probe::new(view(captured, "pressed"));
+            let right = iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Right,
+            ));
+            assert!(
+                probe
+                    .send_at(&[right], iced::Point::new(8.0, 8.0))
+                    .is_empty()
+            );
+        }
+    }
 }

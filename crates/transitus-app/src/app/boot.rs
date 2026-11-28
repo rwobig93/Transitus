@@ -429,6 +429,7 @@ impl App {
             graphics: GraphicsSignals::default(),
             log: None,
             render_health: RenderHealth::new(),
+            dismissed_warnings: HashMap::new(),
             update_timing: crate::update_timing::UpdateTiming::default(),
             #[cfg(feature = "screenshots")]
             screenshots: None,

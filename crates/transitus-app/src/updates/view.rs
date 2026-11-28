@@ -52,11 +52,17 @@ pub struct Indicator {
     /// What the pill states, which decides its color.
     pub kind: PillKind,
     pub text: String,
+    /// Whether it states the one-time installer result, which a dismissal removes for good.
+    notice: bool,
 }
 
 impl Indicator {
     fn new(kind: PillKind, text: String) -> Self {
-        Self { kind, text }
+        Self {
+            kind,
+            text,
+            notice: false,
+        }
     }
 
     /// The indicator for `status`, `None` when there is nothing to say.
@@ -114,7 +120,7 @@ impl Indicator {
 
     /// The one-time notice of how the installer run before this start ended.
     pub fn of_notice(result: &MsiInstallResult) -> Self {
-        match result {
+        let notice = match result {
             MsiInstallResult::Succeeded { version } => Self::new(
                 PillKind::Success,
                 strings::update_notice_installed_indicator(version),
@@ -123,14 +129,24 @@ impl Indicator {
                 PillKind::Warning,
                 strings::update_notice_failed_indicator(version),
             ),
+        };
+        Self {
+            notice: true,
+            ..notice
         }
     }
 
     /// The focusable pill: its text in the color of its kind, opening the dialog.
     pub fn view<'a>(&self) -> Element<'a, Message> {
+        let dismiss = if self.notice {
+            Message::DismissNotice
+        } else {
+            Message::DismissPill
+        };
         Pill::new(self.kind, self.text.clone())
             .id(INDICATOR_ID)
             .on_press(Message::Open)
+            .on_dismiss(dismiss)
             .view()
     }
 }

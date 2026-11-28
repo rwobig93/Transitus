@@ -71,7 +71,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use iced::theme::Mode;
-use iced::widget::tooltip::Position;
 use iced::widget::{mouse_area, row, space, stack};
 use iced::{Element, Length, Subscription, Task, system, window};
 use transitus_core::logging::{GraphicsSignals, LogHandle};
@@ -159,7 +158,7 @@ use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::focus_report::focus_report;
 use crate::widgets::gpu_probe::GpuProbe;
-use crate::widgets::named_button::{TipDelay, tip, tip_element};
+use crate::widgets::named_button::TipDelay;
 use crate::widgets::terminal::{Fonts, InputConfig, TerminalTheme};
 use crate::widgets::ui::{Pill, PillKind};
 use crate::window_modes::{self, ModeDecision, MoveTarget, WindowModes};
@@ -256,6 +255,12 @@ pub enum Message {
     Updates(updates::Message),
     /// The status bar pill that counts failed automatic script runs was clicked.
     TriggerFailuresPillClicked,
+    /// A right click on the failed runs pill: counts the failures as seen without opening them.
+    DismissFailuresPill,
+    /// A right click on the warnings pill of a tab: hides it until the tab's warnings change.
+    DismissWarningsPill(TabId),
+    /// A right click on the no graphics device pill: hides it until the render health changes.
+    DismissGraphicsPill,
     /// Tab or Shift+Tab pressed while a dialog or a panel owns the keyboard: moves focus
     /// between its fields.
     Focus(FocusMove),
@@ -456,6 +461,8 @@ pub struct App {
     log: Option<LogHandle>,
     /// Whether the display was rebuilt after a lost graphics device or runs without one.
     render_health: RenderHealth,
+    /// The warnings each tab had when the user dismissed its pill; the pill returns when they change.
+    dismissed_warnings: HashMap<TabId, Vec<String>>,
     /// Times the update passes for the debug log.
     update_timing: crate::update_timing::UpdateTiming,
     /// The screenshot run, when the environment asks for one.

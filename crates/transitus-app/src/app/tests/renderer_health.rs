@@ -1,4 +1,11 @@
 use super::*;
+use crate::panels::focus_probe::Probe;
+
+fn right_press() -> iced::Event {
+    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+        iced::mouse::Button::Right,
+    ))
+}
 
 fn health_app(dir: &tempfile::TempDir) -> App {
     let mut app = app_in(dir, LockedFields::default());
@@ -451,4 +458,60 @@ async fn the_popup_opens_only_in_the_window_that_owns_the_tab() {
     assert!(app.modal_open());
     assert!(shows_paste_review(&app, window));
     assert!(!shows_paste_review(&app, main), "not over the main window");
+}
+
+#[test]
+fn dismissing_the_no_graphics_pill_hides_it_until_the_render_health_changes() {
+    use transitus_gpu_recovery::Outcome;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = health_app(&dir);
+    let start = std::time::Instant::now();
+    let degraded = |version| RecoverySnapshot {
+        loss_generation: 1,
+        outcome_version: version,
+        outcome: Some(Outcome::Degraded {
+            backend: "tiny-skia".into(),
+        }),
+    };
+    let _ = observe_at(&mut app, start, 0, &degraded(1));
+    assert!(app.no_graphics_pill().is_some());
+
+    let pill = Probe::new(app.no_graphics_pill().expect("pill"))
+        .send_at(&[right_press()], iced::Point::new(8.0, 8.0));
+    assert!(matches!(pill.as_slice(), [Message::DismissGraphicsPill]));
+    let _ = app.update(Message::DismissGraphicsPill);
+    assert!(app.no_graphics_pill().is_none(), "dismissed");
+
+    let _ = observe_at(&mut app, start, 5, &degraded(2));
+    assert!(
+        app.no_graphics_pill().is_none(),
+        "a repeated degraded outcome is not a change"
+    );
+
+    let rebuilt = RecoverySnapshot {
+        loss_generation: 1,
+        outcome_version: 3,
+        outcome: Some(Outcome::Rebuilt {
+            backend: "Dx12".into(),
+            adapter: "GPU".into(),
+        }),
+    };
+    let _ = observe_at(&mut app, start, 10, &rebuilt);
+    let again = RecoverySnapshot {
+        loss_generation: 2,
+        outcome_version: 4,
+        ..degraded(4)
+    };
+    let _ = observe_at(&mut app, start, 15, &again);
+    assert!(
+        app.no_graphics_pill().is_some(),
+        "a new degraded state shows it again"
+    );
+    let recovered = RecoverySnapshot {
+        outcome_version: 5,
+        ..rebuilt
+    };
+    let _ = observe_at(&mut app, start, 20, &recovered);
+    assert!(RenderHealth::shaders_available());
 }

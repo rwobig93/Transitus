@@ -141,6 +141,8 @@ pub enum Message {
     CopyCommand,
     /// Dismiss the one-time installer result.
     DismissNotice,
+    /// A right click on the status pill: hides it until the update state changes.
+    DismissPill,
 }
 
 impl From<UpdateEvent> for Message {
@@ -170,6 +172,14 @@ impl HealthGate {
     }
 }
 
+/// What a dismissed status pill was about: the kind of state and its text. A download's progress
+/// is left out so it does not bring the pill back at every percent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PillKey {
+    state: std::mem::Discriminant<UpdateStatus>,
+    text: Option<String>,
+}
+
 /// The update state of the app. See the module docs.
 pub struct Updates {
     /// `None` until [`Updates::start`] (and in tests of other modules): every method is then a
@@ -181,6 +191,8 @@ pub struct Updates {
     status: UpdateStatus,
     /// How the MSI install of the previous run ended, until the user dismisses the notice.
     msi_result: Option<MsiInstallResult>,
+    /// The state the user dismissed the status pill in; the pill returns when the state changes.
+    dismissed: Option<PillKey>,
     /// The settings the service was last given, to forward only changes.
     sent: Option<(UpdateSettings, UpdateMode)>,
     paths: Option<AppPaths>,
@@ -201,6 +213,7 @@ impl Default for Updates {
             activity: ActivitySnapshot::new(),
             status: UpdateStatus::Idle { last_check: None },
             msi_result: None,
+            dismissed: None,
             sent: None,
             paths: None,
             exit: ExitSlot::default(),
@@ -213,6 +226,16 @@ impl Default for Updates {
 }
 
 impl Updates {
+    /// The key of the status pill now, `None` when the status says nothing.
+    fn pill_key(&self) -> Option<PillKey> {
+        let indicator = view::Indicator::of_status(&self.status)?;
+        Some(PillKey {
+            state: std::mem::discriminant(&self.status),
+            text: (!matches!(self.status, UpdateStatus::Downloading { .. }))
+                .then_some(indicator.text),
+        })
+    }
+
     /// Starts the service with the effective settings and returns the task that delivers its
     /// events and the healthy-start timer. `vault` supplies a custom proxy's credential, looked
     /// up on each read.
@@ -308,7 +331,8 @@ impl Updates {
             | Message::ReleasePage
             | Message::OpenLogFolder
             | Message::CopyCommand
-            | Message::DismissNotice) => self.ui_update(ui),
+            | Message::DismissNotice
+            | Message::DismissPill) => self.ui_update(ui),
         }
     }
 
@@ -394,6 +418,9 @@ impl Updates {
         let launched = matches!(status, UpdateStatus::InstallerLaunched { .. });
         let focus = self.focus_target();
         self.status = status;
+        if self.pill_key() != self.dismissed {
+            self.dismissed = None;
+        }
         let ui = self.ui_status_changed(focus);
         if launched {
             Task::batch([ui, self.leave_for_installer(windows)])

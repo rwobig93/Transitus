@@ -66,6 +66,19 @@ impl App {
                 self.trigger_failures.mark_read();
                 self.open_trigger_failures()
             }
+            Message::DismissFailuresPill => {
+                self.trigger_failures.mark_read();
+                Task::none()
+            }
+            Message::DismissWarningsPill(tab) => {
+                let lines = self.session_warnings_of(tab);
+                self.dismissed_warnings.insert(tab, lines);
+                Task::none()
+            }
+            Message::DismissGraphicsPill => {
+                self.render_health.dismiss_pill();
+                Task::none()
+            }
             Message::SessionWarnings(window, session_warnings::Message::Close) => {
                 self.close_if_role(window, WindowRole::SessionWarnings)
             }

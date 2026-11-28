@@ -1,12 +1,15 @@
 //! A small filled label that states a status, or a clickable one that selects.
 
-use iced::widget::{container, row, text};
+use iced::widget::tooltip::Position;
+use iced::widget::{container, mouse_area, row, text};
 use iced::{Alignment, Element, Theme, widget};
 
 use super::Part;
+use crate::strings;
 use crate::style::{self, PillKind};
 use crate::widgets::annotated::annotate;
 use crate::widgets::key_button::key_button;
+use crate::widgets::named_button::{tip, tip_element};
 
 /// A pill of one [`PillKind`]. Without a press message it is plain, not focusable.
 pub struct Pill<'a, M> {
@@ -15,6 +18,8 @@ pub struct Pill<'a, M> {
     trailing: Option<String>,
     clickable: bool,
     on_press: Option<M>,
+    on_dismiss: Option<M>,
+    tip: Option<String>,
     id: Option<widget::Id>,
     content: std::marker::PhantomData<&'a ()>,
 }
@@ -27,6 +32,8 @@ impl<'a, M: Clone + 'a> Pill<'a, M> {
             trailing: None,
             clickable: false,
             on_press: None,
+            on_dismiss: None,
+            tip: None,
             id: None,
             content: std::marker::PhantomData,
         }
@@ -53,6 +60,20 @@ impl<'a, M: Clone + 'a> Pill<'a, M> {
         self
     }
 
+    /// Dismisses the pill: a right click publishes `message`. The tip gains the hint that says so.
+    #[must_use]
+    pub fn on_dismiss(mut self, message: M) -> Self {
+        self.on_dismiss = Some(message);
+        self
+    }
+
+    /// Explains the pill on hover.
+    #[must_use]
+    pub fn tip(mut self, text: impl Into<String>) -> Self {
+        self.tip = Some(text.into());
+        self
+    }
+
     #[must_use]
     pub fn id(mut self, id: impl Into<widget::Id>) -> Self {
         self.id = Some(id.into());
@@ -60,6 +81,7 @@ impl<'a, M: Clone + 'a> Pill<'a, M> {
     }
 
     pub fn view(self) -> Element<'a, M> {
+        let dismissible = self.on_dismiss.is_some();
         let kind = self.kind;
         let label = text(self.label.clone()).size(style::TEXT_SM);
         let face: Element<'a, M> = match self.trailing {
@@ -87,7 +109,15 @@ impl<'a, M: Clone + 'a> Pill<'a, M> {
             }
             pill.into()
         };
-        annotate(pill, Part::Pill(kind, self.label))
+        let pill = match self.on_dismiss {
+            Some(message) => mouse_area(pill).on_right_press(message).into(),
+            None => pill,
+        };
+        let pill = annotate(pill, Part::Pill(kind, self.label));
+        match strings::pill_tip(self.tip.as_deref(), dismissible) {
+            Some(text) => tip(pill, tip_element(&text), Position::Left),
+            None => pill,
+        }
     }
 }
 
@@ -311,5 +341,85 @@ mod tests {
                 [Part::Pill(kind, "Label".to_owned())]
             );
         }
+    }
+    fn mouse(event: iced::mouse::Event) -> iced::Event {
+        iced::Event::Mouse(event)
+    }
+
+    fn click(button: iced::mouse::Button) -> [iced::Event; 2] {
+        [
+            mouse(iced::mouse::Event::ButtonPressed(button)),
+            mouse(iced::mouse::Event::ButtonReleased(button)),
+        ]
+    }
+
+    #[test]
+    fn a_right_click_dismisses_and_a_left_click_still_presses() {
+        let pill = || {
+            Pill::new(PillKind::Warning, "Label")
+                .on_press("pressed")
+                .on_dismiss("dismissed")
+        };
+        let at = Point::new(8.0, 8.0);
+
+        let mut probe = Probe::new(pill().view());
+        assert_eq!(
+            probe.send_at(&click(iced::mouse::Button::Right), at),
+            ["dismissed"]
+        );
+        let mut probe = Probe::new(pill().view());
+        assert_eq!(
+            probe.send_at(&click(iced::mouse::Button::Left), at),
+            ["pressed"]
+        );
+    }
+
+    #[test]
+    fn a_plain_pill_can_be_dismissed_too() {
+        let mut probe = Probe::new(
+            Pill::new(PillKind::Warning, "Label")
+                .on_dismiss("dismissed")
+                .view(),
+        );
+        assert_eq!(
+            probe.send_at(&click(iced::mouse::Button::Right), Point::new(8.0, 8.0)),
+            ["dismissed"]
+        );
+    }
+
+    #[test]
+    fn a_pill_without_a_dismiss_message_ignores_a_right_click() {
+        let at = Point::new(8.0, 8.0);
+        let mut probe = Probe::new(
+            Pill::new(PillKind::Warning, "Label")
+                .on_press("pressed")
+                .view(),
+        );
+        assert!(
+            probe
+                .send_at(&click(iced::mouse::Button::Right), at)
+                .is_empty()
+        );
+        let mut probe = Probe::new(Pill::<&str>::new(PillKind::Warning, "Label").view());
+        assert!(
+            probe
+                .send_at(&click(iced::mouse::Button::Right), at)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_hint_is_in_the_tip_of_a_dismissible_pill_only() {
+        assert_eq!(strings::pill_tip(None, false), None);
+        assert_eq!(
+            strings::pill_tip(None, true).as_deref(),
+            Some(strings::PILL_DISMISS_HINT)
+        );
+        assert_eq!(
+            strings::pill_tip(Some("About it"), false).as_deref(),
+            Some("About it")
+        );
+        let both = strings::pill_tip(Some("About it"), true).expect("a tip");
+        assert!(both.starts_with("About it") && both.ends_with(strings::PILL_DISMISS_HINT));
     }
 }

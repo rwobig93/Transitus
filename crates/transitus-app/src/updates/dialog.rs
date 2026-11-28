@@ -891,7 +891,9 @@ impl Updates {
         self.control.as_ref()?;
         match &self.msi_result {
             Some(result) => Some(Indicator::of_notice(result)),
-            None => Indicator::of_status(&self.status),
+            None => {
+                Indicator::of_status(&self.status).filter(|_| self.pill_key() != self.dismissed)
+            }
         }
     }
 
@@ -957,6 +959,10 @@ impl Updates {
             Message::DismissNotice => {
                 self.take_msi_result();
                 true
+            }
+            Message::DismissPill => {
+                self.dismissed = self.pill_key();
+                return Task::none();
             }
             Message::Back => {
                 self.ui.confirm = None;

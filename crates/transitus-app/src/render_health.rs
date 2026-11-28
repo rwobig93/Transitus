@@ -96,6 +96,8 @@ pub struct RenderHealth {
     /// The log signals are ignored until then (they describe the device before the outcome).
     settled_at: Option<Instant>,
     relaunch_signalled: bool,
+    /// The user hid the no graphics device pill; it returns when the state changes.
+    pill_dismissed: bool,
 }
 
 impl Default for RenderHealth {
@@ -118,6 +120,7 @@ impl RenderHealth {
             trouble_since: None,
             settled_at: None,
             relaunch_signalled: false,
+            pill_dismissed: false,
         }
     }
 
@@ -128,6 +131,16 @@ impl RenderHealth {
 
     pub fn is_degraded(&self) -> bool {
         matches!(self.state, HealthState::Degraded { .. })
+    }
+
+    /// Whether the no graphics device pill shows: degraded and not dismissed since it began.
+    pub fn shows_pill(&self) -> bool {
+        self.is_degraded() && !self.pill_dismissed
+    }
+
+    /// Hides the pill until the state changes.
+    pub fn dismiss_pill(&mut self) {
+        self.pill_dismissed = true;
     }
 
     /// Whether the shader widgets can draw, as published by [`Self::publish`].
@@ -148,6 +161,7 @@ impl RenderHealth {
         recovery: &RecoverySnapshot,
         graphics: &GraphicsSnapshot,
     ) -> Vec<HealthEvent> {
+        let before = self.state;
         let mut events = Vec::new();
         if recovery.loss_generation != self.seen_generation {
             self.seen_generation = recovery.loss_generation;
@@ -162,6 +176,9 @@ impl RenderHealth {
             }
         }
         self.watch_trouble(now, graphics, &mut events);
+        if self.state != before {
+            self.pill_dismissed = false;
+        }
         events
     }
 

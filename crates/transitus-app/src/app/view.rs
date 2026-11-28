@@ -376,12 +376,17 @@ impl App {
     /// window; `None` when the tab has none.
     pub(super) fn warnings_pill(&self, window: window::Id) -> Option<Element<'_, Message>> {
         let tab = self.windows.workspace(window)?.active_tab()?.id();
-        let count = self.session_warnings_of(tab).len();
-        (count > 0).then(|| {
-            Pill::new(PillKind::Warning, strings::session_warnings_pill(count))
-                .on_press(Message::OpenSessionWarnings(tab))
-                .id(status_bar::WARNINGS_PILL)
-                .view()
+        let lines = self.session_warnings_of(tab);
+        let shown = !lines.is_empty() && self.dismissed_warnings.get(&tab) != Some(&lines);
+        shown.then(|| {
+            Pill::new(
+                PillKind::Warning,
+                strings::session_warnings_pill(lines.len()),
+            )
+            .on_press(Message::OpenSessionWarnings(tab))
+            .on_dismiss(Message::DismissWarningsPill(tab))
+            .id(status_bar::WARNINGS_PILL)
+            .view()
         })
     }
 
@@ -660,12 +665,11 @@ impl App {
 
     /// The pill that says the display runs without a graphics device; `None` otherwise.
     pub(super) fn no_graphics_pill(&self) -> Option<Element<'_, Message>> {
-        self.render_health.is_degraded().then(|| {
-            tip(
-                Pill::new(PillKind::Warning, strings::NO_GRAPHICS_PILL).view(),
-                tip_element(strings::NO_GRAPHICS_PILL_TIP),
-                Position::Left,
-            )
+        self.render_health.shows_pill().then(|| {
+            Pill::new(PillKind::Warning, strings::NO_GRAPHICS_PILL)
+                .tip(strings::NO_GRAPHICS_PILL_TIP)
+                .on_dismiss(Message::DismissGraphicsPill)
+                .view()
         })
     }
 

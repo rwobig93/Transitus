@@ -229,6 +229,30 @@ fn the_installer_result_notice_names_the_version_and_the_outcome() {
 }
 
 #[test]
+fn a_right_click_dismisses_the_installer_notice_as_a_notice_and_a_status_as_a_pill() {
+    use crate::panels::focus_probe::Probe;
+
+    let right = [iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+        iced::mouse::Button::Right,
+    ))];
+    let at = iced::Point::new(8.0, 8.0);
+
+    let notice = Indicator::of_notice(&MsiInstallResult::Succeeded { version: v(1, 2) });
+    let sent = Probe::new(notice.view()).send_at(&right, at);
+    assert!(
+        matches!(sent.as_slice(), [Message::DismissNotice]),
+        "{sent:?}"
+    );
+
+    let status = Indicator::of_status(&available()).expect("indicator");
+    let sent = Probe::new(status.view()).send_at(&right, at);
+    assert!(
+        matches!(sent.as_slice(), [Message::DismissPill]),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn download_percent_is_bounded_and_unknown_without_a_total() {
     assert_eq!(percent(0, 0), None);
     assert_eq!(percent(0, 200), Some(0));

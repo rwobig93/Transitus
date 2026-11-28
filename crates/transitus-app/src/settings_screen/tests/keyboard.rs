@@ -33,13 +33,14 @@ const CONTROLS: [(SettingsSection, usize); 11] = [
     // The proxy mode list (System) and the keepalive miss limit field with its Apply button;
     // a custom proxy adds its own fields.
     (SettingsSection::Network, 3),
-    // The session list and drawer trigger lists and the folder state list, then the send
+    // The session list trigger list, the collapse on open switch, the drawer trigger list and
+    // the folder state list, then the send
     // line ending list and the send and connect confirmation threshold fields, each with
     // its Apply button, then the close tab on disconnect switch, then the session history
     // size field with its Apply button and the clear on exit switch, then the mark
     // downloads switch, then the zoom reset switch and the minimum, maximum and percent
     // fields with their Apply buttons.
-    (SettingsSection::Panels, 20),
+    (SettingsSection::Panels, 21),
     // The Open protocol profiles button, the three host key lists, the PKCS#11 field and its
     // Apply button, then the OSC 52 list.
     (SettingsSection::Protocols, 7),
@@ -425,26 +426,26 @@ fn tab_reaches_every_control_of_a_section_in_order_and_each_list_steps_with_down
     );
     assert!(
         matches!(
-            panels[2][..],
+            panels[3][..],
             [Message::FolderModeSelected(FolderMode::Expanded)]
         ),
         "Down moves the folder state from Remember to Expanded: {:?}",
+        panels[3]
+    );
+    assert!(
+        panels[2].is_empty(),
+        "Down does nothing on the last list: {:?}",
         panels[2]
     );
     assert!(
-        panels[1].is_empty(),
-        "Down does nothing on the last list: {:?}",
-        panels[1]
-    );
-    assert!(
         matches!(
-            panels[3][..],
+            panels[4][..],
             [Message::SendLineEndingSelected(LineEnding::Lf)]
         ),
         "{:?}",
-        panels[3]
+        panels[4]
     );
-    for at in [4, 5] {
+    for at in [5, 6] {
         assert!(
             panels[at].is_empty(),
             "Down does nothing on send control {at}: {:?}",
@@ -534,9 +535,9 @@ fn space_applies_the_fields_flips_the_switches_and_checks_now() {
     );
     let panels = space(&mut model, SettingsSection::Panels);
     assert!(
-        matches!(panels[5][..], [Message::SendThresholdSubmitted]),
+        matches!(panels[6][..], [Message::SendThresholdSubmitted]),
         "{:?}",
-        panels[5]
+        panels[6]
     );
     let appearance = space(&mut model, SettingsSection::Appearance);
     let new_theme = appearance.last().expect("the New custom theme button");

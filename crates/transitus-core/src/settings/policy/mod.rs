@@ -305,6 +305,10 @@ pub struct AdminPolicy {
     /// leaves it to the user.
     pub close_tab_on_disconnect: Option<bool>,
 
+    /// Whether opening a session from the session list slides an unpinned list away. Absent
+    /// leaves it to the user.
+    pub collapse_session_list_on_open: Option<bool>,
+
     /// SSH host key checking, each field managed on its own: `tofu = Some(false)` refuses unknown
     /// hosts instead of asking, `strict_kex_required = Some(true)` refuses servers without strict
     /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
@@ -489,6 +493,10 @@ fn merge_admin_policy(
         close_tab_on_disconnect: merge_field(
             base.close_tab_on_disconnect,
             overlay.close_tab_on_disconnect,
+        ),
+        collapse_session_list_on_open: merge_field(
+            base.collapse_session_list_on_open,
+            overlay.collapse_session_list_on_open,
         ),
         connect_confirm_above: merge_field(
             base.connect_confirm_above,

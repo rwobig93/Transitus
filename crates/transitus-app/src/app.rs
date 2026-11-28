@@ -1605,14 +1605,18 @@ impl App {
         }
     }
 
-    /// A tab opened from the session list: an unpinned list slides away in every window mode.
-    /// In Central mode, with no prompt waiting, the keyboard also moves from the panel to the
-    /// new tab; in the other modes the tab lives in a window of its own that takes the keyboard.
+    /// A tab opened from the session list: an unpinned list slides away in every window mode,
+    /// unless the settings keep it open. In Central mode, with no prompt waiting, the keyboard
+    /// also moves from the panel to the new tab; in the other modes the tab lives in a window
+    /// of its own that takes the keyboard.
     fn leave_session_list(&mut self) -> Task<Message> {
-        if self.windows.mode() == WindowMode::Central && !self.sessions.has_prompt() {
-            self.panels.focus_workspace()
-        } else {
-            self.panels.collapse_unpinned_overlay()
+        let collapse = self.settings.effective().collapse_session_list_on_open;
+        let central = self.windows.mode() == WindowMode::Central && !self.sessions.has_prompt();
+        match (central, collapse) {
+            (true, true) => self.panels.focus_workspace(),
+            (true, false) => self.panels.focus_workspace_keeping_overlay(),
+            (false, true) => self.panels.collapse_unpinned_overlay(),
+            (false, false) => Task::none(),
         }
     }
 

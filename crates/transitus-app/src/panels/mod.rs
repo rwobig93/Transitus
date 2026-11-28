@@ -823,6 +823,24 @@ impl<M: Send + 'static> Panels<M> {
         }
     }
 
+    /// [`focus_workspace`](Self::focus_workspace) that leaves an open overlay in place: the
+    /// keyboard leaves the panel or the quick action field, the overlay stays until the pointer
+    /// leaves it or something else closes it.
+    pub fn focus_workspace_keeping_overlay(&mut self) -> Task<M> {
+        let quick = std::mem::take(&mut self.quick_focused);
+        if self.dock.focus().is_none() {
+            return if quick { unfocus_all() } else { Task::none() };
+        }
+        self.dock.release_focus();
+        self.persist();
+        let synced = self.sync();
+        if quick {
+            unfocus_all().chain(synced)
+        } else {
+            synced
+        }
+    }
+
     /// Closes a side panel that slid in as the overlay (an unpinned panel, the session list
     /// included) once something was opened from it. A pinned or docked panel and the bottom
     /// drawer stay as they are, and so does the focus unless the overlay held it.

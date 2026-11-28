@@ -521,6 +521,7 @@ fn the_history_rows_save_the_size_and_the_switch_and_no_policy_locks_them() {
         theme: true,
         close_tab_on_disconnect: true,
         connect_confirm_above: true,
+        collapse_session_list_on_open: true,
         ..LockedFields::default()
     });
     for row in RowId::HISTORY {

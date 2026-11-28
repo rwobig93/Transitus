@@ -36,6 +36,7 @@ fn the_panels_section_has_a_panels_card_and_a_send_to_sessions_card() {
         RowId::PANELS,
         [
             RowId::SessionListOpenOn,
+            RowId::CollapseSessionListOnOpen,
             RowId::DrawerOpenOn,
             RowId::FolderState
         ]
@@ -62,6 +63,54 @@ fn the_panels_section_has_a_panels_card_and_a_send_to_sessions_card() {
     for row in RowId::HISTORY {
         assert!(listed.contains(&row), "{row:?}");
     }
+}
+
+#[test]
+fn the_collapse_row_is_on_by_default_and_persists_off_and_on() {
+    let (mut model, dir) = saving_model();
+    let row = find(&model, RowId::CollapseSessionListOnOpen);
+    assert_eq!(row.state, RowState::Editable);
+    assert_eq!(row.value, "On");
+    assert!(row.description.is_some());
+
+    model.update(Message::CollapseSessionListOnOpenToggled(false));
+    assert!(!model.effective().collapse_session_list_on_open);
+    let reloaded = SettingsModel::load(dir.path());
+    assert!(
+        !reloaded.effective().collapse_session_list_on_open,
+        "reached the disk"
+    );
+    assert_eq!(
+        find(&reloaded, RowId::CollapseSessionListOnOpen).value,
+        "Off"
+    );
+
+    model.update(Message::CollapseSessionListOnOpenToggled(true));
+    assert!(
+        SettingsModel::load(dir.path())
+            .effective()
+            .collapse_session_list_on_open
+    );
+}
+
+#[test]
+fn a_policy_locks_the_collapse_row_and_its_value_wins() {
+    let (mut model, _dir) = saving_model();
+    model.effective.collapse_session_list_on_open = false;
+    model.locked = LockedFields {
+        collapse_session_list_on_open: true,
+        ..LockedFields::default()
+    };
+    let row = find(&model, RowId::CollapseSessionListOnOpen);
+    assert_eq!(row.state, RowState::AdminLocked);
+    assert_eq!(row.value, "Off");
+    assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
+
+    model.update(Message::CollapseSessionListOnOpenToggled(true));
+    assert!(
+        !model.effective().collapse_session_list_on_open,
+        "a locked row does not take the edit"
+    );
 }
 
 #[test]

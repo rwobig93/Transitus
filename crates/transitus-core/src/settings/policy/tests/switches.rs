@@ -1349,3 +1349,61 @@ fn admin_policy_accepts_the_high_contrast_themes_and_still_rejects_unknown_names
     assert_eq!(policy.theme, None);
     assert_eq!(issues.len(), 1);
 }
+
+#[test]
+fn collapse_session_list_on_open_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+    let registry = |value: Option<u32>| {
+        map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: value
+                .map(|v| HashMap::from([("CollapseSessionListOnOpen", v)]))
+                .unwrap_or_default(),
+        })
+    };
+    assert_eq!(
+        registry(Some(1)).0.collapse_session_list_on_open,
+        Some(true)
+    );
+    assert_eq!(
+        registry(Some(0)).0.collapse_session_list_on_open,
+        Some(false)
+    );
+    let (absent, issues) = registry(None);
+    assert_eq!(absent.collapse_session_list_on_open, None);
+    assert!(issues.is_empty());
+    let (policy, issues) = registry(Some(2));
+    assert_eq!(policy.collapse_session_list_on_open, None);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].key, "CollapseSessionListOnOpen");
+
+    let (policy, issues) =
+        parse_policy_toml("collapse_session_list_on_open = false\n", "test.toml").expect("toml");
+    assert_eq!(policy.collapse_session_list_on_open, Some(false));
+    assert!(issues.is_empty());
+    let (policy, issues) =
+        parse_policy_toml("collapse_session_list_on_open = 1\n", "test.toml").expect("toml");
+    assert_eq!(policy.collapse_session_list_on_open, None);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].key, "collapse_session_list_on_open");
+}
+
+#[test]
+fn a_later_policy_file_overrides_collapse_session_list_on_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("10-base.toml"),
+        "collapse_session_list_on_open = true\n",
+    )
+    .expect("write base");
+    let (policy, _) = merge_policy_files(dir.path());
+    assert_eq!(policy.collapse_session_list_on_open, Some(true));
+
+    std::fs::write(
+        dir.path().join("20-override.toml"),
+        "collapse_session_list_on_open = false\n",
+    )
+    .expect("write override");
+    let (policy, issues) = merge_policy_files(dir.path());
+    assert_eq!(policy.collapse_session_list_on_open, Some(false));
+    assert!(issues.is_empty());
+}

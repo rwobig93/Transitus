@@ -245,6 +245,7 @@ fn a_value_of_the_wrong_registry_type_is_reported_and_leaves_the_field_unmanaged
         "TerminalScrollbackMaxLines",
         "ConnectConfirmAbove",
         "CloseTabOnDisconnect",
+        "CollapseSessionListOnOpen",
     ] {
         expect_one_issue(wrong_string(key), key, "expected REG_DWORD, found REG_SZ");
     }

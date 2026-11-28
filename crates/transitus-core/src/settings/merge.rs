@@ -187,6 +187,9 @@ pub struct EffectiveSettings {
     /// Session tabs close once their session was connected and then disconnected: the policy
     /// value when set (it wins either way), else the user's switch.
     pub close_tab_on_disconnect: bool,
+    /// Opening a session from the session list slides an unpinned list away: the policy value
+    /// when set (it wins either way), else the user's switch.
+    pub collapse_session_list_on_open: bool,
     /// How many sessions the session list's history keeps, the user's value clamped to
     /// 1-[`MAX_HISTORY_MAX`]; no admin policy sets it.
     pub history_max: u16,
@@ -318,6 +321,8 @@ pub struct LockedFields {
     pub connect_confirm_above: bool,
     /// The admin policy manages `close_tab_on_disconnect`.
     pub close_tab_on_disconnect: bool,
+    /// The admin policy manages `collapse_session_list_on_open`.
+    pub collapse_session_list_on_open: bool,
     /// The admin policy manages whether unknown SSH hosts prompt (`ssh_host_key_tofu`).
     pub ssh_host_key_tofu: bool,
     /// The admin policy manages whether servers without strict KEX are refused.
@@ -397,6 +402,11 @@ pub fn resolve_settings(
         policy.close_tab_on_disconnect.as_ref(),
         user.map(|u| &u.close_tab_on_disconnect),
         &default.close_tab_on_disconnect,
+    );
+    let (collapse_session_list_on_open, collapse_session_list_on_open_locked) = resolve_field(
+        policy.collapse_session_list_on_open.as_ref(),
+        user.map(|u| &u.collapse_session_list_on_open),
+        &default.collapse_session_list_on_open,
     );
     // A user path the loader would look up in its search order is not used; `load_effective`
     // reports it.
@@ -559,6 +569,7 @@ pub fn resolve_settings(
             vault_idle_lock_minutes,
             lock_vault_on_screen_lock,
             close_tab_on_disconnect,
+            collapse_session_list_on_open,
             history_max: user
                 .unwrap_or(default)
                 .history_max
@@ -620,6 +631,7 @@ pub fn resolve_settings(
             terminal_scrollback_max_lines: policy.terminal_scrollback_max_lines.is_some(),
             connect_confirm_above: connect_confirm_above_locked,
             close_tab_on_disconnect: close_tab_on_disconnect_locked,
+            collapse_session_list_on_open: collapse_session_list_on_open_locked,
             ssh_host_key_tofu: policy.ssh_host_key.tofu.is_some(),
             ssh_host_key_strict_kex: policy.ssh_host_key.strict_kex_required.is_some(),
             ssh_host_key_legacy: policy.ssh_host_key.allow_legacy_hostkey_algos.is_some(),
@@ -651,6 +663,7 @@ mod tests {
             vault_idle_lock_minutes: Some(30),
             lock_vault_on_screen_lock: false,
             close_tab_on_disconnect: false,
+            collapse_session_list_on_open: true,
             history_max: 7,
             history_clear_on_exit: false,
             mark_downloads: false,
@@ -962,6 +975,36 @@ mod tests {
             !resolve_settings(&AdminPolicy::default(), None, &default)
                 .0
                 .close_tab_on_disconnect
+        );
+    }
+
+    #[test]
+    fn the_collapse_switch_follows_the_user_and_the_policy_wins_and_locks_it() {
+        let default = UserSettings::default();
+        for user_value in [false, true] {
+            let user = UserSettings {
+                collapse_session_list_on_open: user_value,
+                ..UserSettings::default()
+            };
+            let (effective, locked) =
+                resolve_settings(&AdminPolicy::default(), Some(&user), &default);
+            assert_eq!(effective.collapse_session_list_on_open, user_value);
+            assert!(!locked.collapse_session_list_on_open);
+
+            for policy_value in [false, true] {
+                let policy = AdminPolicy {
+                    collapse_session_list_on_open: Some(policy_value),
+                    ..AdminPolicy::default()
+                };
+                let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+                assert_eq!(effective.collapse_session_list_on_open, policy_value);
+                assert!(locked.collapse_session_list_on_open);
+            }
+        }
+        assert!(
+            resolve_settings(&AdminPolicy::default(), None, &default)
+                .0
+                .collapse_session_list_on_open
         );
     }
 

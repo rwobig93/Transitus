@@ -240,6 +240,7 @@ pub enum Message {
     RevokeAllowedScript(ScriptIdentity),
     VaultIdleLockSelected(IdleLockChoice),
     VaultScreenLockToggled(bool),
+    CollapseSessionListOnOpenToggled(bool),
     CloseTabOnDisconnectToggled(bool),
     /// A family row was picked; the empty family is the default.
     UiFontFamilySelected(String),

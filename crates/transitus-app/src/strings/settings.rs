@@ -448,6 +448,10 @@ pub const NOTE_CONNECT_CONFIRM_INVALID: &str = "Enter a whole number of sessions
 pub const SECTION_PANELS: &str = "Panels & tabs";
 pub const LABEL_SESSION_LIST_OPEN_ON: &str = "Session list opens on";
 pub const DESC_SESSION_LIST_OPEN_ON: &str = "Hover opens the session list when the pointer reaches its tab on the left edge; Click waits for a click on the tab. It applies while the list is not pinned. F6 opens it either way";
+pub const LABEL_COLLAPSE_SESSION_LIST_ON_OPEN: &str = "Collapse session list on open";
+pub const COLLAPSE_SESSION_LIST_ON_OPEN_ENABLE: &str =
+    "Slide the session list away when a session opens from it";
+pub const DESC_COLLAPSE_SESSION_LIST_ON_OPEN: &str = "Slides the session list away when you open a session from it while it is not pinned. Off keeps it open. A pinned list always stays";
 pub const LABEL_DRAWER_OPEN_ON: &str = "Extensibility opens on";
 pub const DESC_DRAWER_OPEN_ON: &str = "The bottom drawer (Send to sessions, button bars, scripts, SFTP). Hover opens it at its tab, Click waits for a click";
 pub const SECTION_TABS: &str = "Tabs";

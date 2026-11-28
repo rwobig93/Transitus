@@ -1,3 +1,5 @@
+| Collapse session list on open | `1` slides an unpinned session list away when a session opens from it and locks that on. `0` keeps the list open and locks that. A pinned list always stays. The Settings window then shows a locked "Collapse session list on open" row | Yes, at once when settings are saved or the policy reloads |
+| Collapse session list on open | `CollapseSessionListOnOpen` (DWORD) | `collapse_session_list_on_open` | `0` or `1`, `false` or `true` | users choose, on |
 # Admin policy reference
 
 Audience: administrators
@@ -242,6 +244,7 @@ forbid_changed_identity_update = true
 rdp_clipboard = false
 escape_strict_mode = true
 close_tab_on_disconnect = true
+collapse_session_list_on_open = true
 
 [proxy.Custom]
 kind = "Http"

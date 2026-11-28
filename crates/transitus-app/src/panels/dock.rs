@@ -714,6 +714,12 @@ impl Dock {
         self.normalize();
     }
 
+    /// Moves focus to the workspace and leaves the overlay open, whoever opened it.
+    pub fn release_focus(&mut self) {
+        self.focus = None;
+        self.normalize();
+    }
+
     /// Dismisses visual focus. Focus returns to the workspace unless `keep_focus`, and the
     /// overlay closes as `close` says. The open and active tabs are drawn plain until a tab or
     /// an overlay panel is used again, so a drawer that stays open no longer stands out.

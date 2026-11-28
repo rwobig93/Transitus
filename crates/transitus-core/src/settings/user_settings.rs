@@ -78,6 +78,11 @@ pub struct UserSettings {
     /// and locks it. A file written before this setting existed loads as off.
     #[serde(default = "default_close_tab_on_disconnect")]
     pub close_tab_on_disconnect: bool,
+    /// Whether opening a session from the session list slides an unpinned list away. On by
+    /// default; an admin policy value wins and locks it. A file written before this setting
+    /// existed loads as on.
+    #[serde(default = "default_collapse_session_list_on_open")]
+    pub collapse_session_list_on_open: bool,
     /// How many sessions the session list's history keeps, newest first. No admin policy governs
     /// it. A file written without it loads [`UserSettings::DEFAULT_HISTORY_MAX`]; resolution
     /// clamps it to 1-[`crate::settings::MAX_HISTORY_MAX`].
@@ -238,6 +243,11 @@ fn default_close_tab_on_disconnect() -> bool {
     false
 }
 
+/// The serde default of [`UserSettings::collapse_session_list_on_open`].
+fn default_collapse_session_list_on_open() -> bool {
+    true
+}
+
 /// The serde default of [`UserSettings::history_max`].
 fn default_history_max() -> u16 {
     UserSettings::DEFAULT_HISTORY_MAX
@@ -306,6 +316,7 @@ impl Default for UserSettings {
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
             lock_vault_on_screen_lock: default_lock_vault_on_screen_lock(),
             close_tab_on_disconnect: default_close_tab_on_disconnect(),
+            collapse_session_list_on_open: default_collapse_session_list_on_open(),
             history_max: default_history_max(),
             history_clear_on_exit: default_history_clear_on_exit(),
             mark_downloads: default_mark_downloads(),
@@ -1442,6 +1453,49 @@ mod tests {
     }
 
     #[test]
+    fn collapse_session_list_on_open_is_on_by_default_persists_and_loads_on_from_an_old_file() {
+        assert!(UserSettings::default().collapse_session_list_on_open);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                collapse_session_list_on_open: false,
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("collapse_session_list_on_open = false"),
+            "{text}"
+        );
+        assert!(
+            !store
+                .load()
+                .expect("load")
+                .into_value()
+                .collapse_session_list_on_open
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("collapse_session_list_on_open"))
+            .map(|line| {
+                format!(
+                    "{line}
+"
+                )
+            })
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert!(loaded.collapse_session_list_on_open);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
     fn mark_downloads_is_on_by_default_persists_and_loads_on_from_an_old_file() {
         assert!(UserSettings::default().mark_downloads);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1592,6 +1646,7 @@ mod tests {
             vault_idle_lock_minutes: None,
             lock_vault_on_screen_lock: true,
             close_tab_on_disconnect: true,
+            collapse_session_list_on_open: false,
             history_max: 64,
             history_clear_on_exit: false,
             mark_downloads: false,
@@ -1676,6 +1731,7 @@ mod tests {
             vault_idle_lock_minutes: Some(60),
             lock_vault_on_screen_lock: true,
             close_tab_on_disconnect: true,
+            collapse_session_list_on_open: false,
             history_max: 1,
             history_clear_on_exit: false,
             mark_downloads: false,

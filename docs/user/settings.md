@@ -1,3 +1,4 @@
+| Collapse session list on open | On, Off (**Slide the session list away when a session opens from it**) | On | Under **Panels** on the **Panels & tabs** page. Opening a session from an unpinned [session list](folders.md#pin-or-auto-hide-the-session-list) (a double click, Enter or the context menu) slides the list away; off keeps it open. A pinned list always stays. Applies at once. Stored as `collapse_session_list_on_open` in `settings.toml` and carried by export. An administrator can set it by policy (`CollapseSessionListOnOpen`, see the [policy reference](../admin/policy-reference.md)); the row then shows the value as **Locked by policy** and an import leaves it alone|
 # Settings and data folders
 
 Audience: users

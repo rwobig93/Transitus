@@ -1,6 +1,7 @@
 @schema 1
 allow_builtin_script_runs
 close_tab_on_disconnect
+collapse_session_list_on_open
 connect_bar_chord
 connect_confirm_above
 custom_theme

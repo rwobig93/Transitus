@@ -343,6 +343,7 @@ impl SettingsModel {
             }
             Message::VaultIdleLockSelected(IdleLockChoice(minutes)) => Edit::VaultIdleLock(minutes),
             Message::VaultScreenLockToggled(on) => Edit::VaultScreenLock(on),
+            Message::CollapseSessionListOnOpenToggled(on) => Edit::CollapseSessionListOnOpen(on),
             Message::CloseTabOnDisconnectToggled(on) => Edit::CloseTabOnDisconnect(on),
             Message::UiFontFamilySelected(family) => Edit::UiFontFamily(family),
             Message::TerminalFontFamilySelected(family) => Edit::TerminalFontFamily(family),

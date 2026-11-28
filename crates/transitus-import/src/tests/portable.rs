@@ -426,6 +426,7 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         vault_idle_lock_minutes: Some(5),
         lock_vault_on_screen_lock: true,
         close_tab_on_disconnect: true,
+        collapse_session_list_on_open: false,
         history_max: 50,
         history_clear_on_exit: false,
         mark_downloads: false,
@@ -789,6 +790,35 @@ fn an_export_without_the_close_tab_switch_imports_it_as_off_and_a_current_one_ap
 }
 
 #[test]
+fn an_export_without_the_collapse_switch_imports_it_as_on_and_a_current_one_applies() {
+    let mut json =
+        serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
+    assert_eq!(json["collapse_session_list_on_open"], false);
+    json.as_object_mut()
+        .expect("object")
+        .remove("collapse_session_list_on_open");
+    let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
+    assert!(old.collapse_session_list_on_open);
+
+    let mut user = UserSettings::default();
+    PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &LockedFields::default());
+    assert!(!user.collapse_session_list_on_open);
+
+    let locked = LockedFields {
+        collapse_session_list_on_open: true,
+        ..LockedFields::default()
+    };
+    let mut user = UserSettings::default();
+    let result = PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &locked);
+    assert!(user.collapse_session_list_on_open);
+    assert!(
+        result
+            .locked
+            .contains(&SettingKey::CollapseSessionListOnOpen)
+    );
+}
+
+#[test]
 fn an_export_without_the_history_settings_imports_the_defaults_and_a_current_one_applies() {
     let mut json =
         serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
@@ -898,6 +928,7 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
         vault_idle_lock_minutes: _,
         lock_vault_on_screen_lock: _,
         close_tab_on_disconnect: _,
+        collapse_session_list_on_open: _,
         history_max: _,
         history_clear_on_exit: _,
         mark_downloads: _,

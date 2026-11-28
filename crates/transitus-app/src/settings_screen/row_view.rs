@@ -388,6 +388,12 @@ impl SettingsModel {
                 open_on_select(self.drawer_open_on, Message::DrawerOpenOnSelected)
             }
             (RowId::FolderState, true) => folder_mode_select(self.folder_mode),
+            (RowId::CollapseSessionListOnOpen, true) => {
+                key_check(self.effective.collapse_session_list_on_open)
+                    .label(strings::COLLAPSE_SESSION_LIST_ON_OPEN_ENABLE)
+                    .on_toggle(Message::CollapseSessionListOnOpenToggled)
+                    .into()
+            }
             (RowId::SendLineEnding, true) => enum_select(
                 LineEnding::ALL,
                 self.send.ending,

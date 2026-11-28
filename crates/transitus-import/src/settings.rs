@@ -95,6 +95,7 @@ pub enum SettingKey {
     VaultIdleLock,
     LockOnScreenLock,
     CloseTabOnDisconnect,
+    CollapseSessionListOnOpen,
     HistoryMax,
     HistoryClearOnExit,
     MarkDownloads,
@@ -146,6 +147,9 @@ pub struct PortableSettings {
     /// An export written before this setting existed imports it as off, the app's default.
     #[serde(default = "close_tab_on_disconnect_default")]
     pub close_tab_on_disconnect: bool,
+    /// An export written before this setting existed imports it as on, the app's default.
+    #[serde(default = "collapse_session_list_on_open_default")]
+    pub collapse_session_list_on_open: bool,
     /// An export written before this setting existed imports the app's default.
     #[serde(default = "history_max_default")]
     pub history_max: u16,
@@ -226,6 +230,9 @@ setting_keys! {
     CloseTabOnDisconnect, "close_tab_on_disconnect", close_tab_on_disconnect,
         |l: &LockedFields| l.close_tab_on_disconnect,
         |s: &PortableSettings| show_bool(s.close_tab_on_disconnect);
+    CollapseSessionListOnOpen, "collapse_session_list_on_open", collapse_session_list_on_open,
+        |l: &LockedFields| l.collapse_session_list_on_open,
+        |s: &PortableSettings| show_bool(s.collapse_session_list_on_open);
     HistoryMax, "history_max", history_max, |_: &LockedFields| false,
         |s: &PortableSettings| format!("{} sessions", s.history_max);
     HistoryClearOnExit, "history_clear_on_exit", history_clear_on_exit,
@@ -268,6 +275,10 @@ fn lock_on_screen_lock_default() -> bool {
 
 fn close_tab_on_disconnect_default() -> bool {
     UserSettings::default().close_tab_on_disconnect
+}
+
+fn collapse_session_list_on_open_default() -> bool {
+    UserSettings::default().collapse_session_list_on_open
 }
 
 fn history_max_default() -> u16 {
@@ -326,7 +337,7 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 17] = [
+    pub const INCLUDED: [&'static str; 18] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
@@ -336,6 +347,7 @@ impl PortableSettings {
         "vault_idle_lock_minutes",
         "lock_vault_on_screen_lock",
         "close_tab_on_disconnect",
+        "collapse_session_list_on_open",
         "history_max",
         "history_clear_on_exit",
         "mark_downloads",
@@ -393,6 +405,7 @@ impl PortableSettings {
             vault_idle_lock_minutes: user.vault_idle_lock_minutes,
             lock_vault_on_screen_lock: user.lock_vault_on_screen_lock,
             close_tab_on_disconnect: user.close_tab_on_disconnect,
+            collapse_session_list_on_open: user.collapse_session_list_on_open,
             history_max: user.history_max,
             history_clear_on_exit: user.history_clear_on_exit,
             mark_downloads: user.mark_downloads,
@@ -472,6 +485,7 @@ impl PortableSettings {
         user.vault_idle_lock_minutes = portable.vault_idle_lock_minutes;
         user.lock_vault_on_screen_lock = portable.lock_vault_on_screen_lock;
         user.close_tab_on_disconnect = portable.close_tab_on_disconnect;
+        user.collapse_session_list_on_open = portable.collapse_session_list_on_open;
         user.history_max = portable.history_max;
         user.history_clear_on_exit = portable.history_clear_on_exit;
         user.mark_downloads = portable.mark_downloads;

@@ -58,6 +58,8 @@ pub enum RowId {
     /// What opens the Extensibility drawer.
     DrawerOpenOn,
     FolderState,
+    /// Slide an unpinned session list away once a session opens from it.
+    CollapseSessionListOnOpen,
     /// Close a session tab once its session was connected and then disconnected.
     CloseTabOnDisconnect,
     /// How many sessions the session history keeps.
@@ -181,8 +183,9 @@ impl RowId {
     ];
 
     /// The rows of the Panels card of the Panels section, in display order.
-    pub(super) const PANELS: [Self; 3] = [
+    pub(super) const PANELS: [Self; 4] = [
         Self::SessionListOpenOn,
+        Self::CollapseSessionListOnOpen,
         Self::DrawerOpenOn,
         Self::FolderState,
     ];
@@ -281,6 +284,7 @@ impl RowId {
             Self::SessionListOpenOn => strings::DESC_SESSION_LIST_OPEN_ON,
             Self::DrawerOpenOn => strings::DESC_DRAWER_OPEN_ON,
             Self::FolderState => strings::DESC_FOLDER_STATE,
+            Self::CollapseSessionListOnOpen => strings::DESC_COLLAPSE_SESSION_LIST_ON_OPEN,
             Self::CloseTabOnDisconnect => strings::DESC_CLOSE_TAB_ON_DISCONNECT,
             Self::HistoryMax => strings::DESC_HISTORY_MAX,
             Self::HistoryClearOnExit => strings::DESC_HISTORY_CLEAR_ON_EXIT,

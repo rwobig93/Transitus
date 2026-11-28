@@ -20,6 +20,7 @@ impl SettingsModel {
             RowId::LocalApi => self.locked.local_api_enabled,
             RowId::ConnectConfirm => self.locked.connect_confirm_above,
             RowId::CloseTabOnDisconnect => self.locked.close_tab_on_disconnect,
+            RowId::CollapseSessionListOnOpen => self.locked.collapse_session_list_on_open,
             RowId::PauseScriptTriggers => self.effective.forbid_script_triggers,
             RowId::GraphicsBackend => self.locked.graphics_backend,
             RowId::LogLevel => self.locked.log_level,
@@ -541,11 +542,19 @@ impl SettingsModel {
     /// The Panels card of the Panels section.
     pub(super) fn panel_rows(&self) -> Vec<Row> {
         let row = |id, label, value: String| Row::new(id, label, value, self.row_state(id), None);
+        let collapse = self.row_state(RowId::CollapseSessionListOnOpen);
         vec![
             row(
                 RowId::SessionListOpenOn,
                 strings::LABEL_SESSION_LIST_OPEN_ON,
                 strings::open_on_label(self.session_list_open_on).to_owned(),
+            ),
+            Row::new(
+                RowId::CollapseSessionListOnOpen,
+                strings::LABEL_COLLAPSE_SESSION_LIST_ON_OPEN,
+                strings::on_off_label(self.effective.collapse_session_list_on_open).to_owned(),
+                collapse,
+                (collapse == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY),
             ),
             row(
                 RowId::DrawerOpenOn,

@@ -141,6 +141,10 @@ pub(crate) struct Lease {
 }
 
 impl Lease {
+    #[expect(
+        clippy::expect_used,
+        reason = "the client is only taken by finish, which consumes the lease"
+    )]
     pub fn client(&mut self) -> &mut FtpClient {
         self.client
             .as_mut()

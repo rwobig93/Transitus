@@ -39,6 +39,8 @@
 //! Passwords travel as [`transitus_core::logging::Secret`] and are never logged; the session
 //! keeps its password for the life of the [`FtpFs`] because every pooled connection signs in.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod client;
 pub mod config;
 mod control;

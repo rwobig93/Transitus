@@ -80,6 +80,10 @@ const SCHEMA_VERSION: u32 = 1;
 /// Product name recorded in the manifest and used as the artifact prefix.
 const PRODUCT: &str = "transitus";
 
+/// Manifest kind and os/arch label of the release SBOM, which is not a package.
+const SBOM_KIND: &str = "sbom";
+const SBOM_PLATFORM: &str = "any";
+
 /// The signed release manifest.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct ReleaseManifest {
@@ -257,8 +261,16 @@ impl ReleaseManifestBuilder {
         })
     }
 
+    /// File name of this version's CycloneDX SBOM, which `scripts/release/generate-sbom.sh`
+    /// writes into the dist directory.
+    fn sbom_name(&self) -> String {
+        format!("{PRODUCT}-{}.cdx.json", self.version)
+    }
+
     /// Hashes every asset of this version in the dist directory, sorted by
-    /// file name.
+    /// file name. The SBOM, when present, is listed as kind `sbom` for platform `any`, so the
+    /// merged `SHA256SUMS` and the signed manifest cover it; it has no `SHA256SUMS.<kind>`
+    /// fragment and does not count as a package kind.
     pub fn collect_assets(&self) -> Result<Vec<ManifestAsset>> {
         let entries = fs::read_dir(&self.dist)
             .with_context(|| format!("failed to read dist dir `{}`", self.dist.display()))?;
@@ -271,7 +283,15 @@ impl ReleaseManifestBuilder {
             let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
                 continue;
             };
-            let Some((kind, os, arch)) = self.classify(&file_name) else {
+            let (kind, os, arch) = if file_name == self.sbom_name() {
+                (
+                    SBOM_KIND.to_string(),
+                    SBOM_PLATFORM.to_string(),
+                    SBOM_PLATFORM.to_string(),
+                )
+            } else if let Some((kind, os, arch)) = self.classify(&file_name) {
+                (naming::kind_name(kind), os, arch)
+            } else {
                 continue;
             };
             let path = entry.path();
@@ -279,7 +299,7 @@ impl ReleaseManifestBuilder {
                 sha256: sha256sums::hash_file(&path)?,
                 size: entry.metadata()?.len(),
                 name: file_name,
-                kind: naming::kind_name(kind),
+                kind,
                 os,
                 arch,
             });

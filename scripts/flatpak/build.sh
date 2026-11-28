@@ -16,6 +16,9 @@
 # (steps 1-2 alone only need the first group). Linux only.
 #
 # Env: TRANSITUS_RELEASE_VERSION (else CI_COMMIT_TAG without its v, else 0.0.0-dev) stamps the build;
+#      TRANSITUS_RELEASE_DATE (YYYY-MM-DD, else the HEAD commit date) dates the AppStream release entry
+#      that scripts/flatpak/add-release.sh adds to the installed metainfo (0.0.0-dev builds get a
+#      development release);
 #      FLATPAK_CARGO_GENERATOR_COMMIT / FLATPAK_CARGO_GENERATOR_SHA256 override the pins below.
 # Exit: 0 on success, 1 on a failed step, 2 on a missing tool or bad argument.
 set +x
@@ -70,7 +73,9 @@ log "generating cargo-sources.json from Cargo.lock"
 tag="${CI_COMMIT_TAG:-}"
 version="${TRANSITUS_RELEASE_VERSION:-${tag#v}}"
 version="${version:-0.0.0-dev}"
-sed "s/^    TRANSITUS_RELEASE_VERSION: .*/    TRANSITUS_RELEASE_VERSION: ${version}/" \
+release_date="${TRANSITUS_RELEASE_DATE:-$(git log -1 --format=%cs)}"
+sed -e "s/^    TRANSITUS_RELEASE_VERSION: .*/    TRANSITUS_RELEASE_VERSION: ${version}/" \
+    -e "s/^    TRANSITUS_RELEASE_DATE: .*/    TRANSITUS_RELEASE_DATE: ${release_date}/" \
     "packaging/flatpak/${MANIFEST}" > "$WORK/${MANIFEST}"
 log "running flatpak-builder"
 flatpak-builder --force-clean --user --install-deps-from=flathub \

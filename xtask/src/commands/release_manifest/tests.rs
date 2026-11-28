@@ -93,6 +93,36 @@ fn builds_sorted_manifest_ignoring_other_versions_and_files() {
 }
 
 #[test]
+fn lists_this_versions_sbom_as_an_asset_of_kind_sbom() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &ALL_KINDS);
+    seed(
+        dir.path(),
+        &["transitus-1.2.3.cdx.json", "transitus-1.2.2.cdx.json"],
+    );
+    seed_fragments(dir.path());
+    let manifest = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
+        .unwrap()
+        .build(None, None)
+        .unwrap();
+
+    let sbom: Vec<&ManifestAsset> = manifest
+        .assets
+        .iter()
+        .filter(|a| a.kind == "sbom")
+        .collect();
+    assert_eq!(sbom.len(), 1);
+    assert_eq!(sbom[0].name, "transitus-1.2.3.cdx.json");
+    assert_eq!((sbom[0].os.as_str(), sbom[0].arch.as_str()), ("any", "any"));
+    assert!(
+        manifest
+            .sha256sums()
+            .contains("  transitus-1.2.3.cdx.json\n")
+    );
+    assert!(!manifest.sha256sums().contains("1.2.2.cdx.json"));
+}
+
+#[test]
 fn fails_closed_when_a_package_kind_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path(), &ALL_KINDS[..4]);

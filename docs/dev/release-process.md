@@ -32,7 +32,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `package:windows:release`, `package:linux:release` (the same packages) | - | - | protected `v*` | - |
 | `vnc-image:*`, `rdp-image:xrdp` | when its Dockerfile changes | - | - | - |
 | `plan-release`, `tag-release` | - | yes | - | - |
-| `release-notes`, `merge-sha256sums`, `sign-manifest`, `publish-release` | - | - | protected `vX.Y.Z` only | - |
+| `release-notes`, `release-sbom`, `merge-sha256sums`, `sign-manifest`, `publish-release` | - | - | protected `vX.Y.Z` only | - |
 | `fuzz:scheduled` | - | - | - | unless `SCHEDULE_KIND` is `advisories` |
 
 - **Why `main` runs no checks** - a check that can fail on `main` blocks nothing it could still prevent, it only reports a broken release path after the fact. Advisories are the clearest case: `cargo deny check advisories` gives a different answer tomorrow for the same tree, so it runs on every MR and on the schedules, never on `main` or tags
@@ -70,6 +70,7 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 | `package:windows:release`, `package:linux:release` | tag | none | builds MSI and zip, and deb, AppImage and tarball, each from one release build; the MR runs the same script as `package:windows` and `package:linux` ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard` |
 | `merge-sha256sums` | tag | none | `xtask release-manifest --notes-file target/release/release-notes.md` -> canonical `SHA256SUMS` + `release-manifest.json` with the notes embedded (needs `release-notes`) |
 | `release-notes` | tag | none | `xtask release-notes` -> `release-notes.md` for this tag only |
+| `release-sbom` | tag | none | [`generate-sbom.sh`](../../scripts/release/generate-sbom.sh): CycloneDX JSON SBOM of `transitus-app` (every platform, no build or dev dependencies) from the pinned cargo-cyclonedx -> `transitus-X.Y.Z.cdx.json` in the dist directory, so `merge-sha256sums` hashes and signs it with the packages |
 | `sign-manifest` | tag | `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` | [`sign-manifest.sh`](../../scripts/release/sign-manifest.sh) -> `release-manifest.json.minisig`. Refuses a manifest without `release_notes` before it touches a secret |
 | `publish-release` | tag | `CI_JOB_TOKEN` only | [`publish-release.sh`](../../scripts/release/publish-release.sh): verify, upload, `glab release create` |
 
@@ -81,7 +82,8 @@ Every asset is uploaded to the Generic Package Registry as package `transitus`, 
 
 - `transitus-X.Y.Z-windows-x86_64.msi`, `transitus-X.Y.Z-windows-x86_64.zip`
 - `transitus-X.Y.Z-linux-x86_64.deb`, `transitus-X.Y.Z-linux-x86_64.AppImage`, `transitus-X.Y.Z-linux-x86_64.tar.gz`
-- `SHA256SUMS` - `sha256sum -c` format, one line per package
+- `transitus-X.Y.Z.cdx.json` - CycloneDX 1.5 SBOM listing the dependency tree of `transitus-app` (`transitus-cli` uses a subset of it); the component version inside is the Cargo manifest version, the file name carries the release version. It is listed in the manifest as kind `sbom` for OS and architecture `any`, so the update client never selects it
+- `SHA256SUMS` - `sha256sum -c` format, one line per package and the SBOM
 - `release-manifest.json` - schema version, name, version, tag, commit, each asset's name, kind, OS, architecture, size and SHA-256, and the `release_notes`
 - `release-manifest.json.minisig` - minisign signature by key `23E96C26D7128E8C`
 
@@ -96,6 +98,8 @@ The notes the update dialog shows come from the signed manifest, not from the un
 - `publish-release.sh` fails unless the signed notes equal `release-notes.md`, or are its first 16 KiB followed by the `...` line. The same text is still published as the release description for people on the release page. Notes that needed cleaning (a CR or a control character) fail the check, so keep `release-notes.md` clean
 
 Every package contains the `LICENSE` and a `THIRD-PARTY-NOTICES` file generated at build time, see [Third-party notices](build.md#third-party-notices)
+
+The Flatpak is not a release asset: `scripts/flatpak/build.sh` builds it locally, and `scripts/flatpak/add-release.sh` adds the AppStream `<releases>` entry (the build version and the HEAD commit date, or a development release for `0.0.0-dev`) to the metainfo it installs, so the committed metainfo carries no per-release entry
 
 To verify a download by hand, see [Verify a release](#verify-a-release)
 

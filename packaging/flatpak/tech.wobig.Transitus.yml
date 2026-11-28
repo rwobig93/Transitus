@@ -48,6 +48,8 @@ build-options:
     CARGO_NET_OFFLINE: 'true'
     # Replaced by scripts/flatpak/build.sh when a release version is known.
     TRANSITUS_RELEASE_VERSION: 0.0.0-dev
+    # Commit date of the build, replaced together with the version; it dates the metainfo release.
+    TRANSITUS_RELEASE_DATE: 1970-01-01
 
 modules:
   # The pcsc crate links libpcsclite, which the freedesktop runtime does not ship. Only the
@@ -98,7 +100,9 @@ modules:
       - sed -e "s/^Icon=.*/Icon=${FLATPAK_ID}/" packaging/appimage/transitus.desktop > ${FLATPAK_ID}.desktop
       - install -Dm644 ${FLATPAK_ID}.desktop /app/share/applications/${FLATPAK_ID}.desktop
       - install -Dm644 packaging/appimage/transitus.png /app/share/icons/hicolor/256x256/apps/${FLATPAK_ID}.png
-      - install -Dm644 packaging/flatpak/${FLATPAK_ID}.metainfo.xml /app/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      # The committed metainfo has no release entry; the build adds one for this version.
+      - bash scripts/flatpak/add-release.sh packaging/flatpak/${FLATPAK_ID}.metainfo.xml "$TRANSITUS_RELEASE_VERSION" "$TRANSITUS_RELEASE_DATE" > ${FLATPAK_ID}.metainfo.xml
+      - install -Dm644 ${FLATPAK_ID}.metainfo.xml /app/share/metainfo/${FLATPAK_ID}.metainfo.xml
       - install -Dm644 LICENSE /app/share/licenses/${FLATPAK_ID}/LICENSE
     sources:
       - type: dir

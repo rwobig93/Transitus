@@ -11,6 +11,7 @@
 # Protected vX.Y.Z tag pipeline (the tag push above, or a Maintainer's manual tag):
 #   package:windows:release,  ci/package.yml, the same scripts every merge request ran (build
 #   package:linux:release     stage); each builds its OS's packages from one release build
+#   release-sbom      scripts/release/generate-sbom.sh -> transitus-<version>.cdx.json in the dist dir
 #   release-notes     xtask release-notes -> release-notes.md (git-cliff, this tag only)
 #   merge-sha256sums  xtask release-manifest -> canonical SHA256SUMS + release-manifest.json,
 #                     with release-notes.md embedded as `release_notes` (so it is signed too)
@@ -114,6 +115,9 @@ merge-sha256sums:
       artifacts: true
     - job: "package:linux:release"
       artifacts: true
+    # The SBOM is hashed with the packages, so it is in SHA256SUMS and the signed manifest.
+    - job: release-sbom
+      artifacts: true
     # The notes are embedded in the manifest, so the update client shows signed text only.
     - job: release-notes
       artifacts: true
@@ -124,6 +128,21 @@ merge-sha256sums:
     paths:
       - target/release/SHA256SUMS
       - target/release/release-manifest.json
+    expire_in: 30 days
+
+release-sbom:
+  extends:
+    - .linux_release_job
+    - .rules_release_tag
+  stage: release
+  needs: []
+  # No secrets and no cache: it downloads the pinned cargo-cyclonedx and resolves the locked tree.
+  timeout: 15m
+  script:
+    - bash scripts/release/generate-sbom.sh
+  artifacts:
+    paths:
+      - target/package/dist/transitus-*.cdx.json
     expire_in: 30 days
 
 release-notes:
@@ -176,6 +195,8 @@ publish-release:
     - job: "package:linux:release"
       artifacts: true
     - job: merge-sha256sums
+      artifacts: true
+    - job: release-sbom
       artifacts: true
     - job: sign-manifest
       artifacts: true

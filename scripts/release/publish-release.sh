@@ -61,6 +61,8 @@ done
 # valid signature from the committed release key.
 (cd "$dist_dir" && sha256sum --check --strict --quiet "${OLDPWD}/${sums}") ||
     release_fail "an asset in ${dist_dir} does not match ${sums}"
+grep -q "^[0-9a-f]\{64\}  transitus-${version}\.cdx\.json\$" "$sums" ||
+    release_fail "${sums} does not list the SBOM transitus-${version}.cdx.json"
 minisign -V -p "$public_key" -m "$manifest" >/dev/null ||
     release_fail "${signature} does not verify against ${public_key}"
 grep -q "\"version\": \"${version}\"" "$manifest" ||

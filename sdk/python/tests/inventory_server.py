@@ -1,4 +1,4 @@
-"""A loopback stand-in for the NetBox and Nautobot REST APIs the inventory sync examples read.
+"""A loopback stand-in for the NetBox and Nautobot REST APIs the built-in inventory sync scripts read.
 
 It serves the canned JSON of crates/transitus-script/tests/fixtures/inventory/<product>/ at /api/dcim/<name>/ (devices, locations, racks and, for NetBox, sites)
 and at /api/virtualization/<name>/ (virtual-machines and, for Nautobot, clusters)

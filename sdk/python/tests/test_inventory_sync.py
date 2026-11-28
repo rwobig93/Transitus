@@ -1,4 +1,4 @@
-"""Tests of the NetBox and Nautobot inventory sync examples, run as child processes.
+"""Tests of the NetBox and Nautobot built-in inventory sync scripts, run as child processes.
 
 Each script reads the canned inventory of inventory_server.py and saves sessions through the `rpc_fixture` API server (set TRANSITUS_RPC_FIXTURE to its
 binary, or run scripts/python-client-tests.sh). Every assertion about what a run changed reads the store through the API afterwards.
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 # region Globals
 
+BUILTIN_INVENTORY_DIR = test_client.PYTHON_DIR.parent.parent / "builtin-scripts" / "inventory"
 NETOPS_RO = "00000000-0000-0000-0000-6e65746f7073"
 DEVICE_TABLE = "/api/dcim/devices/"
 VM_TABLE = "/api/virtualization/virtual-machines/"
@@ -126,7 +127,7 @@ class SyncCases(test_client.ServerTestCase):
 			installed_in = str(Path(transitus.__file__).resolve().parent.parent)
 			child["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, child.get("PYTHONPATH")]))
 			process = subprocess.run(
-				[sys.executable, str(test_client.EXAMPLES_DIR / self.script), f"url={server.url}", *arguments],
+				[sys.executable, str(BUILTIN_INVENTORY_DIR / self.script), f"url={server.url}", *arguments],
 				env=child,
 				capture_output=True,
 				text=True,
@@ -992,7 +993,7 @@ class SyncCases(test_client.ServerTestCase):
 class ProgressReporterTests(unittest.TestCase):
 	"""The throttle of run.set_progress in both scripts, driven with a fake client and a fake clock."""
 
-	SCRIPTS = ("example_sync_netbox.py", "example_sync_nautobot.py")
+	SCRIPTS = ("inventory_netbox.py", "inventory_nautobot.py")
 
 	class Progress:
 		def __init__(self, refuse: bool = False) -> None:
@@ -1010,7 +1011,7 @@ class ProgressReporterTests(unittest.TestCase):
 
 	@staticmethod
 	def reporter_class(script: str) -> Any:
-		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.EXAMPLES_DIR / script)
+		spec = importlib.util.spec_from_file_location(Path(script).stem, BUILTIN_INVENTORY_DIR / script)
 		assert spec is not None and spec.loader is not None
 		module = importlib.util.module_from_spec(spec)
 		spec.loader.exec_module(module)
@@ -1055,11 +1056,11 @@ class ProgressReporterTests(unittest.TestCase):
 class PlainHttpTests(unittest.TestCase):
 	"""Which base URLs the scripts accept, since the API token is sent to them."""
 
-	SCRIPTS = ("example_sync_netbox.py", "example_sync_nautobot.py")
+	SCRIPTS = ("inventory_netbox.py", "inventory_nautobot.py")
 
 	@staticmethod
 	def settings_class(script: str) -> Any:
-		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.EXAMPLES_DIR / script)
+		spec = importlib.util.spec_from_file_location(Path(script).stem, BUILTIN_INVENTORY_DIR / script)
 		assert spec is not None and spec.loader is not None
 		module = importlib.util.module_from_spec(spec)
 		spec.loader.exec_module(module)
@@ -1099,7 +1100,7 @@ class PlainHttpTests(unittest.TestCase):
 class ProtocolRulesTests(unittest.TestCase):
 	"""Parsing and matching of the protocol rules both scripts carry."""
 
-	SCRIPTS = ("example_sync_netbox.py", "example_sync_nautobot.py")
+	SCRIPTS = ("inventory_netbox.py", "inventory_nautobot.py")
 	ROW: ClassVar[dict[str, Any]] = {
 		"name": "srv1",
 		"role": {"name": "Windows Server", "slug": "windows_server"},
@@ -1113,7 +1114,7 @@ class ProtocolRulesTests(unittest.TestCase):
 
 	@staticmethod
 	def module(script: str) -> Any:
-		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.EXAMPLES_DIR / script)
+		spec = importlib.util.spec_from_file_location(Path(script).stem, BUILTIN_INVENTORY_DIR / script)
 		assert spec is not None and spec.loader is not None
 		module = importlib.util.module_from_spec(spec)
 		spec.loader.exec_module(module)
@@ -1202,7 +1203,7 @@ class ProtocolRulesTests(unittest.TestCase):
 class VaultFieldTests(unittest.TestCase):
 	"""How both scripts read the vault credential label from a plain or dotted vault_field."""
 
-	SCRIPTS = ("example_sync_netbox.py", "example_sync_nautobot.py")
+	SCRIPTS = ("inventory_netbox.py", "inventory_nautobot.py")
 
 	def label(self, script: str, vault_field: str, row: dict[str, Any]) -> str:
 		module = ProtocolRulesTests.module(script)
@@ -1249,7 +1250,7 @@ class ManifestTests(unittest.TestCase):
 	@staticmethod
 	def block(script: str, marker: str) -> dict[str, Any]:
 		"""The TOML of the comment block that starts at the `marker` line and ends at the next marker or the first line that is not a comment."""
-		lines = (test_client.EXAMPLES_DIR / script).read_text(encoding="utf-8").splitlines()
+		lines = (BUILTIN_INVENTORY_DIR / script).read_text(encoding="utf-8").splitlines()
 		body: list[str] = []
 		for line in lines[lines.index(f"# {marker}") + 1 :]:
 			if not line.startswith("#") or line.startswith("# transitus:"):
@@ -1258,7 +1259,7 @@ class ManifestTests(unittest.TestCase):
 		return tomllib.loads(os.linesep.join(body))
 
 	def test_each_script_asks_for_its_scopes_and_lists_only_its_own_secret(self) -> None:
-		for script, secret in (("example_sync_netbox.py", "netbox"), ("example_sync_nautobot.py", "nautobot")):
+		for script, secret in (("inventory_netbox.py", "netbox"), ("inventory_nautobot.py", "nautobot")):
 			manifest = self.block(script, "transitus:capabilities")
 			parameters = self.block(script, "transitus:parameters")["parameter"]
 			by_name = {parameter["name"]: parameter for parameter in parameters}
@@ -1276,8 +1277,8 @@ class ManifestTests(unittest.TestCase):
 			self.assertNotIn("default", by_name["protocol_rules"], script)
 
 	def test_no_script_reads_the_environment_or_names_a_credential_word_as_a_parameter(self) -> None:
-		for script in ("example_sync_netbox.py", "example_sync_nautobot.py"):
-			source = (test_client.EXAMPLES_DIR / script).read_text(encoding="utf-8")
+		for script in ("inventory_netbox.py", "inventory_nautobot.py"):
+			source = (BUILTIN_INVENTORY_DIR / script).read_text(encoding="utf-8")
 			names = [parameter["name"] for parameter in self.block(script, "transitus:parameters")["parameter"]]
 
 			self.assertNotIn("environ", source, script)
@@ -1286,7 +1287,7 @@ class ManifestTests(unittest.TestCase):
 
 
 class NetboxSyncTests(SyncCases):
-	script = "example_sync_netbox.py"
+	script = "inventory_netbox.py"
 	product = NETBOX
 	token_key = "netbox_sync_token"
 	secret_name = "netbox"
@@ -1296,7 +1297,7 @@ class NetboxSyncTests(SyncCases):
 
 
 class NautobotSyncTests(SyncCases):
-	script = "example_sync_nautobot.py"
+	script = "inventory_nautobot.py"
 	product = NAUTOBOT
 	token_key = "nautobot_sync_token"
 	secret_name = "nautobot"

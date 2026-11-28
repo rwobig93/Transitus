@@ -46,17 +46,17 @@ const NETOPS_RO: CredentialRef = CredentialRef(Uuid::from_u128(0x6e65_746f_7073)
 
 /// The script secrets of the fixture vault: name, value (the API tokens the inventory stub
 /// server accepts: a NetBox v2 `nbt_` token and a classic Nautobot token) and the one script
-/// each allows, the inventory sync example that reads it.
+/// each allows, the built-in inventory sync script that reads it.
 const SCRIPT_SECRETS: [(&str, &str, &str); 2] = [
     (
         "netbox",
         "nbt_fixturekey01.0123456789abcdef0123456789abcdef01234567",
-        "example_sync_netbox.py",
+        "builtin:inventory/inventory_netbox.py",
     ),
     (
         "nautobot",
         "0123456789abcdef0123456789abcdef01234567",
-        "example_sync_nautobot.py",
+        "builtin:inventory/inventory_nautobot.py",
     ),
 ];
 
@@ -458,14 +458,14 @@ async fn main() {
     let netbox_sync = script_token(
         &mut owner_client,
         &SYNC_SCOPES,
-        "example_sync_netbox.py",
+        "builtin:inventory/inventory_netbox.py",
         &["netbox"],
     )
     .await;
     let nautobot_sync = script_token(
         &mut owner_client,
         &SYNC_SCOPES,
-        "example_sync_nautobot.py",
+        "builtin:inventory/inventory_nautobot.py",
         &["nautobot"],
     )
     .await;
@@ -480,7 +480,7 @@ async fn main() {
     let locked_netbox_sync = script_token(
         &mut locked_owner,
         &SYNC_SCOPES,
-        "example_sync_netbox.py",
+        "builtin:inventory/inventory_netbox.py",
         &["netbox"],
     )
     .await;

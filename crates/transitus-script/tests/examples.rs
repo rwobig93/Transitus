@@ -436,31 +436,9 @@ const SHIPPED: &[Shipped] = &[
         scopes: &["ui:prompt"],
         parameters: &[],
     },
-    Shipped {
-        file: "python/example_sync_netbox.py",
-        comment: "#",
-        scopes: &[
-            "sessions:read",
-            "sessions:write",
-            "vault:list",
-            "secrets:read",
-        ],
-        parameters: INVENTORY_SYNC_PARAMETERS,
-    },
-    Shipped {
-        file: "python/example_sync_nautobot.py",
-        comment: "#",
-        scopes: &[
-            "sessions:read",
-            "sessions:write",
-            "vault:list",
-            "secrets:read",
-        ],
-        parameters: INVENTORY_SYNC_PARAMETERS,
-    },
 ];
 
-/// The parameters both inventory sync examples declare, as docs/user/inventory-sync-reference.md lists them.
+/// The parameters both built-in inventory sync scripts declare, as docs/user/inventory-sync-reference.md lists them.
 const INVENTORY_SYNC_PARAMETERS: &[&str] = &[
     "url",
     "auth_file",
@@ -482,6 +460,47 @@ const INVENTORY_SYNC_PARAMETERS: &[&str] = &[
     "protocol_rules",
     "apply",
 ];
+
+/// The built-in inventory sync scripts, below `builtin-scripts/`.
+const INVENTORY_SCRIPTS: [&str; 2] = [
+    "inventory/inventory_netbox.py",
+    "inventory/inventory_nautobot.py",
+];
+
+fn builtin_script_path(script: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../builtin-scripts")
+        .join(script)
+}
+
+#[test]
+fn the_inventory_scripts_open_with_the_manifest_and_the_parameters_the_reference_lists() {
+    for file in INVENTORY_SCRIPTS {
+        let source = std::fs::read_to_string(builtin_script_path(file)).expect("read");
+        let manifest = Manifest::parse_if_present(&source, "#")
+            .unwrap_or_else(|err| panic!("{file}: {}", err.message))
+            .unwrap_or_else(|| panic!("{file} has no manifest"));
+        let parameters =
+            Parameters::parse(&source, "#").unwrap_or_else(|err| panic!("{file}: {}", err.message));
+
+        let scopes: Vec<_> = manifest.api.iter().map(|scope| scope.as_str()).collect();
+        assert_eq!(
+            scopes,
+            [
+                "sessions:read",
+                "sessions:write",
+                "vault:list",
+                "secrets:read"
+            ],
+            "{file}"
+        );
+        assert_eq!(
+            parameters.names().collect::<Vec<_>>(),
+            INVENTORY_SYNC_PARAMETERS,
+            "{file}"
+        );
+    }
+}
 
 #[test]
 fn every_example_opens_with_the_manifest_and_the_parameters_it_documents() {
@@ -610,13 +629,7 @@ fn the_tab_parameter_of_the_examples_is_optional() {
     }
 }
 
-/// The inventory sync examples, below `examples/`.
-const INVENTORY_EXAMPLES: [&str; 2] = [
-    "python/example_sync_netbox.py",
-    "python/example_sync_nautobot.py",
-];
-
-/// The usage guide of the inventory sync examples (`docs/user/inventory-sync.md`), read as the
+/// The usage guide of the built-in inventory sync scripts (`docs/user/inventory-sync.md`), read as the
 /// fenced commands and argument lists a reader copies.
 struct SyncGuide {
     text: String,
@@ -748,13 +761,13 @@ fn the_inventory_sync_guide_uses_only_names_the_scripts_and_the_command_line_dec
         .collect();
     let mut secrets = Vec::new();
 
-    for file in INVENTORY_EXAMPLES {
-        let source = std::fs::read_to_string(example_path(file)).expect("read");
+    for file in INVENTORY_SCRIPTS {
+        let source = std::fs::read_to_string(builtin_script_path(file)).expect("read");
         let parameters = Parameters::parse(&source, "#").expect("parameters");
         let declared: Vec<_> = parameters.names().collect();
         let manifest = Manifest::parse_if_present(&source, "#")
             .expect("manifest")
-            .expect("the example has a manifest");
+            .expect("the script has a manifest");
         for (name, _) in &given {
             assert!(
                 declared.contains(&name.as_str()),
@@ -768,7 +781,6 @@ fn the_inventory_sync_guide_uses_only_names_the_scripts_and_the_command_line_dec
             );
             secrets.push(secret.as_str().to_owned());
         }
-        assert!(guide.text.contains(&file["python/".len()..]), "{file}");
     }
 
     for (name, value) in &given {

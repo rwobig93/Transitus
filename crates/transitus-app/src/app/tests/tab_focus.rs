@@ -578,3 +578,78 @@ fn the_focus_message_runs_a_focus_operation() {
         assert_eq!(app.update(Message::Focus(focus)).units(), 1, "{focus:?}");
     }
 }
+
+/// Opens the unpinned session list on `app` as a click does (`click`) or as the pointer does.
+fn open_session_list(app: &mut App, click: bool) {
+    let tree = SessionTree::panel_id();
+    if app.panels.dock().is_pinned(&tree) {
+        let _ = app.update(Message::Panels(panels::Message::TogglePinned(tree.clone())));
+    }
+    let _ = app.panels.focus_workspace();
+    let _ = app.update(Message::Panels(panels::Message::TabHovered(tree.clone())));
+    if click {
+        let _ = app.update(Message::Panels(panels::Message::TabClicked(tree.clone())));
+        assert_eq!(app.panels.dock().focus(), Some(&tree), "the list has focus");
+    }
+    assert_eq!(app.panels.dock().overlay(), Some(&tree));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_double_clicked_saved_session_slides_an_unpinned_list_away_in_every_mode() {
+    for mode in [WindowMode::Central, WindowMode::SessionList] {
+        for click in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut app = app_with_links(&dir);
+            let saved = telnet_session(&dir);
+            if mode != WindowMode::Central {
+                pick_mode(&mut app, mode);
+                let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+            }
+            open_session_list(&mut app, click);
+
+            let _ = app.unlock_or_session_tree_action(session_tree::Action::Connect(saved));
+
+            let what = format!("{mode:?}, click opened: {click}");
+            assert_eq!(app.sessions.tabs().count(), 1, "{what}");
+            assert_eq!(app.panels.dock().overlay(), None, "{what}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_opened_once_its_username_prompt_is_answered_slides_the_list_away() {
+    for mode in [WindowMode::Central, WindowMode::SessionList] {
+        for click in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut app = app_with_links(&dir);
+            if mode != WindowMode::Central {
+                pick_mode(&mut app, mode);
+                let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+            }
+            open_session_list(&mut app, click);
+            let what = format!("{mode:?}, click opened: {click}");
+
+            let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+                session_tree::QuickConnect {
+                    protocol: session_tree::QuickProtocol::Ssh,
+                    username: None,
+                    host: "unnamed.lan".into(),
+                    port: 22,
+                    port_typed: true,
+                },
+            ));
+            assert!(app.sessions.has_prompt(), "{what}: asks for the username");
+            assert_eq!(app.sessions.tabs().count(), 0, "{what}");
+
+            for message in [
+                session::prompt::Message::Input(0, "carol".into()),
+                session::prompt::Message::Submit,
+            ] {
+                let _ = app.update(Message::Session(session::Message::Prompt(message)));
+            }
+
+            assert_eq!(app.sessions.tabs().count(), 1, "{what}");
+            assert_eq!(app.panels.dock().overlay(), None, "{what}");
+        }
+    }
+}

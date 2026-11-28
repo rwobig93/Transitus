@@ -742,13 +742,25 @@ impl App {
                 task
             }
             message => {
+                // A connect that waited for an answer (a username, a vault unlock) opens its
+                // tab only now, so the session list is left here rather than at the click.
+                let may_open = matches!(
+                    message,
+                    session::Message::Prompt(_) | session::Message::CredentialUnlocked { .. }
+                );
+                let before = self.sessions.tabs().count();
                 let effects = self.sessions.update(
                     message,
                     self.settings.effective(),
                     self.settings.locked(),
                     &mut self.windows,
                 );
-                self.session_effects(effects)
+                let focus = if may_open {
+                    self.focus_new_session(before)
+                } else {
+                    Task::none()
+                };
+                Task::batch([focus, self.session_effects(effects)])
             }
         }
     }

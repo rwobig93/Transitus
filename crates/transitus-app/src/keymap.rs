@@ -143,6 +143,7 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::path::Path;
 
     use iced::keyboard::key::Named;
     use iced::keyboard::{Key, Modifiers};
@@ -304,5 +305,271 @@ mod tests {
         assert_eq!(connect_keys(ConnectBarChord::AltR), ["Alt+R"]);
         assert_eq!(connect_keys(ConnectBarChord::CtrlShift), ["Ctrl+Shift+G"]);
         assert!(connect_keys(ConnectBarChord::Off).is_empty());
+    }
+
+    /// A chord quoted in a doc: where, and the text as written.
+    struct Quoted {
+        file: String,
+        line: usize,
+        chord: String,
+    }
+
+    /// The modifiers and the key of a chord, ignoring case and modifier order, so
+    /// `Shift+Ctrl+t` equals `Ctrl+Shift+T`.
+    fn normalise(chord: &str) -> String {
+        let mut parts: Vec<String> = chord.split('+').map(str::to_lowercase).collect();
+        let key = parts.pop().unwrap_or_default();
+        parts.sort();
+        parts.push(key);
+        parts.join("+")
+    }
+
+    /// The chords `text` quotes: `Ctrl+Shift+T`, a list that repeats the modifiers once
+    /// (`Ctrl+Shift+T, W, E`) and arrow shorthand (`Alt+Shift+Arrow` names all four directions).
+    /// A key written in lower case (`Ctrl+click`, `Alt+drag`) describes a mouse gesture and is
+    /// not a chord; neither is a bare modifier pair such as `Ctrl+Alt`.
+    fn chords_in(text: &str) -> Vec<String> {
+        const MODIFIERS: [&str; 5] = ["Ctrl", "Alt", "Shift", "Super", "Win"];
+        let mut found = Vec::new();
+        let mut word_start = true;
+        let mut rest = text;
+        while let Some(c) = rest.chars().next() {
+            if word_start && MODIFIERS.iter().any(|m| rest.starts_with(m)) {
+                let end = rest
+                    .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '+'))
+                    .unwrap_or(rest.len());
+                let token = rest[..end].trim_end_matches('+');
+                rest = &rest[end..];
+                word_start = false;
+                let Some((prefix, key)) = token.rsplit_once('+') else {
+                    continue;
+                };
+                if MODIFIERS.contains(&key) {
+                    continue;
+                }
+                if key.eq_ignore_ascii_case("arrow") || key.eq_ignore_ascii_case("arrows") {
+                    found.extend(["Left", "Right", "Up", "Down"].map(|d| format!("{prefix}+{d}")));
+                } else if key.starts_with(|ch: char| ch.is_ascii_lowercase()) && key.len() > 1 {
+                    continue;
+                } else {
+                    found.push(token.to_owned());
+                }
+                if key.len() == 1 {
+                    // `Ctrl+Shift+T, W, E`: each following single letter shares the modifiers.
+                    while let Some(next) = rest.strip_prefix(", ") {
+                        let mut letters = next.chars();
+                        let (Some(letter), after) = (letters.next(), letters.next()) else {
+                            break;
+                        };
+                        if !letter.is_ascii_uppercase()
+                            || after.is_some_and(|a| a.is_alphanumeric())
+                        {
+                            break;
+                        }
+                        found.push(format!("{prefix}+{letter}"));
+                        rest = &next[1..];
+                    }
+                }
+                continue;
+            }
+            word_start = !c.is_alphanumeric();
+            rest = &rest[c.len_utf8()..];
+        }
+        found
+    }
+
+    fn quoted_chords() -> Vec<Quoted> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/user");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("docs/user")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+            .collect();
+        files.sort();
+        let mut quoted = Vec::new();
+        for path in files {
+            let file = path
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned();
+            let text = std::fs::read_to_string(&path).expect("doc");
+            for (index, line) in text.lines().enumerate() {
+                for chord in chords_in(line) {
+                    quoted.push(Quoted {
+                        file: file.clone(),
+                        line: index + 1,
+                        chord,
+                    });
+                }
+            }
+        }
+        quoted
+    }
+
+    /// Chords a doc quotes that are not in the shortcut list because the keymap does not own
+    /// them: keys of the remote system, of a list or tree that has the focus, or of a text box.
+    const DOC_ONLY_CHORDS: [(&str, &[&str], &str); 11] = [
+        (
+            "broadcast.md",
+            &["Shift+Enter", "Ctrl+C", "Ctrl+D", "Ctrl+Z"],
+            "a line break in the send text box and the keys its buttons send to the sessions",
+        ),
+        (
+            "folders.md",
+            &[
+                "Ctrl+C",
+                "Ctrl+V",
+                "Ctrl+X",
+                "Alt+Up",
+                "Alt+Down",
+                "Shift+F10",
+                "Shift+Tab",
+                "Shift+Up",
+                "Shift+Down",
+                "Shift+Home",
+                "Shift+End",
+                "Ctrl+Up",
+                "Ctrl+Down",
+                "Ctrl+Home",
+                "Ctrl+End",
+            ],
+            "keys of the session tree, active while the tree has the focus",
+        ),
+        (
+            "profiles.md",
+            &["Ctrl+F"],
+            "focuses the search box of the editor",
+        ),
+        (
+            "remote-desktop.md",
+            &[
+                "Ctrl+Alt+Del",
+                "Ctrl+Alt+End",
+                "Ctrl+Shift+Esc",
+                "Alt+Tab",
+                "Win+L",
+                "Shift+F10",
+                "Ctrl+V",
+            ],
+            "keys of the remote system or the paste shortcuts the remote display accepts",
+        ),
+        (
+            "sessions.md",
+            &["Ctrl+F"],
+            "focuses the search box of the properties window",
+        ),
+        (
+            "settings.md",
+            &["Ctrl+F"],
+            "focuses the search box of the settings window",
+        ),
+        (
+            "sftp.md",
+            &["Ctrl+Enter", "Shift+Tab", "Shift+F10", "Ctrl+F"],
+            "keys of the file panes and their search box",
+        ),
+        (
+            "ssh-authentication.md",
+            &["Shift+Tab"],
+            "moves back between the fields of a dialog",
+        ),
+        (
+            "terminal-behaviour.md",
+            &["Shift+PageUp", "Shift+PageDown", "Shift+F10"],
+            "scrolls the terminal history and opens the context menu",
+        ),
+        (
+            "tiling.md",
+            &["Shift+F10", "Shift+Tab"],
+            "opens a tab menu and moves the focus back",
+        ),
+        (
+            "vault.md",
+            &["Win+V", "Win+L", "Ctrl+Alt+Del", "Ctrl+F"],
+            "keys of the operating system and the search box of the vault lists",
+        ),
+    ];
+
+    /// The keys of every entry under every connect bar setting, normalised.
+    fn listed_keys() -> BTreeSet<String> {
+        CONNECT
+            .into_iter()
+            .flat_map(Keymap::entries_with)
+            .map(|e| normalise(e.keys))
+            .collect()
+    }
+
+    #[test]
+    fn every_chord_the_docs_quote_is_in_the_keymap_or_listed_as_not_ours() {
+        let listed = listed_keys();
+        let quoted = quoted_chords();
+        assert!(quoted.len() > 20, "the scan found no chords in docs/user");
+        let mut misses = Vec::new();
+        for chord in &quoted {
+            let allowed = DOC_ONLY_CHORDS.iter().any(|(file, chords, _)| {
+                *file == chord.file && chords.contains(&chord.chord.as_str())
+            });
+            if !listed.contains(&normalise(&chord.chord)) && !allowed {
+                misses.push(format!("{}:{}: {}", chord.file, chord.line, chord.chord));
+            }
+        }
+        assert!(
+            misses.is_empty(),
+            "docs quote chords the keymap does not have; update the doc or the keymap (or list the \
+             chord in DOC_ONLY_CHORDS with a reason): {misses:#?}"
+        );
+    }
+
+    #[test]
+    fn the_doc_only_list_names_only_chords_the_docs_still_quote_and_the_keymap_lacks() {
+        let listed = listed_keys();
+        let quoted = quoted_chords();
+        for (file, chords, reason) in DOC_ONLY_CHORDS {
+            assert!(!reason.is_empty(), "{file} lists no reason");
+            for chord in chords {
+                assert!(
+                    !listed.contains(&normalise(chord)),
+                    "{file}: {chord} is a keymap shortcut, so it needs no entry in DOC_ONLY_CHORDS"
+                );
+                assert!(
+                    quoted.iter().any(|q| q.file == file && q.chord == *chord),
+                    "{file} no longer quotes {chord}: drop it from DOC_ONLY_CHORDS"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_scan_reads_lists_arrows_and_mouse_gestures() {
+        assert_eq!(chords_in("press Ctrl+Shift+T now"), ["Ctrl+Shift+T"]);
+        assert_eq!(
+            chords_in("(Ctrl+Shift+T, W, E), Ctrl+Tab"),
+            ["Ctrl+Shift+T", "Ctrl+Shift+W", "Ctrl+Shift+E", "Ctrl+Tab"]
+        );
+        assert_eq!(
+            chords_in("Alt+Shift+Arrow keys"),
+            [
+                "Alt+Shift+Left",
+                "Alt+Shift+Right",
+                "Alt+Shift+Up",
+                "Alt+Shift+Down"
+            ]
+        );
+        assert!(chords_in("Ctrl+click or Alt+drag, Ctrl+Alt").is_empty());
+        assert_eq!(normalise("Shift+Ctrl+t"), normalise("Ctrl+Shift+T"));
+        assert!(!listed_keys().contains(&normalise("Ctrl+Shift+L")));
+    }
+
+    #[test]
+    fn no_chord_is_listed_twice_across_the_groups() {
+        for connect in CONNECT {
+            let keys: Vec<&str> = Keymap::entries_with(connect)
+                .into_iter()
+                .map(|e| e.keys)
+                .collect();
+            let unique: BTreeSet<String> = keys.iter().map(|k| normalise(k)).collect();
+            assert_eq!(unique.len(), keys.len(), "{connect:?}: {keys:?}");
+        }
     }
 }

@@ -35,6 +35,8 @@
 //! secret values. Residual copies inside russh/ssh-key parsing buffers are outside our
 //! control (see [`keys`]).
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod agent;
 pub mod algorithms;
 pub mod auth;

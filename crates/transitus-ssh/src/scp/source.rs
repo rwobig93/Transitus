@@ -440,7 +440,7 @@ impl<'a> Sender<'a> {
                         "the server sent more than one acknowledgement".into(),
                     ));
                 }
-                Some(other) => return Err(other.into_result().unwrap_err().into()),
+                Some(other) => return other.into_result().map_err(TransferError::from),
             }
         }
     }

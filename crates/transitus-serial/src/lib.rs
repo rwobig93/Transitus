@@ -23,6 +23,8 @@
 //! from `/sys/class/tty` instead, so neither `libudev-dev` at build time nor
 //! `libudev1` at run time is needed.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod fake;
 pub mod port;
 pub mod transport;

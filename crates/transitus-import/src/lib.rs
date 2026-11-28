@@ -14,6 +14,8 @@
 //! Fuzz entry points (pure `&[u8] -> Result`): [`Envelope::parse`] and
 //! [`ImportBundle::from_payload`].
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 mod apply;
 mod bundle;
 mod error;

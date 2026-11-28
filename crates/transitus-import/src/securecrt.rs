@@ -371,6 +371,10 @@ impl Collector {
     }
 
     /// The folder for a path below the root, creating it and its ancestors on first use.
+    #[expect(
+        clippy::expect_used,
+        reason = "the loop runs for depth 0 at least, so an id is always set"
+    )]
     fn folder_for(&mut self, path: &[String]) -> FolderId {
         let mut parent = None;
         let mut id = None;
@@ -858,8 +862,11 @@ impl MappedSession {
                 action_bar_position: None,
                 gateway: None,
             }),
-            Kind::Serial => unreachable!("serial sessions are mapped by `serial`"),
-            Kind::LocalShell => unreachable!("local shell sessions are mapped by `local_shell`"),
+            Kind::Serial | Kind::LocalShell => {
+                return Err(invalid(
+                    "a serial or local shell session has no network settings",
+                ));
+            }
         };
         Ok(Self {
             default_name: host,
@@ -1058,4 +1065,23 @@ fn serial_flow_control(fields: &mut Fields<'_>) -> Result<FlowControl> {
         (false, true) => FlowControl::Software,
         (false, false) => FlowControl::None,
     })
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+
+    #[test]
+    fn serial_and_local_shell_kinds_are_not_network_sessions() {
+        let ini = IniFile::parse(b"S:\"Hostname\"=host.example.test\n").expect("valid ini");
+        for kind in [Kind::Serial, Kind::LocalShell] {
+            let mut fields = Fields::new(&ini);
+            let result = MappedSession::network(kind, &mut fields, LoginNames::default());
+            assert!(
+                matches!(result, Err(ImportError::Invalid(_))),
+                "{} must be rejected",
+                kind.label()
+            );
+        }
+    }
 }

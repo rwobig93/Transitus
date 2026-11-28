@@ -265,6 +265,10 @@ impl<'a> Collector<'a> {
     }
 
     /// The folder for a group path below the root, creating it and its ancestors on first use.
+    #[expect(
+        clippy::expect_used,
+        reason = "the loop runs for depth 0 at least, so an id is always set"
+    )]
     fn folder_for(&mut self, path: &[String]) -> FolderId {
         let mut parent = None;
         let mut id = None;

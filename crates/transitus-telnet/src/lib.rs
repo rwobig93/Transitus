@@ -15,6 +15,8 @@
 //! - [`config`] - connection settings
 //! - [`transport`] - the [`TelnetTransport`] implementation
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod config;
 pub mod iac;
 pub mod negotiate;

@@ -360,6 +360,10 @@ impl Transport for TelnetTransport {
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "Transport::split documents a panic when called before connect or twice"
+    )]
     fn split(&mut self) -> TransportHalves {
         self.connection
             .as_mut()

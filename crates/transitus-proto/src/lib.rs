@@ -9,6 +9,8 @@
 //! this crate uses native return-position `impl Future` instead of the
 //! `async-trait` crate.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod attempts;
 pub mod certificate_trust;
 pub mod keepalive;

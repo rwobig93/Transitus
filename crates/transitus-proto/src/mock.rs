@@ -6,7 +6,7 @@
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -97,7 +97,10 @@ impl MockTransport {
     /// [`custom_keepalive_hook`](Self::custom_keepalive_hook) call, in
     /// order.
     pub fn write_log(&self) -> Vec<Vec<u8>> {
-        self.writes.lock().unwrap().clone()
+        self.writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Number of times a hook from
@@ -137,7 +140,10 @@ impl MockTransport {
         CustomKeepaliveHook::new(move |payload| {
             let writes = writes.clone();
             async move {
-                writes.lock().unwrap().push(sequence_to_bytes(&payload));
+                writes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(sequence_to_bytes(&payload));
                 Ok(())
             }
         })
@@ -154,7 +160,10 @@ fn sequence_to_bytes(payload: &KeepaliveSequence) -> Vec<u8> {
 impl Transport for MockTransport {
     async fn connect(&mut self, target: ConnectTarget) -> Result<(), TransportError> {
         self.connect_calls.fetch_add(1, Ordering::SeqCst);
-        self.targets.lock().unwrap().push(target);
+        self.targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(target);
         if !self.config.connect_delay.is_zero() {
             tokio::time::sleep(self.config.connect_delay).await;
         }
@@ -178,6 +187,10 @@ impl Transport for MockTransport {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "Transport::split documents a panic when called before connect or twice"
+    )]
     fn split(&mut self) -> TransportHalves {
         let half = self
             .client_half
@@ -236,7 +249,10 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for LoggingWriter<W> {
         let this = self.get_mut();
         let result = Pin::new(&mut this.inner).poll_write(cx, buf);
         if let Poll::Ready(Ok(n)) = &result {
-            this.log.lock().unwrap().push(buf[..*n].to_vec());
+            this.log
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(buf[..*n].to_vec());
         }
         result
     }
@@ -247,5 +263,23 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for LoggingWriter<W> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_write_log_stays_readable_after_a_holder_panicked() {
+        let transport = MockTransport::new(MockTransportConfig::default());
+        let writes = transport.writes.clone();
+        let poisoner = std::thread::spawn(move || {
+            let _held = writes.lock().unwrap();
+            panic!("poison the write log");
+        });
+        assert!(poisoner.join().is_err());
+        assert!(transport.writes.is_poisoned());
+        assert!(transport.write_log().is_empty());
     }
 }

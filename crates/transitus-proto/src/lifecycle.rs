@@ -6,7 +6,7 @@
 //! #10414) motivates.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -378,14 +378,14 @@ impl ConnectionLifecycle {
 
     /// The connection's current state.
     pub fn state(&self) -> TransportState {
-        *self.state.lock().unwrap()
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The attempt of the first connect that is running or about to run again, `None` once
     /// that connect succeeded or gave up. A subscriber that comes after the lifecycle started
     /// may have missed its [`TransportEvent::Attempt`]: read this after subscribing.
     pub fn attempt(&self) -> Option<Attempt> {
-        *self.attempt.lock().unwrap()
+        *self.attempt.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Subscribes to state-change and health events; each call returns an
@@ -403,7 +403,10 @@ impl ConnectionLifecycle {
     /// Takes the receiving half of the inbound byte-data channel. `None`
     /// if already taken.
     pub fn take_data_rx(&self) -> Option<mpsc::Receiver<Vec<u8>>> {
-        self.data_rx.lock().unwrap().take()
+        self.data_rx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// Writes `bytes` through the connection's write path - the same path
@@ -511,7 +514,7 @@ fn set_state(
     events: &broadcast::Sender<TransportEvent>,
     new_state: TransportState,
 ) {
-    *state.lock().unwrap() = new_state;
+    *state.lock().unwrap_or_else(PoisonError::into_inner) = new_state;
     let _ = events.send(TransportEvent::StateChanged(new_state));
 }
 
@@ -554,14 +557,14 @@ impl<T: Transport> Supervisor<T> {
                 && let Some(refresh) = &mut self.refresh
                 && let Err(err) = refresh(&mut self.transport, &mut self.target)
             {
-                *self.attempt.lock().unwrap() = None;
+                *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 self.set_state(TransportState::Failed(err.kind()));
                 return;
             }
             if let Some(run) = &mut initial {
                 let begun = run.begin();
                 // Stored before it is sent, so no subscriber can miss it both ways.
-                *self.attempt.lock().unwrap() = Some(begun);
+                *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = Some(begun);
                 let _ = self.events.send(TransportEvent::Attempt(begun));
             }
             self.set_state(TransportState::Connecting);
@@ -583,7 +586,7 @@ impl<T: Transport> Supervisor<T> {
                     continue;
                 }
                 let gave_up = initial.take().map(|run| run.summary());
-                *self.attempt.lock().unwrap() = None;
+                *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 if attempt < self.policy.max_attempts {
                     attempt += 1;
                     if Self::wait_backoff(
@@ -606,7 +609,7 @@ impl<T: Transport> Supervisor<T> {
                 return;
             }
             initial = None;
-            *self.attempt.lock().unwrap() = None;
+            *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
             let connected_at = tokio::time::Instant::now();
             self.set_state(TransportState::Connected);
 

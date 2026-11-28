@@ -5,6 +5,11 @@
 const SIGNATURE: [u8; 8] = [0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5];
 const PREAMBLE_LEN: usize = 12;
 
+/// A KeePass 1 (KDB) file has the same first four bytes, a different version id, and a fixed
+/// header whose AES transform rounds are a u32 at a fixed offset.
+const KDB_SIGNATURE: [u8; 8] = [0x03, 0xD9, 0xA2, 0x9A, 0x65, 0xFB, 0x4B, 0xB5];
+const KDB_TRANSFORM_ROUNDS_OFFSET: usize = 120;
+
 /// Outer header field ids.
 const KDBX3_TRANSFORM_ROUNDS: u8 = 6;
 const KDBX4_KDF_PARAMETERS: u8 = 11;
@@ -39,7 +44,7 @@ impl KdfLimits {
         aes_rounds: 10_000,
     };
 
-    /// Whether the KDBX3 or KDBX4 header in `data` stays within the bounds. A header that
+    /// Whether the KDB, KDBX3 or KDBX4 header in `data` stays within the bounds. A header that
     /// cannot be read this far is accepted here: the parser rejects it before deriving a key.
     pub(crate) fn allows(data: &[u8]) -> bool {
         Self::PRODUCTION.permits(data)
@@ -52,6 +57,15 @@ impl KdfLimits {
 
     /// `None` when the header ends before the KDF parameters could be read.
     fn check(&self, data: &[u8]) -> Option<bool> {
+        if data.get(..8)? == KDB_SIGNATURE {
+            let rounds = u32::from_le_bytes(
+                data.get(KDB_TRANSFORM_ROUNDS_OFFSET..)?
+                    .get(..4)?
+                    .try_into()
+                    .ok()?,
+            );
+            return Some(u64::from(rounds) <= self.aes_rounds);
+        }
         if data.get(..8)? != SIGNATURE {
             return None;
         }
@@ -191,6 +205,21 @@ mod tests {
             "R",
             &(1u64 << 40).to_le_bytes()
         )])));
+    }
+
+    fn kdb(rounds: u32) -> Vec<u8> {
+        let mut data = KDB_SIGNATURE.to_vec();
+        data.resize(KDB_TRANSFORM_ROUNDS_OFFSET, 0);
+        data.extend(rounds.to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn kdb_transform_rounds_are_bounded() {
+        assert!(KdfLimits::allows(&kdb(50_000)));
+        assert!(KdfLimits::allows(&kdb(1 << 30)));
+        assert!(!KdfLimits::allows(&kdb((1 << 30) + 1)));
+        assert!(!KdfLimits::allows(&kdb(u32::MAX)));
     }
 
     #[test]

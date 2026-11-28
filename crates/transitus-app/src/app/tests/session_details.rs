@@ -8,10 +8,7 @@ fn details_windows(app: &App) -> Vec<window::Id> {
 }
 
 fn press_details(app: &mut App, tab: TabId) {
-    let _ = app.update(Message::Session(session::Message::Bar(
-        tab,
-        BarAction::Details,
-    )));
+    let _ = app.update(Message::OpenSessionDetails(tab));
 }
 
 fn open_file_tab(app: &mut App) -> window_modes::SessionPlacement {

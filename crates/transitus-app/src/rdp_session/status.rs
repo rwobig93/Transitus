@@ -233,8 +233,7 @@ pub(super) fn segment_view(
     keyboard: Option<bool>,
 ) -> Element<'_, Message> {
     let details = entry_details(entry);
-    let mut segment =
-        SessionSegment::new(details).on_details(Message::Bar(tab, BarAction::Details));
+    let mut segment = SessionSegment::new(details);
     if let Some(captured) = keyboard {
         segment = segment.lead(remote_display::cue::view(
             captured,

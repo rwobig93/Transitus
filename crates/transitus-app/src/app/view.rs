@@ -386,8 +386,7 @@ impl App {
     }
 
     /// The status bar content of `window`: the panels notice when `notice` (the main window
-    /// only), the segment of the active session, the warnings pill, and the update pill drawn
-    /// over the right end.
+    /// only), the segment of the active session, the pills and the Details button.
     pub(super) fn status_bar(&self, window: window::Id, notice: bool) -> Element<'_, Message> {
         let status = self
             .panels
@@ -395,23 +394,17 @@ impl App {
             .filter(|_| notice)
             .unwrap_or_default()
             .to_owned();
-        let segment = self.session_segment(window);
-        let details = if segment.is_none() {
-            self.details_button(window)
-        } else {
-            None
-        };
         layout::StatusBar::new(status)
-            .session(segment)
-            .details(details)
+            .session(self.session_segment(window))
+            .details(self.details_button(window))
             .failures(self.failures_pill())
             .warnings(self.status_pills(window))
             .update(self.updates.status_pill(Message::Updates))
             .into()
     }
 
-    /// The Details button for the active tab of `window` when it has details but no status bar
-    /// segment of its own (a remote desktop or file tab); `None` otherwise.
+    /// The Details button for the active tab of `window` when it has details (a session, remote
+    /// desktop or file tab); `None` otherwise.
     pub(super) fn details_button(&self, window: window::Id) -> Option<Element<'_, Message>> {
         let tab = self.windows.workspace(window)?.active_tab()?.id();
         self.session_details_of(tab)?;

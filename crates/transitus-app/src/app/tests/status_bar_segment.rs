@@ -107,7 +107,7 @@ async fn trigger_failures_pill_shows_the_unread_count_and_a_click_clears_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_trigger_failures_pill_is_reached_by_tab_before_the_warnings_pill() {
+async fn the_trigger_failures_pill_is_reached_by_tab_before_the_warnings_pill_and_details() {
     use iced::keyboard::key::Named;
 
     use crate::panels::focus_probe::Probe;
@@ -120,16 +120,9 @@ async fn the_trigger_failures_pill_is_reached_by_tab_before_the_warnings_pill() 
 
     let pressed = Probe::new(app.status_bar(main, true)).activate_each(Named::Enter);
 
-    let [details, first, second] = pressed.as_slice() else {
+    let [first, second, details] = pressed.as_slice() else {
         panic!("three controls: {pressed:?}");
     };
-    assert!(matches!(
-        details.as_slice(),
-        [Message::Session(session::Message::Bar(
-            _,
-            BarAction::Details
-        ))]
-    ));
     assert!(matches!(
         first.as_slice(),
         [Message::TriggerFailuresPillClicked]
@@ -137,6 +130,10 @@ async fn the_trigger_failures_pill_is_reached_by_tab_before_the_warnings_pill() 
     assert!(matches!(
         second.as_slice(),
         [Message::OpenSessionWarnings(opened)] if opened == &tab
+    ));
+    assert!(matches!(
+        details.as_slice(),
+        [Message::OpenSessionDetails(opened)] if opened == &tab
     ));
 }
 
@@ -223,22 +220,24 @@ async fn a_detached_window_has_the_full_status_bar_with_segment_and_update_indic
     app.updates = faked_offer(&dir);
     let mut probe = Probe::new(app.status_bar(window, false));
     let pressed = probe.activate_each(Named::Enter);
+    let [_, update, details] = pressed.as_slice() else {
+        panic!("the warnings pill, the indicator and Details: {pressed:?}");
+    };
     assert!(
-        pressed.last().is_some_and(|messages| matches!(
-            messages.as_slice(),
+        matches!(
+            update.as_slice(),
             [Message::Updates(updates::Message::Open)]
-        )),
-        "the indicator is the last control and opens the update window from any window"
+        ),
+        "the indicator opens the update window from any window"
     );
-    assert_eq!(
-        pressed.len(),
-        3,
-        "the Details button, the warnings pill and the indicator"
+    assert!(
+        matches!(details.as_slice(), [Message::OpenSessionDetails(_)]),
+        "Details is the last control"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_update_pill_ends_the_status_bar_after_the_warnings_pill_and_a_hidden_bar_has_none() {
+async fn the_update_pill_follows_the_warnings_pill_before_details_and_a_hidden_bar_has_none() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut app = app_with_offer(&dir);
     let main = app.windows.main_window();
@@ -258,6 +257,13 @@ async fn the_update_pill_ends_the_status_bar_after_the_warnings_pill_and_a_hidde
     assert!(
         warnings.x + warnings.width <= update.x,
         "no overlap: {warnings:?} {update:?}"
+    );
+    let details = shown
+        .bounds(status_bar::DETAILS_BUTTON)
+        .expect("the details button");
+    assert!(
+        update.x + update.width <= details.x,
+        "no overlap: {update:?} {details:?}"
     );
     assert!(update.y > 0.0, "inside the window: {update:?}");
 

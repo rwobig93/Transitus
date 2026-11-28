@@ -276,15 +276,13 @@ pub fn toolbar_row<'a, M: 'a>(
 /// The status bar's content: the panels notice on one clipped line and, after a separator, the
 /// segment of the active session when there is one. Without a notice the segment fills the row
 /// and no separator is drawn. The text is clipped to its share of the row
-/// ([`APP_TEXT_PORTION`]), so the segment keeps its room. A warnings pill ends the row and keeps
-/// its width. Put it in a [`status_region`], which the main window's layout does for its status
-/// slot.
+/// ([`APP_TEXT_PORTION`]), so the segment keeps its room. Put it in a [`status_region`], which
+/// the main window's layout does for its status slot.
 ///
-/// An update pill is drawn on top of the right end of the row instead of taking a cell, so the
-/// text and the segment keep their width and the pill hides what lies under it. The warnings pill
-/// then joins it in that layer, left of it, so neither is covered by the other. The focus order
-/// is the text and segment, the Details button of a tab without a segment, the failed runs pill,
-/// the warnings pill, then the update pill.
+/// The pills and the Details button each take a cell at the right end of the row and keep their
+/// width, so none is clipped or drawn over another; the text and the segment give way to them.
+/// From the left the cells are the failed runs pill, the warnings pill, the update pill and the
+/// Details button, which is also the focus order.
 pub struct StatusBar<'a, M> {
     text: String,
     session: Option<Element<'a, M>>,
@@ -312,8 +310,7 @@ impl<'a, M: 'a> StatusBar<'a, M> {
         self
     }
 
-    /// Adds the Details button of a tab that has no session segment, after the text. A tab with
-    /// a segment has the button in it, so the app passes only one of the two.
+    /// Adds the Details button of the active tab at the far right, after the pills.
     pub fn details(mut self, button: Option<Element<'a, M>>) -> Self {
         self.details = button;
         self
@@ -325,14 +322,14 @@ impl<'a, M: 'a> StatusBar<'a, M> {
         self
     }
 
-    /// Adds the warnings pill at the far right. The pill keeps its own width; the text and the
-    /// segment give way to it, so it is never clipped or overlapped.
+    /// Adds the warnings pill, right of the failed runs pill. The pill keeps its own width; the
+    /// text and the segment give way to it, so it is never clipped or overlapped.
     pub fn warnings(mut self, pill: Option<Element<'a, M>>) -> Self {
         self.warnings = pill;
         self
     }
 
-    /// Draws the update pill over the right end of the row, over the text and the segment.
+    /// Adds the update pill, right of the warnings pill and left of the Details button.
     pub fn update(mut self, pill: Option<Element<'a, M>>) -> Self {
         self.update = pill;
         self
@@ -364,42 +361,24 @@ impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
                 }
             }
         };
-        let content: Element<'a, M> = match bar.details {
-            Some(button) => row![container(content).width(Length::Fill).clip(true), button]
+        // In this order: the failed runs, the warnings, the update pill, then Details at the far
+        // right. Each takes its own cell; clipping the text cell keeps unwrapped text from being
+        // drawn over them, since a layer draws all its text after all its quads.
+        let right: Vec<Element<'a, M>> = bar
+            .failures
+            .into_iter()
+            .chain(bar.warnings)
+            .chain(bar.update)
+            .chain(bar.details)
+            .collect();
+        let content = if right.is_empty() {
+            content
+        } else {
+            row![container(content).width(Length::Fill).clip(true)]
+                .extend(right)
                 .spacing(style::SPACE_MD)
                 .align_y(Alignment::Center)
-                .into(),
-            None => content,
-        };
-        // Left of the update pill and in this order: the failed runs, then the warnings.
-        let side: Vec<Element<'a, M>> = bar.failures.into_iter().chain(bar.warnings).collect();
-        let content = match (bar.update, side.is_empty()) {
-            (Some(update), _) => {
-                let pills = row![]
-                    .extend(side)
-                    .push(update)
-                    .spacing(style::SPACE_MD)
-                    .align_y(Alignment::Center);
-                stack![
-                    container(content)
-                        .center_y(Length::Fill)
-                        .width(Length::Fill),
-                    container(pills)
-                        .align_right(Length::Fill)
-                        .center_y(Length::Fill)
-                ]
-                .width(Length::Fill)
-                .height(Length::Fill)
                 .into()
-            }
-            // The row hands the pills their own cells; clipping the text cell keeps unwrapped text
-            // from being drawn over them, since a layer draws all its text after all its quads.
-            (None, false) => row![container(content).width(Length::Fill).clip(true)]
-                .extend(side)
-                .spacing(style::SPACE_MD)
-                .align_y(Alignment::Center)
-                .into(),
-            (None, true) => content,
         };
         container(content)
             .padding([2.0, PADDING])
@@ -890,7 +869,7 @@ mod tests {
         let status = crowded_status();
         let state = ConnectionState::Connected;
         let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
-        let segment = || Some(crate::session::status_bar::view(&status, &state, |_| ()));
+        let segment = || Some(crate::session::status_bar::view(&status, &state));
         for window in [900.0, 700.0, 520.0] {
             let bare = placed_status(StatusBar::new("Notice".into()), window);
             assert!(
@@ -904,8 +883,8 @@ mod tests {
                 status_separators(&alone).is_empty(),
                 "no notice, no separator at {window}"
             );
-            // Details only; the bar has no Disconnect or SFTP button.
-            assert_eq!(alone.focusables.len(), 1, "{window}");
+            // The bar has no Disconnect or SFTP button; Details is the bar's own.
+            assert!(alone.focusables.is_empty(), "{window}");
             let with_notice =
                 placed_status(StatusBar::new("Notice".into()).session(segment()), window);
             // The segment sits in a container that spans the row; a notice cell shares the row instead.
@@ -919,14 +898,18 @@ mod tests {
                     })
                     .count()
             };
-            assert_eq!(
-                spans_row(&alone),
-                spans_row(&with_notice) + 1,
+            assert!(
+                spans_row(&alone) > spans_row(&with_notice),
                 "the segment fills the row without a notice at {window}"
             );
 
             for text in ["Panel layout notice".to_owned(), long.clone()] {
-                let placed = placed_status(StatusBar::new(text).session(segment()), window);
+                let placed = placed_status(
+                    StatusBar::new(text)
+                        .session(segment())
+                        .details(Some(details())),
+                    window,
+                );
                 let [separator] = status_separators(&placed)[..] else {
                     panic!("one separator at {window}");
                 };
@@ -947,51 +930,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_warnings_pill_ends_the_row_and_the_text_and_segment_give_way_at_every_width() {
-        use crate::session::connect::ConnectionState;
-
-        let status = crowded_status();
-        let state = ConnectionState::Connected;
-        let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
-        let segment = || Some(crate::session::status_bar::view(&status, &state, |_| ()));
-        let pill_id = iced::advanced::widget::Id::new("layout-test-pill");
-        for window in [900.0, 700.0, 520.0] {
-            for count in [1, 3, 12] {
-                let placed = placed_status(
-                    StatusBar::new(long.clone())
-                        .session(segment())
-                        .warnings(Some(pill(count))),
-                    window,
-                );
-                let pill_bounds = placed
-                    .focusables
-                    .iter()
-                    .find(|(id, _)| id.as_ref() == Some(&pill_id))
-                    .map(|(_, bounds)| *bounds)
-                    .expect("the pill");
-                assert!(
-                    (pill_bounds.x + pill_bounds.width - (window - PADDING)).abs() < 0.5,
-                    "the pill ends at the padding at {window}: {pill_bounds:?}"
-                );
-                assert!(
-                    pill_bounds.y >= 0.0 && pill_bounds.y + pill_bounds.height <= STATUS_BAR_HEIGHT,
-                    "{pill_bounds:?}"
-                );
-                assert_eq!(
-                    placed.focusables.last().map(|(id, _)| id.as_ref()),
-                    Some(Some(&pill_id)),
-                    "the pill follows the segment in the focus order"
-                );
-                let [(_, details)] = &placed.focusables[..placed.focusables.len() - 1] else {
-                    panic!("Details before the pill at {window}");
-                };
-                assert!(
-                    details.x + details.width <= pill_bounds.x,
-                    "no control overlaps the pill at {window}: {details:?} {pill_bounds:?}"
-                );
-            }
-        }
+    /// The Details button the status bar tests put at the far right.
+    fn details() -> Element<'static, ()> {
+        crate::session::status_bar::details_button(Some(()))
     }
 
     /// The update pill the status bar tests draw over the row.
@@ -1012,78 +953,61 @@ mod tests {
             .expect("the control")
     }
 
-    #[test]
-    fn the_update_pill_is_drawn_over_the_right_end_and_leaves_the_text_at_full_width() {
-        use crate::session::connect::ConnectionState;
-
-        let status = crowded_status();
-        let state = ConnectionState::Connected;
-        let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
-        let segment = || Some(crate::session::status_bar::view(&status, &state, |_| ()));
-        for window in [900.0, 700.0, 520.0] {
-            let bare = placed_status(StatusBar::new(long.clone()).session(segment()), window);
-            let covered = placed_status(
-                StatusBar::new(long.clone())
-                    .session(segment())
-                    .update(Some(update_pill())),
-                window,
-            );
-            assert_eq!(
-                status_separators(&covered),
-                status_separators(&bare),
-                "the text keeps its width under the pill at {window}"
-            );
-            let [(_, details), (_, _)] = &covered.focusables[..] else {
-                panic!("Details and the pill at {window}");
-            };
-            assert_eq!(*details, bare.focusables[0].1, "{window}");
-
-            let update = bounds_of(&covered, "layout-test-update");
+    /// Every pill and Details laid out in a bar of `window` px: no two cells intersect and they
+    /// run failures, warnings, update, Details from the left, in that focus order.
+    fn assert_pills_left_of_details(bar: StatusBar<'_, ()>, window: f32, what: &str) {
+        let ids = [
+            "layout-test-failures",
+            "layout-test-pill",
+            "layout-test-update",
+            crate::session::status_bar::DETAILS_BUTTON,
+        ];
+        let (_, bounds, placed) = drawn_status_in(bar, &Theme::Dark, &ids, window);
+        let order: Vec<_> = placed.focusables.iter().map(|(id, _)| id.clone()).collect();
+        let named = |name: &'static str| Some(iced::advanced::widget::Id::new(name));
+        assert_eq!(order, ids.map(named), "focus order, {what} at {window}");
+        for pair in bounds.windows(2) {
             assert!(
-                (update.x + update.width - (window - PADDING)).abs() < 0.5,
-                "the pill ends at the padding at {window}: {update:?}"
+                pair[0].x + pair[0].width <= pair[1].x,
+                "{what} at {window}: {pair:?}"
             );
-            assert!(update.y >= 0.0 && update.y + update.height <= STATUS_BAR_HEIGHT);
+        }
+        let details = bounds[3];
+        assert!(
+            (details.x + details.width - (window - PADDING)).abs() < 0.5,
+            "Details ends at the padding, {what} at {window}: {details:?}"
+        );
+        for cell in bounds {
             assert!(
-                update.x < details.x + details.width,
-                "the pill covers the end of the row at {window}: {details:?} {update:?}"
+                cell.y >= 0.0 && cell.y + cell.height <= STATUS_BAR_HEIGHT,
+                "{cell:?}"
             );
         }
     }
 
     #[test]
-    fn the_update_pill_never_covers_the_warnings_pill_and_is_the_last_control() {
+    fn the_pills_sit_left_of_details_without_touching_it_or_each_other_at_every_width() {
         use crate::session::connect::ConnectionState;
 
         let status = crowded_status();
         let state = ConnectionState::Connected;
         let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
-        let segment = || Some(crate::session::status_bar::view(&status, &state, |_| ()));
         for window in [900.0, 700.0, 520.0] {
-            let placed = placed_status(
-                StatusBar::new(long.clone())
-                    .session(segment())
+            for notice in [long.as_str(), ""] {
+                let bar = StatusBar::new(notice.to_owned())
+                    .session(Some(crate::session::status_bar::view(&status, &state)))
+                    .failures(Some(failures_pill(2)))
                     .warnings(Some(pill(3)))
-                    .update(Some(update_pill())),
-                window,
-            );
-            let order: Vec<_> = placed.focusables.iter().map(|(id, _)| id.clone()).collect();
-            let named = |name: &'static str| Some(iced::advanced::widget::Id::new(name));
-            assert_eq!(
-                order[1..],
-                [named("layout-test-pill"), named("layout-test-update")],
-                "text, warnings, update at {window}"
-            );
-            let warnings = bounds_of(&placed, "layout-test-pill");
-            let update = bounds_of(&placed, "layout-test-update");
-            assert!(
-                warnings.x + warnings.width <= update.x,
-                "the update pill leaves the warnings pill clear at {window}: {warnings:?} {update:?}"
-            );
-            assert!(
-                (update.x + update.width - (window - PADDING)).abs() < 0.5,
-                "{update:?}"
-            );
+                    .update(Some(update_pill()))
+                    .details(Some(details()));
+                assert_pills_left_of_details(bar, window, "a session tab");
+            }
+            let bar = StatusBar::new(long.clone())
+                .failures(Some(failures_pill(2)))
+                .warnings(Some(pill(3)))
+                .update(Some(update_pill()))
+                .details(Some(details()));
+            assert_pills_left_of_details(bar, window, "a tab without a segment");
         }
     }
 
@@ -1229,8 +1153,18 @@ mod tests {
         theme: &Theme,
         ids: &[&'static str],
     ) -> (Vec<u8>, Vec<iced::Rectangle>, Placed) {
+        drawn_status_in(bar, theme, ids, 900.0)
+    }
+
+    /// [`drawn_status`] in a strip `width` px wide; the pixels are only meaningful at 900.
+    fn drawn_status_in(
+        bar: StatusBar<'_, ()>,
+        theme: &Theme,
+        ids: &[&'static str],
+        width: f32,
+    ) -> (Vec<u8>, Vec<iced::Rectangle>, Placed) {
         let mut probe = crate::panels::focus_probe::Probe::new(
-            container(status_region(bar.into())).width(900.0).into(),
+            container(status_region(bar.into())).width(width).into(),
         );
         let mut placed = Placed::default();
         probe.operate(&mut placed);
@@ -1275,23 +1209,23 @@ mod tests {
         }
     }
 
-    /// A tab without a segment has the Details button after the text and before the pills.
+    /// A tab without a segment has the Details button after the text and the pills.
     #[test]
-    fn the_details_button_of_a_tab_without_a_segment_sits_between_the_text_and_the_pills() {
-        use crate::session::status_bar::{DETAILS_BUTTON, details_button};
+    fn the_details_button_of_a_tab_without_a_segment_sits_right_of_the_text_and_the_pills() {
+        use crate::session::status_bar::DETAILS_BUTTON;
 
-        let ids = [DETAILS_BUTTON, BOTH_PILLS[0], BOTH_PILLS[1]];
+        let ids = [BOTH_PILLS[0], BOTH_PILLS[1], DETAILS_BUTTON];
         for notice in ["", "Panel layout notice"] {
             let bar = StatusBar::new(notice.to_owned())
-                .details(Some(details_button(Some(()))))
+                .details(Some(details()))
                 .failures(Some(failures_pill(2)))
                 .warnings(Some(pill(3)));
             let (_, bounds, _) = drawn_status(bar, &Theme::Dark, &ids);
             assert!(
-                bounds[0].x + bounds[0].width <= bounds[1].x,
+                bounds[1].x + bounds[1].width <= bounds[2].x,
                 "{notice:?}: {bounds:?}"
             );
-            assert!(bounds[0].height <= STATUS_BAR_HEIGHT, "{bounds:?}");
+            assert!(bounds[2].height <= STATUS_BAR_HEIGHT, "{bounds:?}");
         }
     }
 
@@ -1307,12 +1241,13 @@ mod tests {
             for update in [false, true] {
                 let render = |host: &str| {
                     let status = SessionStatus::new(Protocol::Telnet, host);
-                    let segment = crate::session::status_bar::view(&status, &state, |_| ());
+                    let segment = crate::session::status_bar::view(&status, &state);
                     let bar = StatusBar::new(String::new())
                         .session(Some(segment))
                         .failures(Some(failures_pill(2)))
                         .warnings(Some(pill(3)))
-                        .update(update.then(update_pill));
+                        .update(update.then(update_pill))
+                        .details(Some(details()));
                     drawn_status(bar, &theme, &BOTH_PILLS)
                 };
                 let (long, pills, _) = render(&long_host);
@@ -1347,11 +1282,12 @@ mod tests {
                         status.on_ssh_event(&transitus_ssh::events::SshEvent::Banner(
                             "Welcome".into(),
                         ));
-                        let segment = crate::session::status_bar::view(&status, &state, |_| ());
+                        let segment = crate::session::status_bar::view(&status, &state);
                         let text = if notice { "Panel layout notice" } else { "" };
                         let bar = StatusBar::new(text.to_owned())
                             .session(Some(segment))
-                            .update(update.then(update_pill));
+                            .update(update.then(update_pill))
+                            .details(Some(details()));
                         drawn_status(bar, &theme, &[DETAILS_BUTTON])
                     };
                     let (long, button, _) = render(&long_host);

@@ -918,11 +918,7 @@ impl Sessions {
     ) -> Option<Element<'_, Message>> {
         let tab = windows.workspace(window)?.active_tab()?.id();
         let entry = self.entries.get(&tab)?;
-        Some(status_bar::view(
-            &entry.status,
-            entry.connection.state(),
-            move |action| Message::Bar(tab, action),
-        ))
+        Some(status_bar::view(&entry.status, entry.connection.state()))
     }
 
     /// What session tab `tab` says about itself, if it is a session tab (the details window).

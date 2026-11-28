@@ -237,7 +237,7 @@ fn the_bar_offers_actions_to_the_shortcuts_but_draws_no_button() {
             expected,
             "{state:?} {sftp:?}"
         );
-        let shown = texts(view(&status, &state, |action| action));
+        let shown = texts(view::<()>(&status, &state));
         assert!(
             !shown.iter().any(|text| text == "Reconnect"),
             "{state:?} {shown:?}"
@@ -526,7 +526,7 @@ fn the_bar_has_one_height_for_a_plain_a_telnet_and_a_crowded_session() {
     let state = ConnectionState::Connected;
     let mut crowded = crowded_status();
     crowded.on_ssh_event(&SshEvent::Banner("Welcome".into()));
-    let height = |status: &SessionStatus| natural_height(view(status, &state, |action| action));
+    let height = |status: &SessionStatus| natural_height(view::<()>(status, &state));
 
     let plain = height(&SessionStatus::new(Protocol::Ssh, "alice@h:22"));
 
@@ -542,7 +542,7 @@ fn the_line_carries_no_warning_text_and_the_warnings_stay_listed_in_full() {
 
     let state = ConnectionState::Connected;
     let crowded = crowded_status();
-    let shown = texts(view(&crowded, &state, |action| action));
+    let shown = texts(view::<()>(&crowded, &state));
     let all: Vec<String> = crowded.warnings().iter().map(Warning::text).collect();
 
     assert_eq!(all.len(), 3);
@@ -558,46 +558,17 @@ fn the_line_carries_no_warning_text_and_the_warnings_stay_listed_in_full() {
 }
 
 #[test]
-fn the_details_button_is_there_for_every_session_and_state_and_enter_and_space_press_it() {
-    use iced::keyboard::key::Named;
-
+fn the_segment_leaves_the_details_button_to_the_status_bar() {
     use crate::panels::focus_probe::Probe;
 
-    let plain = SessionStatus::new(Protocol::Ssh, "alice@h:22");
-    let mut banner = SessionStatus::new(Protocol::Ssh, "alice@h:22");
-    banner.on_ssh_event(&SshEvent::Banner("Welcome".into()));
-    let states = [
-        ConnectionState::Connecting,
-        ConnectionState::Connected,
-        ConnectionState::Reconnecting,
-        ConnectionState::Disconnected(super::super::connect::DisconnectReason::ConnectionLost {
-            detail: None,
-        }),
-    ];
-    let statuses = [
-        plain,
+    let state = ConnectionState::Connected;
+    for status in [
+        SessionStatus::new(Protocol::Ssh, "alice@h:22"),
         SessionStatus::new(Protocol::Telnet, "switch:23"),
-        SessionStatus::new(Protocol::Serial, "COM3"),
-        banner,
         crowded_status(),
-    ];
-    for status in &statuses {
-        for state in &states {
-            for key in [Named::Enter, Named::Space] {
-                let mut probe = Probe::new(view(status, state, |a| a));
-                let pressed: Vec<BarAction> = probe
-                    .activate_each(key)
-                    .into_iter()
-                    .map(|messages| messages[0])
-                    .collect();
-                assert_eq!(
-                    pressed,
-                    [BarAction::Details],
-                    "{:?} {state:?} {key:?}",
-                    status.protocol()
-                );
-            }
-        }
+    ] {
+        let mut probe = Probe::new(view::<()>(&status, &state));
+        assert_eq!(probe.focusable_count(), 0, "{:?}", status.protocol());
     }
 }
 
@@ -683,10 +654,7 @@ fn a_long_summary_and_warning_stay_on_one_line_each_in_a_narrow_bar() {
     let status = SessionStatus::new(Protocol::Telnet, "switch-".repeat(60) + ":23");
     let state = ConnectionState::Connected;
     let height = |width: f32| {
-        crate::panels::row_cues::paint::laid_out_height(
-            view(&status, &state, |action| action),
-            width,
-        )
+        crate::panels::row_cues::paint::laid_out_height(view::<()>(&status, &state), width)
     };
     let wide = height(6000.0);
     assert!(wide > 0.0);
@@ -703,6 +671,6 @@ fn every_state_builds_a_bar() {
         ConnectionState::Connected,
         ConnectionState::Disconnected(super::super::connect::DisconnectReason::ClosedByUser),
     ] {
-        drop(view(&status, &state, |action| action));
+        drop(view::<()>(&status, &state));
     }
 }

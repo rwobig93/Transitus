@@ -60,7 +60,7 @@ impl RdpSessions {
                 Effects::none()
             }
             Message::Bar(tab, BarAction::Reconnect) => self.reconnect(tab),
-            Message::Bar(_, BarAction::Sftp | BarAction::Details | BarAction::SetKeyboard(_)) => {
+            Message::Bar(_, BarAction::Sftp | BarAction::SetKeyboard(_)) => {
                 Effects::none()
             }
             Message::Tab(tab, action) => self.on_tab_action(tab, action),

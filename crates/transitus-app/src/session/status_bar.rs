@@ -296,9 +296,6 @@ pub enum BarAction {
     /// Open or close the SFTP panel of an SSH session (the app owns the panel, see
     /// `session::sftp`). Shortcut, tab menu and the SFTP launcher tab only.
     Sftp,
-    /// Open the details window with everything the session says about itself; the app owns it.
-    /// It has no shortcut and [`offered_actions`] does not list it.
-    Details,
     /// Make the display of an RDP session hold the keyboard (`true`) or not (the capture pill
     /// asks for the opposite of what it shows); the app owns the workspace. It has no tab menu
     /// entry and [`offered_actions`] does not list it.
@@ -626,21 +623,19 @@ impl DetailText {
     }
 }
 
-/// The session's one line of the status bar: an optional leading control, the summary and the
-/// Details button (the warnings are the pill). Every part is one line, so the height never
-/// depends on the session.
+/// The session's one line of the status bar: an optional leading control and the summary (the
+/// warnings are the pill and the Details button is the bar's own). Every part is one line, so
+/// the height never depends on the session.
 pub struct SessionSegment<'a, M> {
     details: SessionDetails,
     lead: Option<Element<'a, M>>,
-    on_details: Option<M>,
 }
 
-impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
+impl<'a, M: 'a> SessionSegment<'a, M> {
     pub fn new(details: SessionDetails) -> Self {
         Self {
             details,
             lead: None,
-            on_details: None,
         }
     }
 
@@ -650,14 +645,7 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
         self
     }
 
-    /// What the Details button sends; the button is always drawn and cannot be pressed without a
-    /// message.
-    pub fn on_details(mut self, message: M) -> Self {
-        self.on_details = Some(message);
-        self
-    }
-
-    /// The height of the Details button, kept by every line so a session without one is as tall.
+    /// The height of the Details button, kept by every line so the bar is as tall without one.
     fn line_height() -> f32 {
         text::LineHeight::default()
             .to_absolute(Pixels(style::TEXT_SM))
@@ -675,7 +663,7 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
             line = line.push(lead);
         }
         // Clipped to its own cell: a layer draws all its text after all its quads, so unwrapped
-        // text that outran the cell would be drawn over the button.
+        // text that outran the cell would be drawn over what follows.
         line = line.push(
             container(
                 ClippedLine::new(details.summary.clone(), style::TEXT_BASE)
@@ -685,7 +673,6 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
             .width(Length::Fill)
             .clip(true),
         );
-        line = line.push(details_button(self.on_details));
         line.into()
     }
 }
@@ -710,14 +697,8 @@ pub fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
 }
 
 /// The segment for one session, for the application status bar.
-pub fn view<'a, M: Clone + 'a>(
-    status: &'a SessionStatus,
-    state: &'a ConnectionState,
-    on_action: impl Fn(BarAction) -> M,
-) -> Element<'a, M> {
-    SessionSegment::new(SessionDetails::of(status, state))
-        .on_details(on_action(BarAction::Details))
-        .view()
+pub fn view<'a, M: 'a>(status: &'a SessionStatus, state: &'a ConnectionState) -> Element<'a, M> {
+    SessionSegment::new(SessionDetails::of(status, state)).view()
 }
 
 /// Remote-supplied text made safe to show as plain text: control characters become spaces,

@@ -832,6 +832,7 @@ fn each_info_icon_is_named_by_its_rows_description() {
             strings::DESC_HOST_KEY_TOFU,
             strings::DESC_HOST_KEY_STRICT_KEX,
             strings::DESC_HOST_KEY_LEGACY,
+            strings::DESC_PKCS11_MODULE,
             strings::DESC_OSC52_WRITE,
             strings::DESC_OSC52_READ,
             strings::DESC_TITLE_REPORT,
@@ -843,6 +844,7 @@ fn each_info_icon_is_named_by_its_rows_description() {
     assert_eq!(
         info_tips(&model),
         [
+            strings::DESC_THEME,
             strings::DESC_WINDOW_MODE,
             strings::DESC_TITLE_BAR,
             strings::DESC_TOOLTIP_DELAY,
@@ -864,7 +866,7 @@ fn each_info_icon_is_named_by_its_rows_description() {
 #[test]
 fn a_row_without_a_description_has_no_info_icon() {
     let (model, _dir) = model_with(LockedFields::default());
-    assert_eq!(find(&model, RowId::Pkcs11Module).description, None);
+    assert_eq!(find(&model, RowId::UpdateVersion).description, None);
 }
 
 #[test]

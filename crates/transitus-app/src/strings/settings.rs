@@ -61,6 +61,9 @@ pub const DESC_PROXY_VERSION: &str = "SOCKS 5 can sign in with a password. SOCKS
 pub const DESC_PROXY_USER: &str = "The user name sent to the proxy. Empty uses the user name of the vault entry chosen as the password";
 pub const DESC_PROXY_CREDENTIAL: &str =
     "The vault entry holding the proxy password. SOCKS 4 and 4a proxies take none";
+pub const DESC_PROXY_KIND: &str = "HTTP sends connections through an HTTP CONNECT proxy. SOCKS uses a SOCKS proxy; changing the type moves a saved password to the right place";
+pub const DESC_PROXY_HOST: &str = "The name or address of the proxy server";
+pub const DESC_PROXY_PORT: &str = "The port the proxy listens on, from 1 to 65535";
 pub const NOTE_PROXY_APPLY: &str =
     "A custom proxy is used from the next connection once it is applied";
 
@@ -73,12 +76,14 @@ pub const fn proxy_kind_label(kind: ProxyKind) -> &'static str {
 
 // Settings screen: field labels
 pub const LABEL_THEME: &str = "Theme";
+pub const DESC_THEME: &str = "The colors of every window and the terminal. Follow system switches between dark and light with the operating system";
 pub const LABEL_OSC52_WRITE: &str = "Clipboard write";
 pub const LABEL_OSC52_READ: &str = "Clipboard read";
 pub const LABEL_TITLE_REPORT: &str = "Window title report";
 pub const LABEL_TERMINAL_REPLIES: &str = "Terminal replies";
 pub const LABEL_HYPERLINKS: &str = "Hyperlinks";
 pub const LABEL_PKCS11_MODULE: &str = "PKCS#11 module path";
+pub const DESC_PKCS11_MODULE: &str = "The smart card module used for SSH authentication. Empty discovers it automatically";
 
 // Settings screen: controls and hints
 pub const PKCS11_PLACEHOLDER: &str = "Auto-discover";

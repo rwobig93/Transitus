@@ -120,6 +120,7 @@ fn view_texts(view: Element<'_, Message>) -> Vec<String> {
     shown.0
 }
 
+mod descriptions;
 mod file_system;
 mod keyboard;
 mod links;

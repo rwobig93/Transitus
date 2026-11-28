@@ -251,6 +251,7 @@ impl RowId {
     /// icon; add the row here and its text to `strings/`.
     pub(super) fn description(self) -> Option<&'static str> {
         Some(match self {
+            Self::Theme => strings::DESC_THEME,
             Self::WindowMode => strings::DESC_WINDOW_MODE,
             Self::TitleBar => strings::DESC_TITLE_BAR,
             Self::TooltipDelay => strings::DESC_TOOLTIP_DELAY,
@@ -304,23 +305,22 @@ impl RowId {
             Self::SessionLogRetention => strings::DESC_SESSION_LOG_RETENTION,
             Self::SessionLogNameFormat => strings::DESC_SESSION_LOG_NAME_FORMAT,
             Self::ProxyMode => strings::DESC_PROXY_MODE,
+            Self::ProxyKind => strings::DESC_PROXY_KIND,
+            Self::ProxyHost => strings::DESC_PROXY_HOST,
+            Self::ProxyPort => strings::DESC_PROXY_PORT,
+            Self::Pkcs11Module => strings::DESC_PKCS11_MODULE,
+            Self::UpdateInstallType => strings::DESC_UPDATE_INSTALL_TYPE,
+            Self::UpdateMode => strings::DESC_UPDATE_MODE,
+            Self::UpdateWindowStart => strings::DESC_UPDATE_WINDOW_START,
+            Self::UpdateWindowEnd => strings::DESC_UPDATE_WINDOW_END,
+            Self::UpdateWindowDays => strings::DESC_UPDATE_WINDOW_DAYS,
+            Self::UpdateInterval => strings::DESC_UPDATE_INTERVAL,
             Self::ProxyVersion => strings::DESC_PROXY_VERSION,
             Self::ProxyUser => strings::DESC_PROXY_USER,
             Self::ProxyCredential => strings::DESC_PROXY_CREDENTIAL,
-            Self::Theme
-            | Self::ProxyKind
-            | Self::ProxyHost
-            | Self::ProxyPort
-            | Self::ProxyApply
-            | Self::Pkcs11Module
+            Self::ProxyApply
             | Self::UpdatesOff
             | Self::UpdateVersion
-            | Self::UpdateInstallType
-            | Self::UpdateMode
-            | Self::UpdateWindowStart
-            | Self::UpdateWindowEnd
-            | Self::UpdateWindowDays
-            | Self::UpdateInterval
             | Self::UpdateLastCheck
             | Self::UpdateCheckNow
             | Self::UpdateNow => return None,

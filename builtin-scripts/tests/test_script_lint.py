@@ -27,6 +27,9 @@ ALLOWED_API = frozenset({"sessions:read", "tabs:read", "tabs:exec", "ui:prompt",
 PARAMETER_TYPES = frozenset({"string", "integer", "number", "boolean", "choice", "multichoice"})
 MAX_PARAMETERS = 32
 MAX_DESCRIPTION = 200
+MAX_FIELD_NAME = 64
+MAX_CHOICES = 200
+MAX_ANSWER = 4096
 FORBIDDEN_TEXT = ("rm -rf", "curl ", "| sh", "--force", "wipefs -a", "-ff")
 FORBIDDEN_CALLS = frozenset({"eval", "exec"})
 CAPABILITIES_MARKER = "transitus:capabilities"
@@ -379,17 +382,23 @@ class ParameterLint:
 
 
 class ManifestTextLint:
-	"""Every parameter of the `transitus:parameters` block has a label and a description, and `dry_run_only` carries the one shared label and description."""
+	"""Every parameter of the `transitus:parameters` block has a label and a description, `dry_run_only` carries the one shared label and description, and the block
+	stays inside the limits the app's parameter parser enforces."""
+
+	FIELD_NAME = re.compile(rf"[A-Za-z_][A-Za-z0-9_-]{{0,{MAX_FIELD_NAME - 1}}}")
+	PARAMETER_KEYS = frozenset({"name", "type", "label", "description", "default", "required", "choices", "min", "max", "pattern", "max_length", "multiline"})
+	BLOCK_KEYS = frozenset({"description", "ask", "parameter", "result_window"})
 
 	def check(self, source: str, name: str = "script.py") -> list[str]:
 		text = ScriptLint.block(source, PARAMETERS_MARKER)
 		if text is None:
 			return []
 		try:
-			declared = tomllib.loads(text).get("parameter", [])
+			block = tomllib.loads(text)
+			declared = block.get("parameter", [])
 		except tomllib.TOMLDecodeError:
 			return []
-		problems: list[str] = []
+		problems = [f"{name}: the parameters block has the unknown key `{unknown}`" for unknown in sorted(set(block) - self.BLOCK_KEYS)]
 		for entry in declared:
 			if not isinstance(entry, dict):
 				continue
@@ -402,6 +411,70 @@ class ManifestTextLint:
 				for field, shared in (("label", DRY_RUN_LABEL), ("description", DRY_RUN_DESCRIPTION)):
 					if entry.get(field) is not None and entry.get(field) != shared:
 						problems.append(f"{name}: parameter `{key}` has the {field} {entry.get(field)!r}; use {shared!r}")
+		return problems + self.limits(declared, name)
+
+	@classmethod
+	def limits(cls, declared: list[object], name: str) -> list[str]:
+		"""What the app's parameter parser (`Parameters::parse` and `FormField::validate`) refuses, so a script that would fail to load fails here."""
+		problems: list[str] = []
+		for entry in declared:
+			if not isinstance(entry, dict):
+				continue
+			key = str(entry.get("name"))
+			kind = entry.get("type")
+			if cls.FIELD_NAME.fullmatch(key) is None:
+				problems.append(f"{name}: parameter `{key}` has a name that does not match [A-Za-z_][A-Za-z0-9_-]{{0,{MAX_FIELD_NAME - 1}}}")
+			for field in ("label", "description"):
+				value = entry.get(field)
+				if isinstance(value, str) and len(value) > MAX_DESCRIPTION:
+					problems.append(f"{name}: parameter `{key}` has a {field} of {len(value)} characters; at most {MAX_DESCRIPTION}")
+			for unknown in sorted(set(entry) - cls.PARAMETER_KEYS):
+				problems.append(f"{name}: parameter `{key}` has the unknown key `{unknown}`")
+			choices = entry.get("choices")
+			if isinstance(choices, list):
+				problems += cls.__choice_problems(choices, key, name)
+			if kind in ("choice", "multichoice") and not isinstance(choices, list):
+				problems.append(f"{name}: parameter `{key}` is a {kind} and needs `choices`")
+			if choices is not None and kind not in ("choice", "multichoice"):
+				problems.append(f"{name}: parameter `{key}` has `choices` but is not a choice or multichoice")
+			if ("min" in entry or "max" in entry) and kind not in ("integer", "number"):
+				problems.append(f"{name}: parameter `{key}` has min or max but is not an integer or number")
+			low, high = entry.get("min"), entry.get("max")
+			if isinstance(low, int | float) and isinstance(high, int | float) and low > high:
+				problems.append(f"{name}: parameter `{key}` has min above max")
+			if ("pattern" in entry or "multiline" in entry) and kind != "string":
+				problems.append(f"{name}: parameter `{key}` has pattern or multiline but is not a string")
+			if "max_length" in entry:
+				length = entry["max_length"]
+				if kind != "string":
+					problems.append(f"{name}: parameter `{key}` has max_length but is not a string")
+				elif not isinstance(length, int) or isinstance(length, bool) or not 1 <= length <= MAX_ANSWER:
+					problems.append(f"{name}: parameter `{key}` has max_length {length!r}; use 1 to {MAX_ANSWER}")
+			if kind == "boolean" and "required" in entry:
+				problems.append(f"{name}: parameter `{key}` is a boolean and cannot be required")
+		return problems
+
+	@staticmethod
+	def __choice_problems(choices: list[object], key: str, name: str) -> list[str]:
+		problems: list[str] = []
+		if not 1 <= len(choices) <= MAX_CHOICES:
+			problems.append(f"{name}: parameter `{key}` has {len(choices)} choices; use 1 to {MAX_CHOICES}")
+		seen: set[str] = set()
+		for choice in choices:
+			value = choice if isinstance(choice, str) else choice.get("value") if isinstance(choice, dict) else None
+			label = choice.get("label") if isinstance(choice, dict) else None
+			if not isinstance(value, str) or not value:
+				problems.append(f"{name}: parameter `{key}` has a choice without a value")
+				continue
+			if len(value) > MAX_DESCRIPTION:
+				problems.append(f"{name}: parameter `{key}` has the choice `{value[:20]}...` of {len(value)} characters; at most {MAX_DESCRIPTION}")
+			if "," in value:
+				problems.append(f"{name}: parameter `{key}` has the choice `{value}` with a comma")
+			if value in seen:
+				problems.append(f"{name}: parameter `{key}` has the choice `{value}` twice")
+			seen.add(value)
+			if isinstance(label, str) and len(label) > MAX_DESCRIPTION:
+				problems.append(f"{name}: parameter `{key}` has the label of choice `{value}` of {len(label)} characters; at most {MAX_DESCRIPTION}")
 		return problems
 
 
@@ -460,6 +533,7 @@ CLEAN = """#!/usr/bin/env python3
 # [[parameter]]
 # name = "mode"
 # type = "choice"
+# choices = ["a", "b"]
 # label = "Mode"
 # description = "How to run"
 
@@ -567,7 +641,7 @@ class ScriptLintTests(unittest.TestCase):
 			return ParameterLint().compare(source, specs)
 
 		clean_specs = [ParamSpec("mode", ParamType.CHOICE, default="a", choices=("a", "b"))]
-		manifest = CLEAN.replace('# type = "choice"', '# type = "choice"\n# default = "a"\n# choices = ["a", "b"]')
+		manifest = CLEAN.replace('# type = "choice"', '# type = "choice"\n# default = "a"')
 		self.assertEqual(compare(manifest, clean_specs), [])
 		self.assertEqual(compare(manifest, clean_specs + [ParamSpec("dry_run_only", ParamType.BOOLEAN, default="false")]), [])
 		self.assertProblem(compare(manifest, []), "`mode` is in the manifest but not in parameter_spec()")
@@ -611,6 +685,36 @@ class ScriptLintTests(unittest.TestCase):
 		self.assertProblem(self.manifest_problems(CLEAN.replace('# label = "Mode"\n', "")), "parameter `mode` needs a non-empty `label`")
 		self.assertProblem(self.manifest_problems(CLEAN.replace('# description = "How to run"\n', "")), "parameter `mode` needs a non-empty `description`")
 		self.assertProblem(self.manifest_problems(CLEAN.replace('# label = "Mode"', '# label = "  "')), "parameter `mode` needs a non-empty `label`")
+
+	def test_text_longer_than_the_app_accepts_is_reported(self) -> None:
+		self.assertProblem(self.manifest_problems(CLEAN.replace('"How to run"', f'"{"d" * 201}"')), "parameter `mode` has a description of 201 characters; at most 200")
+		self.assertProblem(self.manifest_problems(CLEAN.replace('"Mode"', f'"{"l" * 201}"')), "parameter `mode` has a label of 201 characters")
+		self.assertEqual(self.manifest_problems(CLEAN.replace('"How to run"', f'"{"d" * 200}"')), [])
+
+	CHOICE = '# type = "choice"\n# choices = ["a", "b"]'
+
+	def test_a_parameter_the_app_refuses_is_reported(self) -> None:
+		cases = (
+			('# name = "mode"', '# name = "1mode"', "name that does not match"),
+			(self.CHOICE, '# type = "choice"\n# choices = ["a", "a"]', "`a` twice"),
+			(self.CHOICE, '# type = "choice"\n# choices = ["a,b"]', "with a comma"),
+			(self.CHOICE, '# type = "choice"\n# choices = []', "0 choices"),
+			(self.CHOICE, '# type = "choice"\n# choices = [{ value = "a", label = "' + "x" * 201 + '" }]', "label of choice `a`"),
+			(self.CHOICE, '# type = "choice"\n# choices = ["' + "x" * 201 + '"]', "of 201 characters"),
+			(self.CHOICE, '# type = "multichoice"', "needs `choices`"),
+			(self.CHOICE, '# type = "string"\n# choices = ["a"]', "has `choices`"),
+			(self.CHOICE, '# type = "string"\n# min = 1', "min or max"),
+			(self.CHOICE, '# type = "integer"\n# min = 5\n# max = 1', "min above max"),
+			(self.CHOICE, '# type = "integer"\n# pattern = "a"', "pattern or multiline"),
+			(self.CHOICE, '# type = "string"\n# max_length = 5000', "max_length 5000"),
+			(self.CHOICE, '# type = "integer"\n# max_length = 5', "max_length but"),
+			(self.CHOICE, '# type = "boolean"\n# required = true', "cannot be required"),
+			(self.CHOICE, '# type = "string"\n# colour = "red"', "unknown key `colour`"),
+		)
+		for old, new, text in cases:
+			with self.subTest(text=text):
+				self.assertProblem(self.manifest_problems(CLEAN.replace(old, new)), text)
+		self.assertProblem(self.manifest_problems(CLEAN.replace("# [[parameter]]", '# colour = "red"\n# [[parameter]]', 1)), "unknown key `colour`")
 
 	def test_a_dry_run_label_or_description_that_differs_is_reported(self) -> None:
 		self.assertProblem(self.manifest_problems(CLEAN.replace('# label = "Dry run only"', '# label = "Plan only"')), "`dry_run_only` has the label 'Plan only'")

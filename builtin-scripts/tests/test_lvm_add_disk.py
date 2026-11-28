@@ -654,7 +654,7 @@ class ParameterTests(LvmAddDiskCase):
 		self.assertEqual(manifest.names, ["vg", "lv", "grow_by", "dry_run_only"])
 		dry = manifest.parameter("dry_run_only")
 		self.assertEqual((dry["label"], dry["description"]), (DRY_RUN_LABEL, DRY_RUN_DESCRIPTION))
-		for example in ("all", "20G", "512M", "1.5GiB"):
+		for example in ("all", "20G", "512M"):
 			self.assertIn(example, manifest.parameter("grow_by")["description"])
 
 	@staticmethod

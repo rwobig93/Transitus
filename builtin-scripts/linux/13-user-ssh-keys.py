@@ -24,7 +24,7 @@
 # name = "public_key"
 # type = "string"
 # label = "Public key (one line)"
-# description = "Required for add: the content of a .pub file, one line starting with the key type (ssh-ed25519, ssh-rsa, ecdsa-sha2-*, sk-*). For remove: optional, the key to delete; empty lists the keys of the user by fingerprint to pick from. Never paste a private key"
+# description = "Required for add: a .pub line (ssh-ed25519, ssh-rsa, ecdsa-sha2-*, sk-*). For remove: optional, the key to delete; empty lists the keys by fingerprint to pick. Never paste a private key"
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"

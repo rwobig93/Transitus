@@ -547,7 +547,7 @@ class ParameterTests(LvmExpandCase):
 		self.assertEqual((dry["label"], dry["description"]), (DRY_RUN_LABEL, DRY_RUN_DESCRIPTION))
 		rescan = manifest.parameter("rescan")
 		self.assertEqual((rescan["type"], rescan["choices"], rescan["default"]), ("choice", ["auto", "always", "never"], "auto"))
-		for example in ("all", "10G", "512M", "1.5GiB"):
+		for example in ("all", "10G", "512M"):
 			self.assertIn(example, manifest.parameter("grow_by")["description"])
 
 	def test_a_hostile_target_is_rejected_before_it_can_reach_a_command(self) -> None:

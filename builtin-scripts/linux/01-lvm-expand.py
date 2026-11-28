@@ -13,13 +13,13 @@
 # name = "grow_by"
 # type = "string"
 # label = "Grow by"
-# description = "all (every free byte of the volume group), or a size to add to the logical volume: a number with an optional unit (K, M, G, T, P, KiB, MiB, GiB, TiB, PiB), at least 16 MiB, for example 10G, 512M or 1.5GiB. A filesystem on a plain partition always grows to the end of the disk."
+# description = "all (every free byte of the volume group) or a size to add to the logical volume, such as 10G or 512M (K to P, at least 16 MiB). A plain partition always grows to the end of the disk."
 # default = "all"
 # [[parameter]]
 # name = "rescan"
 # type = "choice"
 # label = "Rescan the disk"
-# description = "auto asks the kernel to re-read the disk size only when a partition or physical volume has to grow; always rescans even when the kernel shows no new space yet (a disk just enlarged in the hypervisor - run the script again afterwards); never skips the rescan."
+# description = "auto re-reads the disk size only when a partition or physical volume has to grow; always rescans even if no new space shows yet (run again after enlarging the disk); never skips the rescan."
 # choices = ["auto", "always", "never"]
 # default = "auto"
 # [[parameter]]

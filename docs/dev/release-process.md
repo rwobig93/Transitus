@@ -59,7 +59,7 @@ Preview the next version with `cargo xtask version next`; its output is the vers
 
 ### The 1.0.0 release
 
-The release is made like any other, by a merge request. The release merge request carries a `chore(release)!: 1.0.0` commit, and its `!` makes `xtask version next` compute `1.0.0` from the `0.x` tags. After the merge, the `main` pipeline's `tag-release` pushes `v1.0.0` and the tag pipeline builds, signs and publishes the release. Nothing is tagged by hand
+The release is made like any other, by a merge request. The release merge request carries a `chore(release)!: 1.0.0` commit, and its `!` makes `xtask version next` compute `1.0.0` from the `0.x` tags. The version bump also changes `Cargo.lock` and `fuzz/Cargo.lock` (the fuzz workspace is separate and path-depends on the workspace crates), so refresh both and run `bash scripts/xtask.sh pre-push` after the bump commit, not only before it. After the merge, the `main` pipeline's `tag-release` pushes `v1.0.0` and the tag pipeline builds, signs and publishes the release. Nothing is tagged by hand
 
 ## Pipeline jobs
 

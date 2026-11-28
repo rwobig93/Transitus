@@ -61,14 +61,14 @@ The terminal harnesses assert structural invariants after every step (cursor and
 Prerequisites: a nightly toolchain and cargo-fuzz
 
 ```bash
-rustup toolchain install nightly-2026-09-25 --profile minimal
+rustup toolchain install nightly-2026-11-05 --profile minimal
 cargo install --locked cargo-fuzz --version 0.13.2
 ```
 
 Run both terminal targets for one minute each, from the repository root
 
 ```bash
-cargo xtask fuzz --toolchain nightly-2026-09-25 --seconds 60
+cargo xtask fuzz --toolchain nightly-2026-11-05 --seconds 60
 ```
 
 A clean run ends with `all targets ran without findings`. Pick other targets with `--target`, for example `--target rfb_zrle --seconds 30`; all flags are listed by `cargo xtask fuzz --help`
@@ -78,9 +78,9 @@ The targets run on Linux; on a Windows host run them in the CI image or a Rust c
 ```bash
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -v transitus-fuzz-target:/target \
   -e CARGO_TARGET_DIR=/target -w /src public.ecr.aws/docker/library/rust:1.99.1-bookworm bash -c \
-  "rustup toolchain install nightly-2026-09-25 --profile minimal && \
+  "rustup toolchain install nightly-2026-11-05 --profile minimal && \
    cargo install --locked cargo-fuzz --version 0.13.2 && \
-   cargo run -p xtask --target-dir /target/xtask -- fuzz --toolchain nightly-2026-09-25 --seconds 60"
+   cargo run -p xtask --target-dir /target/xtask -- fuzz --toolchain nightly-2026-11-05 --seconds 60"
 ```
 
 `scripts/fuzz-docker.sh` wraps that command (with the cargo and rustup homes on the named volumes `transitus-fuzz-cargo` and `transitus-fuzz-rustup`): `scripts/fuzz-docker.sh run --target ssh_proxy --seconds 300`, `check` (builds every target without fuzzing), `test` (unit tests and corpus replay) and `seeds`. The target volume is named `transitus-fuzz-target-<checksum of the checkout path>` so a second checkout or a `git archive` copy never reuses another tree's build output (set `FUZZ_TARGET_VOLUME` to override it). `replay <target> <file...>` runs each file separately, prints PASS or FAIL per file and exits non-zero if any failed or timed out (`FUZZ_REPLAY_TIMEOUT`, default 60 seconds)
@@ -93,8 +93,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -v transitus-fuzz-target:
 
 ## Triage a finding
 
-1. Replay it with `cargo +nightly-2026-09-25 fuzz run vt_parser artifacts/vt_parser/<file>` and set `RUST_BACKTRACE=1` for the location
-2. Shrink it with `cargo +nightly-2026-09-25 fuzz tmin vt_parser artifacts/vt_parser/<file>`
+1. Replay it with `cargo +nightly-2026-11-05 fuzz run vt_parser artifacts/vt_parser/<file>` and set `RUST_BACKTRACE=1` for the location
+2. Shrink it with `cargo +nightly-2026-11-05 fuzz tmin vt_parser artifacts/vt_parser/<file>`
 3. Fix the code under test, then save the shrunk input as `regressions/<target>/<short_name>` so every later run replays it
 
 The regression directory is replayed by `cargo test --manifest-path fuzz/Cargo.toml --lib`, next to the whole seed corpus

@@ -40,6 +40,10 @@ zeroize = "1.9.0"
 # typed values; nothing else enables it.
 jsonschema = ["dep:schemars"]
 
+# The entry point of the `storage_load` fuzz target (`storage::fuzzing::run`), which reaches the
+# private parse step of the stores. Only fuzz/ enables it; never in a release package.
+fuzzing = []
+
 [build-dependencies]
 semver = "1.0.28"
 

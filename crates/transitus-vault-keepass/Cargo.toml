@@ -11,6 +11,11 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The entry point of the `keepass_open` fuzz target (`fuzzing::run`), which reaches the parser this
+# crate keeps private. Only fuzz/ enables it; never in a release package.
+fuzzing = []
+
 [dependencies]
 # Read-only KDBX parsing. `save_kdbx4`, `challenge_response`, `totp` and `utilities` stay off:
 # this source never writes a database, and the optional features pull USB, TOTP and CLI crates.

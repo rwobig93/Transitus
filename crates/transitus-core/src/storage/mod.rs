@@ -29,6 +29,8 @@ pub use pins::{
 pub use store::{
     LoadError, Loaded, SingletonStore, StoreError, StoredEntity, TypedStore, Versioned,
 };
+#[cfg(feature = "fuzzing")]
+pub use store::fuzzing;
 pub use watch::{StoreChange, StoreWatcher};
 
 use std::io;

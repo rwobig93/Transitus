@@ -21,6 +21,8 @@
 #![warn(clippy::unwrap_used, clippy::expect_used)]
 
 mod command_line;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 mod item;
 mod lock_runs;
 mod runner;

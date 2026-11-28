@@ -15,22 +15,43 @@ const TYPE_UINT32: u8 = 0x04;
 const TYPE_UINT64: u8 = 0x05;
 
 /// Upper bounds on the KDF parameters a database may ask for.
-pub(crate) struct KdfLimits;
+pub(crate) struct KdfLimits {
+    memory_bytes: u64,
+    argon2_iterations: u64,
+    parallelism: u64,
+    aes_rounds: u64,
+}
 
 impl KdfLimits {
-    const MAX_MEMORY_BYTES: u64 = 1 << 30;
-    const MAX_ARGON2_ITERATIONS: u64 = 10_000;
-    const MAX_PARALLELISM: u64 = 16;
-    const MAX_AES_ROUNDS: u64 = 1 << 30;
+    const PRODUCTION: Self = Self {
+        memory_bytes: 1 << 30,
+        argon2_iterations: 10_000,
+        parallelism: 16,
+        aes_rounds: 1 << 30,
+    };
+
+    /// Bounds small enough to fuzz with: a derivation that passes takes milliseconds.
+    #[cfg(feature = "fuzzing")]
+    pub(crate) const FUZZING: Self = Self {
+        memory_bytes: 1 << 22,
+        argon2_iterations: 4,
+        parallelism: 4,
+        aes_rounds: 10_000,
+    };
 
     /// Whether the KDBX3 or KDBX4 header in `data` stays within the bounds. A header that
     /// cannot be read this far is accepted here: the parser rejects it before deriving a key.
     pub(crate) fn allows(data: &[u8]) -> bool {
-        Self::check(data).unwrap_or(true)
+        Self::PRODUCTION.permits(data)
+    }
+
+    /// [`Self::allows`] against these bounds.
+    pub(crate) fn permits(&self, data: &[u8]) -> bool {
+        self.check(data).unwrap_or(true)
     }
 
     /// `None` when the header ends before the KDF parameters could be read.
-    fn check(data: &[u8]) -> Option<bool> {
+    fn check(&self, data: &[u8]) -> Option<bool> {
         if data.get(..8)? != SIGNATURE {
             return None;
         }
@@ -54,9 +75,9 @@ impl KdfLimits {
             match (id, wide) {
                 (KDBX3_TRANSFORM_ROUNDS, false) => {
                     let rounds = u64::from_le_bytes(value.try_into().ok()?);
-                    return Some(rounds <= Self::MAX_AES_ROUNDS);
+                    return Some(rounds <= self.aes_rounds);
                 }
-                (KDBX4_KDF_PARAMETERS, true) => return Self::dictionary_within_bounds(value),
+                (KDBX4_KDF_PARAMETERS, true) => return self.dictionary_within_bounds(value),
                 (END_OF_HEADER, _) => return Some(true),
                 _ => {}
             }
@@ -66,7 +87,7 @@ impl KdfLimits {
 
     /// Reads a `VariantDictionary`: a u16 version, then entries of type, key length, key,
     /// value length and value until a zero type.
-    fn dictionary_within_bounds(mut rest: &[u8]) -> Option<bool> {
+    fn dictionary_within_bounds(&self, mut rest: &[u8]) -> Option<bool> {
         rest = rest.get(2..)?;
         loop {
             let kind = *rest.first()?;
@@ -85,10 +106,10 @@ impl KdfLimits {
             };
             if let Some(number) = number {
                 let limit = match key {
-                    b"M" => Self::MAX_MEMORY_BYTES,
-                    b"I" => Self::MAX_ARGON2_ITERATIONS,
-                    b"P" => Self::MAX_PARALLELISM,
-                    b"R" => Self::MAX_AES_ROUNDS,
+                    b"M" => self.memory_bytes,
+                    b"I" => self.argon2_iterations,
+                    b"P" => self.parallelism,
+                    b"R" => self.aes_rounds,
                     _ => u64::MAX,
                 };
                 if number > limit {

@@ -51,7 +51,7 @@ sha1 = "0.11.0"
 sha2 = "0.11.0"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing = "0.1.44"
-transitus-core = { path = "../crates/transitus-core" }
+transitus-core = { path = "../crates/transitus-core", features = ["fuzzing"] }
 # `ssh/src/proxy.rs` reports through `transitus_proto::transport::TransportError`; telnet already
 # pulls transitus-proto in, so this adds no new crates.
 transitus-proto = { path = "../crates/transitus-proto" }
@@ -59,11 +59,15 @@ transitus-proto = { path = "../crates/transitus-proto" }
 transitus-telnet = { path = "../crates/transitus-telnet" }
 transitus-update = { path = "../crates/transitus-update", features = ["fuzzing"] }
 transitus-vault = { path = "../crates/transitus-vault" }
+transitus-vault-bitwarden = { path = "../crates/transitus-vault-bitwarden", features = ["fuzzing"] }
+transitus-vault-keepass = { path = "../crates/transitus-vault-keepass", features = ["fuzzing"] }
 zeroize = "1.9.0"
 
 # The unit tests of the files compiled in by `#[path]` come along into `cargo test`; these are the
 # dev-dependencies they use in their own crates (not built for the fuzz binaries).
 [dev-dependencies]
+# Writes the KDBX4 seed databases of `keepass_open`.
+keepass = { version = "0.17.0", default-features = false, features = ["save_kdbx4"] }
 rand = "0.10.3"
 tempfile = "3.27.0"
 transitus-vault = { path = "../crates/transitus-vault", features = ["test-util"] }
@@ -262,6 +266,32 @@ bench = false
 [[bin]]
 name = "scp_ls"
 path = "fuzz_targets/scp_ls.rs"
+test = false
+doc = false
+bench = false
+
+# --- stored-file and credential-source parsers: settings and session TOML with migration
+# (`transitus-core` with its `fuzzing` feature), the KDBX reader and the Bitwarden CLI JSON
+# (`transitus-vault-keepass` and `transitus-vault-bitwarden`, same feature; scheduled by
+# ci/fuzz.yml, input formats in src/storage_load.rs, src/keepass_open.rs, src/bitwarden_items.rs)
+
+[[bin]]
+name = "storage_load"
+path = "fuzz_targets/storage_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keepass_open"
+path = "fuzz_targets/keepass_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bitwarden_items"
+path = "fuzz_targets/bitwarden_items.rs"
 test = false
 doc = false
 bench = false

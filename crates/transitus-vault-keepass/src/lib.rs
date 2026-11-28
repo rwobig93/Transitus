@@ -15,6 +15,8 @@
 
 mod database;
 mod file;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 mod header;
 
 use std::collections::HashMap;

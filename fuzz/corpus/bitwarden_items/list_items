@@ -1,0 +1,1 @@
+[{"id":"11111111-2222-4333-8444-555555555555","type":1,"name":"site","login":{"username":"u","password":"p","uris":[{"uri":"https://example.com"}]},"fields":[{"type":0,"name":"a","value":"b"},{"type":1,"name":"h","value":"x"}]},{"id":"x","type":2}]

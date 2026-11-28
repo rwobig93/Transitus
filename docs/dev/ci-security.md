@@ -131,7 +131,7 @@ The supply-chain and CI rules of the threat model are in [security-model.md](sec
 | Minisign key only in the protected release job | Holds for which pipeline runs `sign-manifest`. For environment reachability the required scopes are `release-signing` for the `MINISIGN_*` pair and `release-tagging` for `RELEASE_TOKEN`, and the secret canary fails any package job that still receives one, see [Secret reachability](#secret-reachability) | `open` until the scopes are confirmed |
 | SAST that covers Rust | `sast:semgrep-rust` with a triaged baseline covers Rust, Python and JavaScript, see [SAST](#sast) | `done` |
 | Secret detection on merge requests | `secret_detection` from the GitLab template, merge requests only, on the `general` runner. The template job is `allow_failure: true` and writes a report only (the Free tier has no merge request widget), so the blocking check is the `secrets` rules of `sast:semgrep-rust` | `done` |
-| cargo-fuzz for the VT parser, protocol framing and importers | `fuzz:scheduled` runs all 24 targets of `fuzz/` on the weekly schedule (`ci/fuzz.yml`) | `done` |
+| cargo-fuzz for the VT parser, protocol framing and importers | `fuzz:scheduled` runs all 27 targets of `fuzz/` on the weekly schedule (`ci/fuzz.yml`) | `done` |
 | Shared runner state between merge requests and releases | Release packages build on the `windows` and `general` runners that also run merge request jobs, with the mitigations in [Release builds on shared runners](#release-builds-on-shared-runners) | `accepted risk` |
 
 ## Sources

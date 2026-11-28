@@ -595,6 +595,9 @@ impl_stored_entity!(
     migrator = protocol_profile_migrator()
 );
 
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
+
 #[cfg(test)]
 mod tests {
     use super::*;

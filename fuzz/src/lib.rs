@@ -5,6 +5,7 @@
 //! A panic or failed assertion inside a harness is a defect in the code under test
 //! (transitus-term); it must be fixed there, never caught or suppressed here.
 
+pub mod bitwarden_items;
 pub mod bundle_check;
 pub mod grid_ops;
 pub mod reader;
@@ -36,11 +37,13 @@ pub mod import_remmina;
 pub mod import_securecrt;
 pub mod import_securecrt_xml;
 pub mod import_ssh_config;
+pub mod keepass_open;
 pub mod rdp_smartcard_decode;
 pub mod ssh_known_hosts;
 pub mod ssh_proxy;
 pub mod ssh_socks;
 pub mod ssh_x11;
+pub mod storage_load;
 pub mod telnet_session;
 pub mod transfer_names;
 
@@ -83,6 +86,8 @@ pub mod x11;
 mod seeds;
 #[cfg(test)]
 mod seeds_protocols;
+#[cfg(test)]
+mod seeds_vault;
 
 use transitus_term::gate::{ClipboardRead, ClipboardWrite, DenyAll, Query, SecurityGate, Verdict};
 use transitus_term::grid::Grid;

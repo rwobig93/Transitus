@@ -20,6 +20,11 @@ test = false
 bench = false
 doc = false
 
+# The entry point of the `bitwarden_items` fuzz target (`fuzzing::run`), which reaches the parsers
+# this crate keeps private. Only fuzz/ enables it; never in a release package.
+[features]
+fuzzing = []
+
 # The CLI runs as a child process only; nothing of Bitwarden is linked.
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }

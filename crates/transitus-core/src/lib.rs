@@ -1,5 +1,7 @@
 //! Core domain model shared across the Transitus workspace.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod broadcast;
 pub mod build_info;
 pub mod button_bar;

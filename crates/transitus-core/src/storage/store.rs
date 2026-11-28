@@ -131,6 +131,8 @@ enum ParseFailure {
     Toml(#[from] toml::de::Error),
     #[error("file has no `schema_version` field")]
     MissingSchemaVersion,
+    #[error("file's schema_version {0} is not a valid version number")]
+    InvalidSchemaVersion(i64),
     #[error("file's schema_version {0} is newer than this build supports ({1})")]
     FutureSchema(u32, u32),
     #[error(transparent)]
@@ -150,7 +152,9 @@ fn parse_with_migration<T: Versioned>(
             .and_then(toml::Value::as_integer),
         _ => None,
     }
-    .ok_or(ParseFailure::MissingSchemaVersion)? as u32;
+    .ok_or(ParseFailure::MissingSchemaVersion)?;
+    let stored_version = u32::try_from(stored_version)
+        .map_err(|_| ParseFailure::InvalidSchemaVersion(stored_version))?;
 
     let value = match stored_version.cmp(&T::SCHEMA_VERSION) {
         std::cmp::Ordering::Greater => {
@@ -617,6 +621,22 @@ mod tests {
 
         assert!(!loaded.used_backup());
         assert_eq!(loaded.into_value(), folder);
+    }
+
+    #[test]
+    fn out_of_range_schema_version_is_rejected_not_wrapped() {
+        for version in ["-1", "4294967296", "4294967297"] {
+            let raw = format!(
+                "schema_version = {version}
+name = \"x\"
+"
+            );
+            let result = parse_with_migration(&raw, &Folder::migrator());
+            assert!(
+                matches!(result, Err(ParseFailure::InvalidSchemaVersion(_))),
+                "{version}: {result:?}"
+            );
+        }
     }
 
     #[test]

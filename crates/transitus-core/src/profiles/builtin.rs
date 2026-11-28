@@ -163,6 +163,10 @@ struct Entry {
 }
 
 impl Entry {
+    #[expect(
+        clippy::expect_used,
+        reason = "registry ids are pinned literals covered by the registry tests"
+    )]
     fn id(&self) -> HighlightProfileId {
         HighlightProfileId(Uuid::parse_str(self.id).expect("registry ids are valid UUIDs"))
     }

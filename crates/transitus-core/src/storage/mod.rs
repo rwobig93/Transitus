@@ -123,6 +123,10 @@ mod tests {
 }
 
 #[cfg(all(test, windows))]
+#[allow(
+    clippy::expect_used,
+    reason = "test-only helpers outside #[test] functions; a failed setup should abort the test"
+)]
 mod windows_tests {
     use super::*;
     use windows_acl::{ObjectAccess, ProtectedDescriptor};

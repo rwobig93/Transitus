@@ -114,6 +114,10 @@ impl ProfileProtocol {
 
     /// The pinned id of this protocol's built-in profile (UUIDv5, namespace URL, name
     /// `urn:transitus:protocol-profile:<slug>`). Never change one: sessions and defaults name it.
+    #[expect(
+        clippy::expect_used,
+        reason = "the ids are pinned literals checked by the protocol profile tests"
+    )]
     pub fn builtin_id(self) -> ProtocolProfileId {
         let id = match self {
             Self::Ssh => "1c0cddbf-21d5-5e7f-98ea-d9cfea072fc0",

@@ -17,6 +17,10 @@ use stamp::ReleaseStamp;
 pub const RELEASE_VERSION_TEXT: &str = env!("TRANSITUS_RELEASE_VERSION");
 
 /// The release version of this build, parsed once.
+#[expect(
+    clippy::expect_used,
+    reason = "build.rs only stamps a valid SemVer, and the build_info tests parse the stamp"
+)]
 pub fn release_version() -> Version {
     static PARSED: OnceLock<Version> = OnceLock::new();
     PARSED

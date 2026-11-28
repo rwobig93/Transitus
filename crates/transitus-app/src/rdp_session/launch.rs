@@ -13,6 +13,7 @@ use transitus_rdp::{
     ChannelConfig, ConnectAttempts, Credentials, RdpConfig, RdpSession, SessionEnv,
 };
 
+use super::account::AccountPrint;
 use super::channels::TabChannels;
 use super::gateway::{GatewayAccount, GatewayLeg, GatewayTarget};
 use super::monitor_picker::MonitorSetup;
@@ -138,11 +139,11 @@ impl RdpSessions {
             keyboard_layout,
             self.tracker.as_ref().map(LiveTracker::guard),
         );
-        entry.gateway_account = gateway;
-        entry.monitors = monitors;
         if let Some(previous) = previous {
             entry.generation = previous.generation + 1;
             entry.auth_failed = previous.auth_failed;
+            entry.server_sign_in = previous.server_sign_in;
+            entry.gateway_sign_in = previous.gateway_sign_in;
             entry.request = previous.request;
             entry.resume = previous.resume;
             entry
@@ -153,6 +154,14 @@ impl RdpSessions {
                 .resume
                 .signing_in(None, &entry.target, &username, &password);
         }
+        entry
+            .server_sign_in
+            .signing_in((!card_sign_in).then(|| AccountPrint::of(&username, &password)));
+        entry
+            .gateway_sign_in
+            .signing_in(gateway.as_ref().map(GatewayAccount::print));
+        entry.gateway_account = gateway;
+        entry.monitors = monitors;
         entry.waiting = Some(Credentials::new(&username, password));
         let generation = entry.generation;
         let known_size = entry.request.is_some() || entry.monitors.is_some();

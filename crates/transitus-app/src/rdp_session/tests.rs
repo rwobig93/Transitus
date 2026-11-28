@@ -16,6 +16,7 @@ use transitus_proto::transport::{ErrorKind, TransportState};
 use transitus_rdp::{Dialer, SessionEnv};
 use transitus_vault::{EntryKind, Vault};
 
+use super::account::AccountPrint;
 use super::status::segment_view;
 use super::tab::Body;
 use super::*;
@@ -2707,6 +2708,185 @@ fn a_reconnect_connects_directly_unless_the_sign_in_was_refused() {
             .is_some_and(|request| request.needs_password),
         "after a refused sign in the password is asked for"
     );
+}
+
+/// `fixture`'s saved session on a closed loopback port that signs in with its named credential,
+/// stored so a reconnect reads it again.
+fn stored_credential_session(fixture: &VaultFixture) -> RdpTarget {
+    let mut session = saved(rdp(RdpSecurity::Nla, None));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.host = "127.0.0.1".into();
+        config.port = Some(1);
+        config.credential = Some(fixture.named.into());
+    }
+    TypedStore::<Session>::open(fixture.dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    resolve(&session, &ProxyMode::System, false)
+        .expect("an RDP session")
+        .expect("connectable")
+}
+
+/// Stores `user` and `password` in vault entry `id`, as editing the credential does.
+fn edit_credential(fixture: &VaultFixture, id: CredentialRef, user: &str, password: &str) {
+    let mut entry =
+        transitus_vault::VaultEntry::new(EntryKind::Password(Secret::new(password.into())))
+            .with_username(user)
+            .expect("a valid username");
+    entry.id = id;
+    fixture
+        .vault
+        .lock()
+        .expect("vault")
+        .put_entry(&entry)
+        .expect("store the credential");
+}
+
+/// The current session of `tab` reports `state`.
+fn report_state(
+    rdp: &mut RdpSessions,
+    windows: &mut WindowModes,
+    tab: TabId,
+    state: TransportState,
+) {
+    let generation = rdp.entries[&tab].generation;
+    let _ = rdp.update(
+        Message::Event {
+            tab,
+            generation,
+            event: RdpEvent::State(state),
+        },
+        windows,
+    );
+}
+
+fn print(user: &str, password: &str) -> AccountPrint {
+    AccountPrint::of(user, &Secret::new(password.into()))
+}
+
+#[test]
+fn a_retry_connects_with_an_edited_credential_and_asks_again_for_a_refused_one() {
+    let fixture = VaultFixture::new();
+    let mut rdp = fixture.sessions();
+    let mut windows = windows();
+    let target = stored_credential_session(&fixture);
+    let key = target.key.to_string();
+    connect_with(&mut rdp, &mut windows, target, false);
+    let tab = first_tab(&windows);
+    report_size(&mut rdp, &mut windows, tab);
+    report_state(
+        &mut rdp,
+        &mut windows,
+        tab,
+        TransportState::Failed(ErrorKind::Auth),
+    );
+    assert!(rdp.entries[&tab].auth_failed);
+
+    let retry = |rdp: &mut RdpSessions, windows: &mut WindowModes| {
+        let effects = rdp.update(Message::Tab(tab, TabAction::Retry), windows);
+        settle(rdp, windows, effects);
+    };
+    retry(&mut rdp, &mut windows);
+    assert!(
+        asks_for_password(&rdp),
+        "the refused password is not sent again"
+    );
+    assert_eq!(rdp.prompts.account_username(), Some("alice"));
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+
+    // A case change is the same account to the server.
+    edit_credential(&fixture, fixture.named, "ALICE", "pw");
+    retry(&mut rdp, &mut windows);
+    assert!(asks_for_password(&rdp), "the same account");
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+
+    edit_credential(&fixture, fixture.named, "bob", "pw2");
+    let effects = rdp.update(Message::Tab(tab, TabAction::EditCredentials), &mut windows);
+    settle(&mut rdp, &mut windows, effects);
+    assert!(asks_for_password(&rdp), "Edit credentials always asks");
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+
+    retry(&mut rdp, &mut windows);
+    assert!(!rdp.has_prompt(), "the edited credential connects at once");
+    let entry = &rdp.entries[&tab];
+    assert_eq!(entry.generation, 2);
+    assert_eq!(entry.server_sign_in.current, Some(print("bob", "pw2")));
+    assert_eq!(rdp.usernames[&key], "bob");
+
+    // Refused too: neither it nor the account refused before is sent again.
+    report_state(
+        &mut rdp,
+        &mut windows,
+        tab,
+        TransportState::Failed(ErrorKind::Auth),
+    );
+    retry(&mut rdp, &mut windows);
+    assert!(asks_for_password(&rdp), "the edited one was refused too");
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+    edit_credential(&fixture, fixture.named, "alice", "pw");
+    retry(&mut rdp, &mut windows);
+    assert!(asks_for_password(&rdp), "the first one was refused before");
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+
+    // Connecting forgets the refusals.
+    edit_credential(&fixture, fixture.named, "carol", "pw3");
+    retry(&mut rdp, &mut windows);
+    assert!(!rdp.has_prompt());
+    assert_eq!(rdp.entries[&tab].generation, 3);
+    report_state(&mut rdp, &mut windows, tab, TransportState::Connected);
+    let entry = &rdp.entries[&tab];
+    assert_eq!(entry.connection.state(), &ConnectionState::Connected);
+    assert!(!entry.auth_failed && !entry.gateway_refused);
+    assert!(entry.server_sign_in.refused.is_empty());
+    assert!(entry.gateway_sign_in.refused.is_empty());
+}
+
+#[test]
+fn the_sign_in_guard_asks_for_refused_and_unknown_accounts_only() {
+    let mut guard = SignInGuard::default();
+    let (refused, edited) = (print("alice", "pw"), print("alice", "pw2"));
+    assert!(!guard.asks_again(false, Some(&refused)), "nothing refused");
+
+    guard.signing_in(Some(refused.clone()));
+    guard.refuse();
+    assert!(guard.asks_again(true, Some(&refused)));
+    assert!(!guard.asks_again(true, Some(&edited)), "an edited password");
+    assert!(
+        !guard.asks_again(true, Some(&print("bob", "pw"))),
+        "another user"
+    );
+    assert!(guard.asks_again(true, None), "nothing in the vault to send");
+
+    guard.connected();
+    assert!(!guard.asks_again(false, Some(&refused)));
+
+    // A refusal of an account it does not know (a smart card sign-in) asks for any.
+    guard.signing_in(None);
+    guard.refuse();
+    assert!(guard.asks_again(true, Some(&edited)));
+}
+
+#[test]
+fn an_account_print_is_salted_and_shows_neither_password_nor_digest() {
+    use sha2::Digest as _;
+
+    let account = print(r"CORP\alice", "hunter2-secret");
+    assert_eq!(account, print(r" corp\ALICE ", "hunter2-secret"));
+    assert_ne!(account, print(r"CORP\alice", "hunter2-Secret"));
+    assert_ne!(
+        account.0,
+        <[u8; 32]>::from(sha2::Sha256::digest(b"corp\\alicehunter2-secret")),
+        "not the bare digest"
+    );
+
+    let mut guard = SignInGuard::default();
+    guard.signing_in(Some(account));
+    guard.refuse();
+    let shown = format!("{guard:?}");
+    assert!(!shown.contains("hunter2"), "{shown}");
+    assert!(!shown.contains("alice"), "{shown}");
+    assert!(shown.contains("AccountPrint(..)"), "{shown}");
 }
 
 fn connected(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId) {

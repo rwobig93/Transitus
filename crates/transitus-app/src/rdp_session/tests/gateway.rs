@@ -251,6 +251,107 @@ fn a_gateway_refusal_asks_for_the_gateway_account_and_a_server_refusal_for_the_p
     assert!(gateway_ask(&rdp).is_none(), "the gateway is not asked");
 }
 
+/// The gateway refuses the sign-in of `tab`'s current session.
+fn refuse_gateway(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId) {
+    let generation = rdp.entries[&tab].generation;
+    for event in [
+        RdpEvent::GatewaySignInRefused,
+        RdpEvent::State(TransportState::Failed(ErrorKind::Auth)),
+    ] {
+        let _ = rdp.update(
+            Message::Event {
+                tab,
+                generation,
+                event,
+            },
+            windows,
+        );
+    }
+    assert!(rdp.entries[&tab].gateway_refused);
+}
+
+fn press(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId, action: TabAction) {
+    let effects = rdp.update(Message::Tab(tab, action), windows);
+    settle(rdp, windows, effects);
+}
+
+#[test]
+fn a_retry_after_a_gateway_refusal_signs_in_with_an_edited_gateway_credential() {
+    let fixture = VaultFixture::new();
+    let mut rdp = fixture.sessions();
+    let mut windows = windows();
+    let account = gateway_entry(&fixture, "gw", "gpw");
+    let mut session = saved_gateway_session(fixture.dir.path(), Some(fixture.named));
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol
+        && let Some(RdpGatewayChoice::Via(gateway)) = &mut config.gateway
+    {
+        gateway.credential = GatewayCredential::Use(account);
+    }
+    TypedStore::<Session>::open(fixture.dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    let target = resolve(&session, &ProxyMode::System, false)
+        .expect("an RDP session")
+        .expect("connectable");
+    connect_with(&mut rdp, &mut windows, target, false);
+    assert!(!rdp.has_prompt(), "the vault answers both");
+    let tab = first_tab(&windows);
+    report_size(&mut rdp, &mut windows, tab);
+    refuse_gateway(&mut rdp, &mut windows, tab);
+
+    press(&mut rdp, &mut windows, tab, TabAction::Retry);
+    let asked = gateway_ask(&rdp).expect("the refused gateway account is asked for");
+    assert_eq!(asked.username, "gw");
+    assert!(!asks_for_password(&rdp), "not the server's");
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+
+    edit_credential(&fixture, account, "gw2", "gpw2");
+    press(&mut rdp, &mut windows, tab, TabAction::EditCredentials);
+    assert!(gateway_ask(&rdp).is_some(), "Edit credentials always asks");
+    let _ = rdp.update(Message::Prompt(prompt::Message::Cancel), &mut windows);
+
+    press(&mut rdp, &mut windows, tab, TabAction::Retry);
+    assert!(
+        !rdp.has_prompt(),
+        "the edited gateway account connects at once"
+    );
+    let entry = &rdp.entries[&tab];
+    assert_eq!(entry.generation, 2);
+    assert_eq!(entry.gateway_sign_in.current, Some(print("gw2", "gpw2")));
+    assert_eq!(entry.server_sign_in.current, Some(print("alice", "pw")));
+
+    // Refused too: the first gateway account is not sent again either.
+    refuse_gateway(&mut rdp, &mut windows, tab);
+    edit_credential(&fixture, account, "gw", "gpw");
+    press(&mut rdp, &mut windows, tab, TabAction::Retry);
+    assert!(gateway_ask(&rdp).is_some(), "refused before");
+}
+
+#[test]
+fn a_gateway_signing_in_with_the_session_account_follows_an_edit_of_that_account() {
+    let fixture = VaultFixture::new();
+    let mut rdp = fixture.sessions();
+    let mut windows = windows();
+    let session = saved_gateway_session(fixture.dir.path(), Some(fixture.named));
+    let target = resolve(&session, &ProxyMode::System, false)
+        .expect("an RDP session")
+        .expect("connectable");
+    connect_with(&mut rdp, &mut windows, target, false);
+    let tab = first_tab(&windows);
+    report_size(&mut rdp, &mut windows, tab);
+    refuse_gateway(&mut rdp, &mut windows, tab);
+
+    edit_credential(&fixture, fixture.named, "bob", "pw2");
+    press(&mut rdp, &mut windows, tab, TabAction::Retry);
+
+    assert!(!rdp.has_prompt(), "the edited account connects at once");
+    let entry = &rdp.entries[&tab];
+    assert_eq!(entry.generation, 2);
+    assert_eq!(entry.gateway_sign_in.current, Some(print("bob", "pw2")));
+    assert_eq!(entry.server_sign_in.current, Some(print("bob", "pw2")));
+}
+
 #[test]
 fn what_the_gateway_turned_off_stays_off_with_a_warning_each() {
     let dir = tempfile::tempdir().expect("tempdir");

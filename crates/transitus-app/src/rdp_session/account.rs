@@ -1,9 +1,15 @@
 //! The account dialog of an RDP connect: the vault credentials of the server and of its RD
 //! Gateway are read first (a linked one off the UI thread); the connect goes on without the
 //! dialog when they, or the tab's auto-reconnect cookie, answer everything, else the dialog asks
-//! for what is missing.
+//! for what is missing. A tab's connect also asks for an account the server or the gateway
+//! refused since the tab last connected ([`SignInGuard`]), so a refused password is never sent
+//! again without the user.
+
+use std::fmt;
+use std::sync::LazyLock;
 
 use iced::Task;
+use sha2::{Digest, Sha256};
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, GatewayCredential};
 use transitus_core::sync::MutexExt;
@@ -21,6 +27,79 @@ use crate::session::spec::CredentialUsername;
 use crate::strings;
 use crate::window_modes::WindowModes;
 use crate::workspace::{LiveTracker, TabId};
+
+/// A salted SHA-256 digest of an account (user name and password), which tells whether a
+/// credential is one that was refused without keeping its password. The salt is random per run,
+/// the bytes are wiped on drop and `Debug` shows none of them.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct AccountPrint(pub(super) [u8; 32]);
+
+impl AccountPrint {
+    pub(super) fn of(account: &str, password: &Secret<String>) -> Self {
+        static SALT: LazyLock<[u8; 16]> = LazyLock::new(|| uuid::Uuid::new_v4().into_bytes());
+        // Windows compares account names without case, so a case change is the same account.
+        let account = account.trim().to_lowercase();
+        let mut hasher = Sha256::new();
+        hasher.update(*SALT);
+        hasher.update(account.len().to_le_bytes());
+        hasher.update(account.as_bytes());
+        hasher.update(password.expose_secret().as_bytes());
+        Self(hasher.finalize().into())
+    }
+}
+
+impl Drop for AccountPrint {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
+impl fmt::Debug for AccountPrint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountPrint(..)")
+    }
+}
+
+/// The lockout guard of one side of a tab's sign-in (the server's or the RD Gateway's): the
+/// account the tab's session signs in with, and the accounts refused since the tab last
+/// connected. A connect of the tab asks for an account it would send again.
+#[derive(Debug, Default)]
+pub(super) struct SignInGuard {
+    pub(super) current: Option<AccountPrint>,
+    pub(super) refused: Vec<AccountPrint>,
+}
+
+impl SignInGuard {
+    /// The tab's next session signs in with `account` (`None`: no password is sent).
+    pub(super) fn signing_in(&mut self, account: Option<AccountPrint>) {
+        self.current = account;
+    }
+
+    /// The current account was refused.
+    pub(super) fn refuse(&mut self) {
+        if let Some(account) = &self.current
+            && !self.refused.contains(account)
+        {
+            self.refused.push(account.clone());
+        }
+    }
+
+    /// The tab connected: what was refused before no longer stops a connect.
+    pub(super) fn connected(&mut self) {
+        self.refused.clear();
+    }
+
+    /// Whether a connect that would sign in with `candidate` (the vault's account; `None` when
+    /// it has none to send) asks for the account instead; `refused` says the latest attempt was
+    /// refused. A refused account always asks, and so does any account after a refusal whose
+    /// account is unknown.
+    pub(super) fn asks_again(&self, refused: bool, candidate: Option<&AccountPrint>) -> bool {
+        match candidate {
+            Some(account) => self.refused.contains(account) || (refused && self.refused.is_empty()),
+            None => refused,
+        }
+    }
+}
 
 impl RdpSessions {
     /// Opens the account dialog for `target` (into `tab`, a restored or disconnected tab). With
@@ -122,12 +201,19 @@ impl RdpSessions {
         card_sign_in: bool,
         passwords: VaultPasswords,
     ) -> Effects {
-        let force_password = retype.password;
-        let needs_password = !card_sign_in && (force_password || !passwords.has_server_password());
         let key = target.key.to_string();
         let credential_username = passwords.server_username().or_else(|| {
             CredentialUsername::read(self.vault.get().as_deref(), target.credential).found()
         });
+        let retype = self.with_refusals(
+            tab,
+            retype,
+            &target,
+            credential_username.as_deref(),
+            &passwords,
+        );
+        let force_password = retype.password;
+        let needs_password = !card_sign_in && (force_password || !passwords.has_server_password());
         let monitors =
             MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
         let gateway = self.gateway_ask(&target, card_sign_in, retype.gateway, &passwords);
@@ -168,6 +254,40 @@ impl RdpSessions {
             .unwrap_or_default();
         self.prompts.ask_account(request, username, monitors);
         Effects::task(focus_input())
+    }
+
+    /// `retype` plus what `tab`'s refused sign-ins ask for again: the server's password when the
+    /// vault's account for it (`username`, `passwords`) was refused, and the RD Gateway's account
+    /// likewise. An account edited since the refusal connects without asking.
+    fn with_refusals(
+        &self,
+        tab: Option<TabId>,
+        retype: Retype,
+        target: &RdpTarget,
+        username: Option<&str>,
+        passwords: &VaultPasswords,
+    ) -> Retype {
+        let Some(entry) = tab.and_then(|tab| self.entries.get(&tab)) else {
+            return retype;
+        };
+        let server = username.and_then(|username| passwords.server_print(username));
+        let password = retype.password
+            || entry
+                .server_sign_in
+                .asks_again(entry.auth_failed, server.as_ref());
+        let gateway = match target.gateway.as_ref().map(|gateway| gateway.credential) {
+            Some(GatewayCredential::Use(id)) => self
+                .vault_account(id, passwords)
+                .map(|account| account.print()),
+            // Signs in to the gateway with what signs in to the server, typed or not.
+            Some(GatewayCredential::SameAsSession) if !password => server,
+            _ => None,
+        };
+        let gateway = retype.gateway
+            || entry
+                .gateway_sign_in
+                .asks_again(entry.gateway_refused, gateway.as_ref());
+        Retype { password, gateway }
     }
 
     /// The user name a reconnect of `request`'s tab resumes the server's session with, instead

@@ -24,8 +24,11 @@
 //! in `Secret`s and are never logged. The vault credentials of a connect (server and RD
 //! Gateway) are read once when it starts, a linked credential's off the UI thread
 //! ([`vault_read`]); manual reconnects ask again unless the tab holds the
-//! server's auto-reconnect cookie ([`resume`]), and after a refused sign-in they ask for the
-//! password even when the vault has one. Automatic reconnects ask nothing: a
+//! server's auto-reconnect cookie ([`resume`]). After a refused sign-in a connect of the tab
+//! never sends a refused account again without the user: it asks for the password (or the RD
+//! Gateway account) unless the vault's account differs from every one refused since the tab last
+//! connected, which it tells by a salted digest of user name and password kept in memory, never
+//! the password itself; an edited credential connects at once. Automatic reconnects ask nothing: a
 //! saved session is read again before each and stops them when an edit needs the user
 //! ([`retry`]). Sessions with a proxy or
 //! jump host, and sessions behind an app-wide custom proxy, connect through the chain
@@ -92,6 +95,7 @@ use transitus_rdp::{
     TrustPrompter, UntrustedCertificate,
 };
 
+use self::account::SignInGuard;
 use self::channels::{PASTE_FALLBACK, TabChannels};
 use self::gateway::GatewayAccount;
 use self::monitor_picker::MonitorSetup;
@@ -202,8 +206,8 @@ pub struct VaultRead {
     passwords: VaultPasswords,
 }
 
-/// What the account dialog asks for even when the vault has it: the server password after the
-/// server refused the sign-in, the RD Gateway account after the gateway refused its own.
+/// What the account dialog asks for even when the vault has it: the server password or the RD
+/// Gateway account that Edit credentials or a refused sign-in names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Retype {
     password: bool,
@@ -314,12 +318,17 @@ struct Entry {
     graphics_fallback: Option<String>,
     /// The session drew the desktop (a frame arrived).
     first_frame: bool,
-    /// The latest attempt ended in a refused sign-in; cleared once connected. Every retry
-    /// asks for the password then.
+    /// The latest attempt ended in a refused sign-in; cleared once connected. A retry asks for
+    /// the password then unless the vault's account is not one `server_sign_in` saw refused.
     auth_failed: bool,
     /// The RD Gateway refused the gateway account (or its policies the connection) this
-    /// session: the next try asks for the gateway account, not the server's password.
+    /// session: the next try asks for the gateway account, not the server's password, unless
+    /// the vault's gateway account is not one `gateway_sign_in` saw refused.
     gateway_refused: bool,
+    /// The server accounts the tab signs in with and saw refused since it last connected.
+    server_sign_in: SignInGuard,
+    /// The RD Gateway accounts likewise.
+    gateway_sign_in: SignInGuard,
     /// The gateway account of a session that waits for its display size.
     gateway_account: Option<GatewayAccount>,
     /// Where an automatic reconnect of a saved session went ([`retry`]).
@@ -772,11 +781,12 @@ impl RdpSessions {
                 self.disconnect(tab);
                 Effects::none()
             }
-            TabAction::Retry | TabAction::EditCredentials => {
+            // A refused account is asked for again by any connect of the tab (`ask_with`).
+            TabAction::Retry => self.ask_again(tab, Retype::default()),
+            TabAction::EditCredentials => {
                 // After the gateway refused its account, editing asks for that account.
-                let edit = action == TabAction::EditCredentials;
                 let retype = Retype {
-                    password: entry.auth_failed || (edit && !entry.gateway_refused),
+                    password: entry.auth_failed || !entry.gateway_refused,
                     gateway: entry.gateway_refused,
                 };
                 self.ask_again(tab, retype)
@@ -850,14 +860,7 @@ impl RdpSessions {
 
     /// Asks for the account of tab `tab` again and connects it.
     fn reconnect(&mut self, tab: TabId) -> Effects {
-        let Some(entry) = self.entries.get(&tab) else {
-            return Effects::none();
-        };
-        let retype = Retype {
-            password: entry.auth_failed,
-            gateway: entry.gateway_refused,
-        };
-        self.ask_again(tab, retype)
+        self.ask_again(tab, Retype::default())
     }
 
     /// Asks for the account of tab `tab` (`retype`: what to ask for even when the vault has it)
@@ -1009,6 +1012,8 @@ impl Entry {
             first_frame: false,
             auth_failed: false,
             gateway_refused: false,
+            server_sign_in: SignInGuard::default(),
+            gateway_sign_in: SignInGuard::default(),
             gateway_account: None,
             retargeted: Slot::default(),
             resume: TabResume::default(),

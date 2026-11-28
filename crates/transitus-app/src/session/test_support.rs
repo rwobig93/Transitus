@@ -1422,6 +1422,23 @@ impl LockedLogin {
         self.requests.try_recv().is_ok()
     }
 
+    /// Stores `password` (and `username`) in the credential, as editing it does; the vault must
+    /// be unlocked.
+    pub fn store(&self, username: Option<&str>, password: &str) {
+        let mut entry = transitus_vault::VaultEntry::new(transitus_vault::EntryKind::Password(
+            Secret::new(password.to_owned()),
+        ));
+        if let Some(name) = username {
+            entry = entry.with_username(name).expect("valid username");
+        }
+        entry.id = self.id;
+        self.vault
+            .lock()
+            .expect("vault")
+            .put_entry(&entry)
+            .expect("credential");
+    }
+
     /// Locks the vault again, as the idle lock does.
     pub fn lock(&self) {
         self.vault.lock().expect("vault").lock();

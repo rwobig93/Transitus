@@ -291,6 +291,7 @@ impl RdpSessions {
             RdpEvent::Connected(info) => entry.on_connected(tab, info),
             RdpEvent::GatewaySignInRefused => {
                 entry.gateway_refused = true;
+                entry.gateway_sign_in.refuse();
                 entry.sync_chrome(tab);
             }
             RdpEvent::Redirecting { endpoint } => {
@@ -529,10 +530,15 @@ impl Entry {
                 self.reconnect = None;
                 self.auth_failed = false;
                 self.gateway_refused = false;
+                self.server_sign_in.connected();
+                self.gateway_sign_in.connected();
             }
             // A gateway refusal says nothing about the server's account.
-            ConnectionState::Disconnected(DisconnectReason::AuthFailed { .. }) => {
-                self.auth_failed |= !self.gateway_refused;
+            ConnectionState::Disconnected(DisconnectReason::AuthFailed { .. })
+                if !self.gateway_refused =>
+            {
+                self.auth_failed = true;
+                self.server_sign_in.refuse();
             }
             _ => {}
         }

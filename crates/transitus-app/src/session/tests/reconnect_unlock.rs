@@ -1,7 +1,8 @@
 //! An SSH reconnect against a locked vault asks to unlock it before any password prompt, from
 //! the status bar and from the registry call the tab menu, the chord and Enter in a down
 //! terminal reach. A Skip goes on to the password prompt, and asks again only once the skip
-//! cool-down has passed.
+//! cool-down has passed. Each reconnect reads the credential again, so one edited after a
+//! refusal signs in.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,8 +11,8 @@ use transitus_serial::fake::FakeBackend;
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
 use super::{
-    AlgorithmRules, BarAction, ConnectionState, Harness, Message, PromptHub, SSH_PASSWORD,
-    SshServer, TabId, Target, connect, ssh_spec, states_until, system_with,
+    AlgorithmRules, BarAction, ConnectionState, DisconnectReason, Harness, Message, PromptHub,
+    SSH_PASSWORD, SshServer, TabId, Target, connect, ssh_spec, state, states_until, system_with,
 };
 use crate::session::test_support::LockedLogin;
 use crate::session_lock::SKIP_COOLDOWN;
@@ -133,6 +134,49 @@ async fn skipping_the_unlock_of_an_ssh_reconnect_goes_on_to_one_password_prompt(
             "{trigger:?}: Skip asks for the password"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ssh_reconnect_signs_in_with_the_credential_as_edited_after_a_refusal() {
+    let server = SshServer::start().await;
+    let mut login = LockedLogin::new(None, "not the password");
+    let (hub, rx) = PromptHub::new();
+    let verifier: Arc<dyn HostKeyVerifier> =
+        Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
+    let mut connector = system_with(verifier, hub, FakeBackend::new(), AlgorithmRules::default());
+    connector.env.auth.vault = login.slot();
+    connector.env.auth.unlock = Some(login.hub.clone());
+    // Nobody types a password: the refused stored one ends the connect.
+    let mut h = Harness::new(connector).answering(rx, None);
+    let mut spec = ssh_spec(&server);
+    if let Target::Ssh(ssh) = &mut spec.target {
+        ssh.credential = Some(login.id);
+    }
+    let tab = connect(&mut h, spec);
+    login.request().await;
+    login.answer_at(true, Instant::now());
+    states_until(&mut h, tab, ConnectionState::is_disconnected).await;
+    assert!(
+        matches!(
+            state(&h, tab),
+            ConnectionState::Disconnected(DisconnectReason::AuthFailed { .. })
+        ),
+        "the server refused the stored password: {:?}",
+        state(&h, tab)
+    );
+    let asked = h.auth_asked.len();
+
+    login.store(None, SSH_PASSWORD);
+    let _ = h
+        .sessions
+        .reconnect(tab, &h.effective, &h.locked, &mut h.windows);
+    states_until(&mut h, tab, ConnectionState::is_connected).await;
+
+    assert_eq!(
+        h.auth_asked.len(),
+        asked,
+        "the edited password signed in without a prompt"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

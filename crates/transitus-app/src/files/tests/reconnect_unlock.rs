@@ -1,6 +1,7 @@
 //! A reconnect of an SFTP or FTP tab against a locked vault asks to unlock it when the dial
 //! reads the stored login, before any sign-in prompt. A Skip goes on to the prompt, and asks
-//! again only once the skip cool-down has passed.
+//! again only once the skip cool-down has passed. Each reconnect reads the stored login again,
+//! so one edited after a refusal signs in.
 
 use std::any::Any;
 use std::time::{Duration, Instant};
@@ -110,6 +111,68 @@ impl Case {
 
 async fn cases() -> [Case; 2] {
     [Case::sftp().await, Case::ftp().await]
+}
+
+/// A file tab of a session whose stored login the server refuses, connecting with the vault
+/// locked, with the login to store once it is edited; the refusal takes the tab down.
+async fn refused_cases() -> [(Case, Option<&'static str>, &'static str); 2] {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let login = LockedLogin::new(None, "not the password");
+    let mut rig = Rig::with(harness_over(&server, login.slot(), Some(login.hub.clone())));
+    let mut spec = sftp_spec(&server);
+    if let Target::Ssh(ssh) = &mut spec.target {
+        ssh.credential = Some(login.id);
+    }
+    let tab = rig.open(spec, None);
+    let sftp = Case {
+        protocol: "sftp",
+        rig,
+        login,
+        tab,
+        _server: Box::new(server),
+    };
+
+    let server = FtpServer::start(Options::plain()).await;
+    let login = LockedLogin::new(Some(USER), "not the password");
+    let mut rig = ftp_rig(None, &Arc::default());
+    rig.h
+        .sessions
+        .set_vault(login.vault(), Some(login.hub.clone()));
+    let tab = rig.open(
+        saved(&server, FtpSecurity::Plain, Some(USER), Some(login.id)),
+        None,
+    );
+    let ftp = Case {
+        protocol: "ftp",
+        rig,
+        login,
+        tab,
+        _server: Box::new(server),
+    };
+    [(sftp, None, SSH_PASSWORD), (ftp, Some(USER), PASSWORD)]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_tab_reconnect_signs_in_with_the_login_as_edited_after_a_refusal() {
+    for (mut case, user, password) in refused_cases().await {
+        case.login.request().await;
+        case.login.answer_at(true, Instant::now());
+        case.rig
+            .until(case.tab, |status| matches!(status, Status::Down(_)))
+            .await;
+        let asked = case.rig.h.auth_asked.len();
+
+        case.login.store(user, password);
+        case.reconnect();
+        case.connected().await;
+
+        assert_eq!(
+            case.rig.h.auth_asked.len(),
+            asked,
+            "{}: the edited login signed in without a prompt",
+            case.protocol
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1187,6 +1187,17 @@ impl Data {
         }
     }
 
+    /// Stores `password` in the credential, as editing it does.
+    fn store_password(&self, password: &str) {
+        let mut entry = VaultEntry::new(EntryKind::Password(Secret::new(password.to_owned())));
+        entry.id = self.credential;
+        self.vault
+            .lock()
+            .expect("vault")
+            .put_entry(&entry)
+            .expect("store the password");
+    }
+
     /// Makes `title` the tab title of the VNC default profile.
     fn default_title(&self, title: TabTitle) {
         use transitus_core::model::VncProtocolProfile;
@@ -2249,6 +2260,38 @@ async fn a_vnc_tab_offers_reconnect_only_once_it_has_ended_and_reconnect_reads_t
     })
     .await;
     assert_eq!(host_port_of(&mut windows, tab), second.port());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_signs_in_with_the_credential_as_edited_after_a_refused_password() {
+    let data = Data::new();
+    data.store_password("not the password");
+    let (addr, _closed) = fake_vnc_server().await;
+    let saved = vnc_session("desktop", addr.port(), Some(data.credential));
+    data.save(&saved);
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.hub_rx.take();
+    let _ = vnc
+        .connect_saved(saved.id, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        matches!(state(windows, tab), TabState::Closed { .. })
+    })
+    .await;
+    assert_eq!(
+        vnc.dialog_owner(),
+        None,
+        "a stored password is not asked for"
+    );
+
+    data.store_password(VNC_PASSWORD);
+    assert_eq!(vnc.reconnect(tab, &env, &mut windows), None);
+
+    until_connected(tab, &mut vnc, &mut hub, &mut windows).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

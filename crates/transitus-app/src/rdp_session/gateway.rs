@@ -21,6 +21,7 @@ use transitus_core::model::{GatewayCredential, RdpGateway, RdpGatewayTransport, 
 use transitus_core::settings::ProxyMode;
 use transitus_rdp::{CertificateTrust, Dialer, GatewayCredentials, GatewayDialer, GatewayEndpoint};
 
+use super::account::AccountPrint;
 use crate::credential_origin::InheritedUse;
 use crate::session::spec::app_wide_hop;
 use crate::strings;
@@ -117,6 +118,10 @@ impl GatewayAccount {
     /// `user`, `DOMAIN\user` or `user@domain`.
     pub fn account(&self) -> &str {
         &self.account
+    }
+
+    pub(super) fn print(&self) -> AccountPrint {
+        AccountPrint::of(&self.account, &self.password)
     }
 
     #[cfg(test)]

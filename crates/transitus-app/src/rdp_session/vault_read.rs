@@ -17,6 +17,7 @@ use transitus_vault::{
     EntryKind, Opened, PendingFetch, SourceError, Vault, VaultEntry, VaultError,
 };
 
+use super::account::AccountPrint;
 use crate::session_lock::{ExternalSources, Reader, VaultSlot, is_source_blocked};
 
 /// What one credential gave: its password and user name, either of them missing when it has
@@ -172,6 +173,12 @@ impl VaultPasswords {
     /// A copy of the server password, for the session to own.
     pub fn server_password(&self) -> Option<Secret<String>> {
         copy(self.server.password.as_ref())
+    }
+
+    /// The digest of the account the server password signs in with as `username`.
+    pub(super) fn server_print(&self, username: &str) -> Option<AccountPrint> {
+        let password = self.server.password.as_ref()?;
+        Some(AccountPrint::of(username, password))
     }
 
     /// The server credential's user name: the entry's own, else the linked item's.

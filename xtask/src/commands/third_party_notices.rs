@@ -159,6 +159,10 @@ impl ThirdPartyNoticesCommand {
         out.push_str("Transitus Third-Party Notices\n");
         out.push_str("==============================\n\n");
         out.push_str(
+            "Transitus is Copyright (c) 2026 Rick Wobig and Transitus Contributors, released \
+             under the MIT License (see LICENSE).\n\n",
+        );
+        out.push_str(
             "This product bundles the third-party components listed below, each under its \
              own license. Full license texts follow each component list.\n\n",
         );
@@ -304,6 +308,26 @@ mod tests {
         assert!(rendered.contains("Lucide icon font"));
         assert!(rendered.contains("ISC License"));
         assert!(rendered.contains("Cole Bemis"));
+    }
+
+    #[test]
+    fn render_names_the_project_license_holder() {
+        let rendered = ThirdPartyNoticesCommand::render(&mpl_group());
+
+        assert!(rendered.contains("Rick Wobig and Transitus Contributors"));
+    }
+
+    #[test]
+    fn python_sdk_license_is_a_byte_copy_of_the_root_license() {
+        let root = workspace_root();
+        let read = |path: &str| {
+            fs::read(root.join(path)).unwrap_or_else(|e| panic!("failed to read {path}: {e}"))
+        };
+
+        assert!(
+            read("LICENSE") == read("sdk/python/LICENSE"),
+            "sdk/python/LICENSE must stay byte-identical to LICENSE; copy it after editing the root file"
+        );
     }
 
     #[test]

@@ -18,7 +18,7 @@
 #                       transitus-fuzz-target-<checksum of this checkout's path> so two checkouts
 #                       (or a git archive copy) never share build output
 #   FUZZ_REPLAY_TIMEOUT per-file timeout in seconds for replay, default 60
-#   FUZZ_TOOLCHAIN      nightly, default nightly-2026-09-25 (keep in step with ci/fuzz.yml)
+#   FUZZ_TOOLCHAIN      nightly, default nightly-2026-11-05 (keep in step with ci/fuzz.yml)
 #   FUZZ_IMAGE          container image, default RUST_IMAGE in scripts/lib/docker.sh
 # The cargo and rustup homes live in the volumes transitus-fuzz-cargo and transitus-fuzz-rustup
 # so the toolchain and cargo-fuzz (needed by run and replay, installed on first use) install once.
@@ -37,7 +37,7 @@ fi
 command="${1:-run}"
 shift || true
 
-toolchain="${FUZZ_TOOLCHAIN:-nightly-2026-09-25}"
+toolchain="${FUZZ_TOOLCHAIN:-nightly-2026-11-05}"
 cargo_fuzz_version="0.13.2"
 image="${FUZZ_IMAGE:-$RUST_IMAGE}"
 tree_id="$(printf '%s' "$repo_root" | cksum | cut -d' ' -f1)"

@@ -11,6 +11,9 @@
 # (Ubuntu 24.04) carries no Python for the package, which needs 3.11+ (the generated stubs use
 # typing.NotRequired).
 #
+# The built-in inventory sync scripts (builtin-scripts/inventory) are run by sdk/python/tests/test_inventory_sync.py against that
+# rpc_fixture in `script-examples:python`; `builtin-scripts:python` type-checks and lints them.
+#
 # The built-in sysadmin scripts have their own job at the end (`builtin-scripts:python`, scripts/builtin-scripts-tests.sh):
 # it uses the Python image pinned below too, but needs neither the rpc_fixture nor the Rust image.
 #

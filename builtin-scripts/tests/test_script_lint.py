@@ -1,4 +1,4 @@
-"""Lint pass over every built-in script (`builtin-scripts/linux/*.py`): scopes, parameters, structure and forbidden constructs.
+"""Lint pass over every built-in script (`builtin-scripts/linux/*.py`, and the manifest text of `builtin-scripts/inventory/*.py`): scopes, parameters, structure and forbidden constructs.
 It passes with zero scripts; the synthetic scripts below prove each rule fails."""
 
 # region Imports
@@ -22,6 +22,7 @@ from transitus_sysadmin.testing import ScriptLoader
 # region Globals
 
 SCRIPT_ROOT = Path(__file__).resolve().parents[1] / "linux"
+INVENTORY_ROOT = SCRIPT_ROOT.parent / "inventory"
 ALLOWED_API = frozenset({"sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"})
 PARAMETER_TYPES = frozenset({"string", "integer", "number", "boolean", "choice", "multichoice"})
 MAX_PARAMETERS = 32
@@ -638,6 +639,13 @@ class ScriptLintTests(unittest.TestCase):
 		for path in sorted(SCRIPT_ROOT.glob("*.py")):
 			if path.name in LEGACY_MANIFEST_TEXT:
 				continue
+			with self.subTest(script=path.name):
+				self.assertEqual(ManifestTextLint().check(path.read_text(encoding="utf-8"), path.name), [])
+
+	def test_every_inventory_script_manifest_text_is_complete(self) -> None:
+		paths = sorted(INVENTORY_ROOT.glob("*.py"))
+		self.assertEqual([path.name for path in paths], ["inventory_nautobot.py", "inventory_netbox.py"])
+		for path in paths:
 			with self.subTest(script=path.name):
 				self.assertEqual(ManifestTextLint().check(path.read_text(encoding="utf-8"), path.name), [])
 

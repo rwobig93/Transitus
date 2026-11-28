@@ -400,24 +400,24 @@ fn the_connect_bar_texts_name_the_chord() {
     assert_eq!(connect_bar_name(), "Connect bar (Alt+R)");
     assert_eq!(
         connect_bar_placeholder(),
-        "Search sessions or [user@]host[:port] (Alt+R)"
+        "Search sessions or [protocol>][user@]host[:port] (Alt+R)"
     );
     assert_eq!(
         connect_bar_field_tip(),
-        "Focus this field from anywhere: Alt+R"
+        "Focus this field from anywhere: Alt+R. Start with a protocol and > to pick it, like rdp>host"
     );
     for (choice, name, tip, placeholder) in [
         (
             ConnectBarChord::CtrlShift,
             "Connect bar (Ctrl+Shift+G)",
-            "Focus this field from anywhere: Ctrl+Shift+G",
-            "Search sessions or [user@]host[:port] (Ctrl+Shift+G)",
+            "Focus this field from anywhere: Ctrl+Shift+G. Start with a protocol and > to pick it, like rdp>host",
+            "Search sessions or [protocol>][user@]host[:port] (Ctrl+Shift+G)",
         ),
         (
             ConnectBarChord::Off,
             "Connect bar",
-            "Search saved sessions or enter a host",
-            "Search sessions or [user@]host[:port]",
+            "Search saved sessions or enter a host. Start with a protocol and > to pick it, like rdp>host",
+            "Search sessions or [protocol>][user@]host[:port]",
         ),
     ] {
         let label = Chord::ConnectBar.label_with(choice);
@@ -762,5 +762,29 @@ fn a_realvnc_security_reads_by_its_protocol_name() {
     assert_eq!(
         vnc_negotiated(NegotiatedSecurity::Ra2(Ra2Variant::Ra2)),
         "RealVNC RA2"
+    );
+}
+
+#[test]
+fn the_connect_bar_names_the_protocol_prefix_and_explains_a_refused_one() {
+    use crate::panels::session_tree::QuickConnectError;
+
+    for text in [
+        connect_bar_placeholder_for(None),
+        connect_bar_field_tip_for(None),
+        connect_bar_placeholder_for(Some("Alt+R")),
+        connect_bar_field_tip_for(Some("Alt+R")),
+    ] {
+        assert!(text.contains('>'), "{text}");
+    }
+    let unknown = quick_connect_error(QuickConnectError::UnknownProtocol);
+    for protocol in [
+        "ssh", "telnet", "rdp", "vnc", "sftp", "ftp", "ftps", "local",
+    ] {
+        assert!(unknown.contains(protocol), "{unknown}");
+    }
+    assert_eq!(
+        quick_connect_error(QuickConnectError::LocalShellsOff),
+        LOCAL_SHELLS_OFF
     );
 }

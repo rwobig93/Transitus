@@ -44,7 +44,7 @@ Done when the status bar reads **Connected**. More: [Connect over SSH](sessions.
 ## 4. Connect without saving: the connect bar
 
 1. Press Alt+R from anywhere in the window, or click the connect bar in the toolbar. You can change the shortcut in [Settings](settings.md)
-2. Type part of a saved session's name and press Enter to open it, or type `user@host` or `host:port` and press Enter to connect without saving anything
+2. Type part of a saved session's name and press Enter to open it, or type `user@host` or `host:port` and press Enter to connect without saving anything. Start with a protocol and `>` to pick it, for example `rdp>host` or `ssh>user@host:2222`
 3. Press Escape to empty the bar and give the keyboard back to the terminal
 
 Done when a new tab opens. More: [Connect bar](sessions.md#connect-bar)

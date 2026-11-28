@@ -308,7 +308,16 @@ impl ConnectBar {
             return Outcome::Connect(QuickConnect::local_shell());
         }
         match session_tree::parse_quick_connect(self.protocol, &self.input) {
+            Ok(request) if request.protocol == QuickProtocol::LocalShell && !self.local_shells => {
+                self.error = Some(QuickConnectError::LocalShellsOff);
+                self.list_open = true;
+                Outcome::None
+            }
             Ok(request) => {
+                // A prefix named the protocol: the picker follows. It never lists the local shell.
+                if request.protocol != QuickProtocol::LocalShell {
+                    self.protocol = request.protocol;
+                }
                 self.clear();
                 Outcome::Connect(request)
             }
@@ -514,6 +523,11 @@ impl ConnectBar {
 
     pub fn input(&self) -> &str {
         &self.input
+    }
+
+    /// The protocol the picker shows.
+    pub fn protocol(&self) -> QuickProtocol {
+        self.protocol
     }
 
     pub fn error(&self) -> Option<QuickConnectError> {
@@ -968,6 +982,60 @@ mod tests {
         let mut bar = typed(input, matches);
         bar.set_local_shells(true);
         bar
+    }
+
+    #[test]
+    fn enter_on_a_prefixed_entry_connects_over_that_protocol_and_sets_the_picker() {
+        let mut bar = typed("rdp>win.lan:3390", Vec::new());
+        assert_eq!(bar.protocol(), QuickProtocol::Ssh);
+
+        assert_eq!(
+            bar.update(Message::Submit),
+            Outcome::Connect(QuickConnect {
+                protocol: QuickProtocol::Rdp,
+                username: None,
+                host: "win.lan".into(),
+                port: 3390,
+                port_typed: true,
+            })
+        );
+        assert_eq!(bar.protocol(), QuickProtocol::Rdp, "the picker follows");
+        assert_eq!(bar.input(), "");
+    }
+
+    #[test]
+    fn a_refused_prefix_keeps_the_entry_and_the_picker_and_says_why() {
+        for (input, error) in [
+            ("foo>h", QuickConnectError::UnknownProtocol),
+            ("rdp>", QuickConnectError::Empty),
+            ("rdp>a>b", QuickConnectError::InvalidHost),
+        ] {
+            let mut bar = typed(input, Vec::new());
+            assert_eq!(bar.update(Message::Submit), Outcome::None, "{input}");
+            assert_eq!(bar.error(), Some(error), "{input}");
+            assert_eq!(bar.input(), input);
+            assert_eq!(bar.protocol(), QuickProtocol::Ssh, "{input}");
+        }
+    }
+
+    #[test]
+    fn local_prefix_opens_a_local_shell_only_while_local_shells_are_allowed() {
+        let mut bar = local_bar("local>", Vec::new());
+        let _ = bar.update(Message::Protocol(QuickProtocol::Telnet));
+        assert_eq!(
+            bar.update(Message::Submit),
+            Outcome::Connect(QuickConnect::local_shell())
+        );
+        assert_eq!(
+            bar.protocol(),
+            QuickProtocol::Telnet,
+            "the picker never shows the local shell"
+        );
+
+        let mut bar = typed("local>", Vec::new());
+        assert_eq!(bar.update(Message::Submit), Outcome::None);
+        assert_eq!(bar.error(), Some(QuickConnectError::LocalShellsOff));
+        assert_eq!(bar.input(), "local>", "the entry stays");
     }
 
     #[test]

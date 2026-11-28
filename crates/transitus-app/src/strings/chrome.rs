@@ -169,7 +169,7 @@ pub const TERMINAL_MENU_NO_SELECTION: &str = "Nothing selected";
 pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
 
 // Connect bar
-const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [user@]host[:port]";
+const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [protocol>][user@]host[:port]";
 /// The connect field's placeholder; names the chord that focuses it, when it has one.
 pub fn connect_bar_placeholder() -> String {
     connect_bar_placeholder_for(Chord::ConnectBar.label())
@@ -181,6 +181,7 @@ pub fn connect_bar_placeholder_for(label: Option<&str>) -> String {
         None => CONNECT_BAR_PLACEHOLDER.to_owned(),
     }
 }
+const CONNECT_BAR_PREFIX_TIP: &str = "Start with a protocol and > to pick it, like rdp>host";
 pub const CONNECT_BAR_GO: &str = "Connect";
 /// The accessible name of the connect bar; names the chord that focuses it, when it has one.
 pub fn connect_bar_name() -> String {
@@ -200,8 +201,8 @@ pub fn connect_bar_field_tip() -> String {
 /// [`connect_bar_field_tip`] for a chord `label` (`None`: the chord is off).
 pub fn connect_bar_field_tip_for(label: Option<&str>) -> String {
     match label {
-        Some(label) => format!("Focus this field from anywhere: {label}"),
-        None => "Search saved sessions or enter a host".to_owned(),
+        Some(label) => format!("Focus this field from anywhere: {label}. {CONNECT_BAR_PREFIX_TIP}"),
+        None => format!("Search saved sessions or enter a host. {CONNECT_BAR_PREFIX_TIP}"),
     }
 }
 pub const LABEL_CONNECT_BAR_CHORD: &str = "Connect bar shortcut";
@@ -264,6 +265,10 @@ pub const fn quick_connect_error(error: QuickConnectError) -> &'static str {
         }
         QuickConnectError::InvalidHost => "That is not a valid host name or address",
         QuickConnectError::InvalidPort => "The port must be a number from 1 to 65535",
+        QuickConnectError::UnknownProtocol => {
+            "Before > use ssh, telnet, rdp, vnc, sftp, ftp, ftps or local"
+        }
+        QuickConnectError::LocalShellsOff => crate::strings::LOCAL_SHELLS_OFF,
     }
 }
 

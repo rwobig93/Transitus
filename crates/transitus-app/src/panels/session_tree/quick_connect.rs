@@ -8,6 +8,10 @@
 //! including URLs, is refused rather than guessed at. Only the request is built here; making the
 //! connection is the session integrations' job.
 //!
+//! A `protocol>` prefix ([`QuickProtocol::from_alias`]) names the protocol in the entry itself:
+//! `rdp>host`, `ssh>user@host:2222`, `ftps>host`, `local>`. `>` never occurs in a host, so an
+//! entry without one parses as before.
+//!
 //! The session keys of quick connects (terminal, RDP and VNC tabs) carry the same request as
 //! `[user@]host:port` ([`key_address`], [`parse_key_address`]), so a restored tab reconnects
 //! as the same user and a name remembered for one user is not offered to another.
@@ -80,6 +84,17 @@ impl QuickProtocol {
         }
     }
 
+    /// The protocol a `protocol>` prefix names, in any letter case: a key name, or `ftps`, which
+    /// is FTP too (quick FTP connects with explicit TLS unless the default FTP profile says
+    /// otherwise).
+    pub fn from_alias(alias: &str) -> Option<Self> {
+        let alias = alias.to_ascii_lowercase();
+        match alias.as_str() {
+            "ftps" => Some(Self::Ftp),
+            name => Self::from_key_name(name),
+        }
+    }
+
     /// The protocol whose [`key_name`](Self::key_name) is `name`.
     pub fn from_key_name(name: &str) -> Option<Self> {
         Self::ALL
@@ -149,9 +164,14 @@ pub enum QuickConnectError {
     InvalidUser,
     InvalidHost,
     InvalidPort,
+    /// The text before `>` names no protocol.
+    UnknownProtocol,
+    /// `local>` while the administrator forbids local shells; the connect bar reports it, the
+    /// parser does not know the policy.
+    LocalShellsOff,
 }
 
-/// Turns the bar's text into a request.
+/// Turns the bar's text into a request. A `protocol>` prefix wins over `protocol`.
 pub fn parse(protocol: QuickProtocol, input: &str) -> Result<QuickConnect, QuickConnectError> {
     let input = input.trim();
     if input.is_empty() {
@@ -160,6 +180,34 @@ pub fn parse(protocol: QuickProtocol, input: &str) -> Result<QuickConnect, Quick
     if input.contains("://") {
         return Err(QuickConnectError::InvalidHost);
     }
+    match input.split_once('>') {
+        Some((alias, target)) => parse_prefixed(alias, target.trim()),
+        None => parse_target(protocol, input),
+    }
+}
+
+/// The entry `alias>target`.
+fn parse_prefixed(alias: &str, target: &str) -> Result<QuickConnect, QuickConnectError> {
+    let protocol =
+        QuickProtocol::from_alias(alias.trim()).ok_or(QuickConnectError::UnknownProtocol)?;
+    if target.contains('>') {
+        return Err(QuickConnectError::InvalidHost);
+    }
+    if protocol == QuickProtocol::LocalShell {
+        return if target.is_empty() || is_local_shell_entry(target) {
+            Ok(QuickConnect::local_shell())
+        } else {
+            Err(QuickConnectError::InvalidHost)
+        };
+    }
+    if target.is_empty() {
+        return Err(QuickConnectError::Empty);
+    }
+    parse_target(protocol, target)
+}
+
+/// The entry `[user@]host[:port]` over `protocol`; `input` is trimmed and not empty.
+fn parse_target(protocol: QuickProtocol, input: &str) -> Result<QuickConnect, QuickConnectError> {
     let (username, address) = match input.rsplit_once('@') {
         Some((user, _)) if !is_valid_user(user) => return Err(QuickConnectError::InvalidUser),
         Some((user, address)) => (Some(user.to_owned()), address),
@@ -272,6 +320,116 @@ mod tests {
     fn with_user(input: &str) -> (Option<String>, String, u16) {
         let request = parse(QuickProtocol::Ssh, input).expect("valid entry");
         (request.username, request.host, request.port)
+    }
+
+    /// The protocol, user, host, port and whether the port was typed of a parsed entry.
+    fn parsed(
+        protocol: QuickProtocol,
+        input: &str,
+    ) -> (QuickProtocol, Option<String>, String, u16, bool) {
+        let request = parse(protocol, input).unwrap_or_else(|error| panic!("{input}: {error:?}"));
+        (
+            request.protocol,
+            request.username,
+            request.host,
+            request.port,
+            request.port_typed,
+        )
+    }
+
+    #[test]
+    fn a_protocol_prefix_picks_the_protocol_whatever_the_picker_shows() {
+        use QuickProtocol::{Ftp, Rdp, Sftp, Ssh, Telnet, Vnc};
+
+        let host =
+            |protocol, name: &str, port, typed| (protocol, None, name.to_owned(), port, typed);
+        for (input, expected) in [
+            ("rdp>host", host(Rdp, "host", 3389, false)),
+            ("RDP>Host", host(Rdp, "Host", 3389, false)),
+            ("Rdp > host", host(Rdp, "host", 3389, false)),
+            (
+                "ssh>user@host:2222",
+                (Ssh, Some("user".to_owned()), "host".to_owned(), 2222, true),
+            ),
+            ("vnc>host:5901", host(Vnc, "host", 5901, true)),
+            ("telnet>10.0.0.1", host(Telnet, "10.0.0.1", 23, false)),
+            ("sftp>h", host(Sftp, "h", 22, false)),
+            ("ftp>h", host(Ftp, "h", 21, false)),
+            ("ftps>h", host(Ftp, "h", 21, false)),
+            ("ssh>[::1]:22", host(Ssh, "::1", 22, true)),
+            ("ssh>2001:db8::1", host(Ssh, "2001:db8::1", 22, false)),
+        ] {
+            // The prefix wins over the picker.
+            for picker in [Ssh, Rdp, Ftp] {
+                assert_eq!(parsed(picker, input), expected, "{input:?} over {picker:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn local_with_no_target_or_localhost_is_the_local_shell() {
+        for input in ["local>", "LOCAL>", "local>localhost", "local> LocalHost "] {
+            assert_eq!(
+                parse(QuickProtocol::Rdp, input),
+                Ok(QuickConnect::local_shell()),
+                "{input:?}"
+            );
+        }
+        for input in ["local>host", "local>a>b"] {
+            assert_eq!(
+                parse(QuickProtocol::Ssh, input),
+                Err(QuickConnectError::InvalidHost),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn entries_without_a_prefix_parse_as_before() {
+        for (input, host, port) in [
+            ("host:22", "host", 22),
+            ("[::1]:22", "::1", 22),
+            ("2001:db8::1", "2001:db8::1", 22),
+        ] {
+            assert_eq!(parsed(QuickProtocol::Ssh, input).2, host, "{input:?}");
+            assert_eq!(parsed(QuickProtocol::Ssh, input).3, port, "{input:?}");
+        }
+        assert_eq!(
+            parse(QuickProtocol::Ssh, r"C:\x"),
+            Err(QuickConnectError::InvalidPort)
+        );
+    }
+
+    #[test]
+    fn a_bad_prefix_or_target_is_refused_and_urls_stay_refused() {
+        for (input, error) in [
+            ("foo>h", QuickConnectError::UnknownProtocol),
+            (">h", QuickConnectError::UnknownProtocol),
+            ("ssh://h", QuickConnectError::InvalidHost),
+            ("rdp>ssh://h", QuickConnectError::InvalidHost),
+            ("ssh>", QuickConnectError::Empty),
+            ("ssh>  ", QuickConnectError::Empty),
+            ("ssh>a>b", QuickConnectError::InvalidHost),
+            ("ssh>host:0", QuickConnectError::InvalidPort),
+            ("ssh>al ice@host", QuickConnectError::InvalidUser),
+        ] {
+            assert_eq!(parse(QuickProtocol::Telnet, input), Err(error), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn every_key_name_and_ftps_is_a_prefix_alias() {
+        for protocol in QuickProtocol::ALL
+            .into_iter()
+            .chain([QuickProtocol::LocalShell])
+        {
+            assert_eq!(
+                QuickProtocol::from_alias(protocol.key_name()),
+                Some(protocol)
+            );
+        }
+        assert_eq!(QuickProtocol::from_alias("FTPS"), Some(QuickProtocol::Ftp));
+        assert_eq!(QuickProtocol::from_alias(""), None);
     }
 
     #[test]

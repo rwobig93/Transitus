@@ -18,6 +18,8 @@
 //! gets one of its own ([`DATA_DIR_VAR`]), so locking it never locks the user's shell
 //! sessions of `bw`; without one it shares the CLI's default directory with them.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 mod command_line;
 mod item;
 mod lock_runs;

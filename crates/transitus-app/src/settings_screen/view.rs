@@ -384,6 +384,10 @@ impl SettingsModel {
                 .chain(later(2).map(|scope| self.rows_card(strings::SECTION_TYPOGRAPHY, scope)))
                 .chain(later(3).map(|_| self.custom_themes_card(themes)))
                 .collect(),
+            SettingsSection::Automation => later(1)
+                .map(|_| self.allowed_scripts_card())
+                .into_iter()
+                .collect(),
             SettingsSection::Protocols => later(1)
                 .map(|scope| {
                     self.rows_card(strings::SECTION_SSH_HOST_KEYS, scope).push(
@@ -435,6 +439,43 @@ impl SettingsModel {
         }
         for row in &self.scope_rows(scope) {
             card = card.push(self.row_view(row));
+        }
+        card
+    }
+
+    /// The Allowed scripts card of the Automation page: one line per allowed script with its
+    /// Revoke button.
+    pub(super) fn allowed_scripts_card<'a>(&'a self) -> SectionCard<'a, Message> {
+        let mut card = SectionCard::new(strings::SECTION_ALLOWED_SCRIPTS).push(
+            text(strings::ALLOWED_SCRIPTS_INTRO)
+                .size(style::TEXT_SM)
+                .style(secondary_text),
+        );
+        if let Some(reason) = &self.allowed_scripts_error {
+            card = card.push(text(strings::allowed_scripts_failed(reason)).style(text::danger));
+        }
+        if self.allowed_scripts.is_empty() {
+            card = card.push(text(strings::NO_ALLOWED_SCRIPTS).style(secondary_text));
+        }
+        for script in &self.allowed_scripts {
+            let mut name = column![text(script.identity.as_str())];
+            if !script.found {
+                name = name.push(
+                    text(strings::ALLOWED_SCRIPT_NOT_FOUND)
+                        .size(style::TEXT_SM)
+                        .style(secondary_text),
+                );
+            }
+            card = card.push(
+                row![
+                    container(name).width(Length::Fill),
+                    ButtonKind::Secondary
+                        .button(strings::BUTTON_REVOKE_SCRIPT)
+                        .on_press(Message::RevokeAllowedScript(script.identity.clone())),
+                ]
+                .spacing(style::SPACE_SM)
+                .align_y(iced::Alignment::Center),
+            );
         }
         card
     }

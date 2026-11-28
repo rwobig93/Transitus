@@ -20,7 +20,7 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | --- | --- |
 | Administrator policy problems, Settings problems | Values that were not used, see below the table |
 | Appearance | Theme, window mode, title bar, tooltip delay, connect bar shortcut, graphics backend, and a **Windows** card with the remember size and position ticks, and a **Custom themes** card, see [Create, edit and delete a custom theme](#create-edit-and-delete-a-custom-theme) |
-| Automation | Automation API, script folder |
+| Automation | Automation API, script folder, and an **Allowed scripts** card, see [Revoke an allowed script](#revoke-an-allowed-script) |
 | Credential vault | Lock vault when idle, lock vault on screen lock or sleep |
 | File system | See [File system](#file-system) |
 | Import and export | See [Import and export](#import-and-export) |
@@ -121,6 +121,10 @@ running = "#6b46c1"
 ```
 
 Colors are `#rrggbb`. Every palette key is required except `inactive` (the fill of inactive pills such as drawer tabs) and `running` (the fill of Running pills such as an active script run), which are derived from the other colors when missing. The `success` and `danger` colors are labelled **Success** and **Failure** in the theme editor, and the remote desktop status bar uses them for its input capture pill. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed in the **Custom themes** card with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is added to the **Theme** list as `name (custom)`, after the built-in choices. Picking it uses that theme in place of the built-in choice, and it is remembered across restarts as `custom_theme = "id"` in `settings.toml`; picking a built-in choice clears it. If the theme file is removed or fails to load, Transitus quietly uses the built-in choice again. When an administrator locks the theme by [policy](../admin/policy-reference.md), the locked theme is used and a custom theme is ignored. Files are read at startup, so a hand-edited theme file needs a restart. The font is the bundled JetBrains Mono
+
+### Revoke an allowed script
+
+The **Allowed scripts** card under **Automation** lists every script you allowed to use grants that reach beyond its own folder, one line each with a **Revoke** button; with none allowed it says **No scripts are allowed to run without asking**. A script is named as the script host names it: a library script by its path in the library, a built-in script as `builtin:<path>` and any other file as `file:<full path>`. A script whose file is gone or moved stays listed and says **The script file was not found**, so its consent can still be taken back. **Revoke** removes that script's consent at once and without asking; the script asks again on its next run, see [Grants that need your consent](scripting-capabilities.md#grants-that-need-your-consent). The list follows the consent file, so an answer given in a run, a **Revoke** in a script's Properties window or `transitus-cli script revoke` shows up while Settings is open. If the consent file cannot be read or written, the card says why. No administrator policy governs the list
 
 ### Protocol defaults
 

@@ -272,6 +272,10 @@ pub enum Message {
     /// Once per second while the Settings update row shows the check cooldown: refreshes the row
     /// so the note goes when the cooldown ends.
     CooldownTick,
+    /// The allowed scripts the consent file holds, read off the UI thread for the Settings list.
+    AllowedScriptsRead(Result<Vec<automation::allowed_scripts::AllowedScript>, String>),
+    /// The answer to a revoke of an allowed script from the Settings list.
+    AllowedScriptRevoked(Result<(), String>),
     /// Opens the details window of a tab, or brings the open one forward.
     OpenSessionDetails(TabId),
     /// The content of a session details window.
@@ -431,6 +435,8 @@ pub struct App {
     system_motion: SystemMotion,
     /// The pulse of the application name's glow.
     glow: updates::GlowPulse,
+    /// The consent file state the Settings list was last read at; `None` before the first read.
+    allowed_scripts_seen: Option<automation::allowed_scripts::ConsentStamp>,
     /// Whether a timer is already out that polls a pending title bar name click again.
     name_click_timer: bool,
     /// Multi-line pastes under review, one popup in the window of each tab.
@@ -543,6 +549,7 @@ impl App {
             self.settings.set_graphics_in_use(self.graphics_in_use());
             self.sync_settings_panels();
         }
+        let allowed_scripts = self.refresh_allowed_scripts();
         let held = if held_changed {
             self.after_windows_changed()
         } else {
@@ -555,6 +562,7 @@ impl App {
             disconnected,
             held,
             triggered,
+            allowed_scripts,
             self.sync_import_export_window(),
             self.sync_credentials_window(),
             self.sync_profiles_window(),
@@ -569,6 +577,24 @@ impl App {
         ]);
         crate::update_timing::UpdateTiming::end(pass);
         batch
+    }
+
+    /// Reads the consent file again, off the UI thread, when the Settings window is open and the
+    /// file changed since the list was read: an allow, a revoke in a Properties window or the
+    /// CLI all end here.
+    fn refresh_allowed_scripts(&mut self) -> Task<Message> {
+        if self.settings_window().is_none() {
+            return Task::none();
+        }
+        let Some(allowed) = self.automation.allowed_scripts() else {
+            return Task::none();
+        };
+        let stamp = allowed.stamp();
+        if self.allowed_scripts_seen == Some(stamp) {
+            return Task::none();
+        }
+        self.allowed_scripts_seen = Some(stamp);
+        Task::perform(allowed.read_off_thread(), Message::AllowedScriptsRead)
     }
 
     /// Shows the open run windows the latest state of their runs.
@@ -1240,6 +1266,14 @@ impl App {
                     tasks.push(self.route(Message::ProfileEditors(
                         profile_editors::Message::Open(profile_editors::ProfileType::Protocols),
                     )));
+                }
+                SettingsRequest::RevokeAllowedScript(identity) => {
+                    if let Some(allowed) = self.automation.allowed_scripts() {
+                        tasks.push(Task::perform(
+                            allowed.revoke_off_thread(identity),
+                            Message::AllowedScriptRevoked,
+                        ));
+                    }
                 }
                 SettingsRequest::OpenLogFormatHelp => tasks.push(self.open_log_format_help()),
                 SettingsRequest::Typography => self.reapply_profiles(),

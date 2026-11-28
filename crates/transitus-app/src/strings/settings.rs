@@ -616,3 +616,17 @@ pub fn about_platform(os: &str, arch: &str) -> String {
     };
     format!("{os} ({arch})")
 }
+
+// Allowed scripts: the Automation card that lists and revokes script consents
+pub const SECTION_ALLOWED_SCRIPTS: &str = "Allowed scripts";
+pub const ALLOWED_SCRIPTS_INTRO: &str =
+    "Scripts you allowed to use grants that reach beyond their own folder. Revoke asks again on the next run";
+pub const NO_ALLOWED_SCRIPTS: &str = "No scripts are allowed to run without asking";
+pub const BUTTON_REVOKE_SCRIPT: &str = "Revoke";
+pub const ALLOWED_SCRIPT_NOT_FOUND: &str = "The script file was not found";
+pub const KEYWORDS_ALLOWED_SCRIPTS: &str =
+    "allowed scripts consent revoke permission trust grants manifest ask automation";
+
+pub fn allowed_scripts_failed(reason: &str) -> String {
+    format!("The allowed scripts could not be updated: {reason}")
+}

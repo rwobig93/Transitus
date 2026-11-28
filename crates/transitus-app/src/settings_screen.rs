@@ -48,7 +48,7 @@ use iced::widget::tooltip::Position;
 use iced::widget::{container, row, space, text};
 use iced::{Element, Length, Padding, Rectangle, Task, Vector};
 use transitus_core::broadcast::LineEnding;
-use transitus_core::model::{CredentialRef, SocksVersion};
+use transitus_core::model::{CredentialRef, ScriptIdentity, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel,
@@ -69,6 +69,7 @@ use transitus_term::session_log::{DEFAULT_FILENAME_TEMPLATE, validate_template};
 use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
 use self::proxy::ProxyForm;
+use crate::automation::allowed_scripts::AllowedScript;
 use crate::child_window::ChildKind;
 use crate::dialogs::popup::{self, Popup};
 use crate::dialogs::session_editor::{
@@ -129,6 +130,8 @@ pub enum SettingsRequest {
     /// Show the folder dialog for the script library, starting in this folder when given; the
     /// answer comes back as [`Message::ScriptLibraryPicked`].
     PickScriptLibrary(Option<PathBuf>),
+    /// Take back the consent of this script.
+    RevokeAllowedScript(ScriptIdentity),
     /// Open the profile editors on the Protocols tab, where the protocol default profiles hold
     /// what the terminal input, remote desktop and tab text sections used to.
     OpenProtocolProfiles,
@@ -233,6 +236,8 @@ pub enum Message {
     CheckForUpdates,
     /// The Update now button; the app opens the update window.
     UpdateNow,
+    /// The Revoke button of an allowed script; the app takes its consent back.
+    RevokeAllowedScript(ScriptIdentity),
     VaultIdleLockSelected(IdleLockChoice),
     VaultScreenLockToggled(bool),
     CloseTabOnDisconnectToggled(bool),
@@ -386,6 +391,10 @@ pub struct SettingsModel {
     updates: UpdateInfo,
     /// Check now was pressed and the app has not sent the check yet.
     check_request: bool,
+    /// The scripts the user allowed, as the Allowed scripts card lists them.
+    allowed_scripts: Vec<AllowedScript>,
+    /// Why the last revoke or read of the allowed scripts failed, until the next one succeeds.
+    allowed_scripts_error: Option<String>,
     /// The gates the latest reload made stricter, until the app takes them
     /// ([`SettingsModel::take_tightened`]).
     tightened: Vec<Tightened>,
@@ -496,6 +505,8 @@ impl SettingsModel {
             window_mode_request: None,
             updates: UpdateInfo::default(),
             check_request: false,
+            allowed_scripts: Vec::new(),
+            allowed_scripts_error: None,
             tightened: Vec::new(),
             session_list_open_on: layout.left_open_on,
             drawer_open_on: layout.bottom_open_on,
@@ -733,6 +744,22 @@ impl SettingsModel {
     /// asks the update service for exactly one check.
     pub fn take_check_request(&mut self) -> bool {
         std::mem::take(&mut self.check_request)
+    }
+
+    /// Shows the allowed scripts `read` found; a failed read keeps the list and shows why.
+    pub fn set_allowed_scripts(&mut self, read: Result<Vec<AllowedScript>, String>) {
+        match read {
+            Ok(scripts) => {
+                self.allowed_scripts = scripts;
+                self.allowed_scripts_error = None;
+            }
+            Err(reason) => self.allowed_scripts_error = Some(reason),
+        }
+    }
+
+    /// Shows why a revoke failed.
+    pub fn set_allowed_scripts_error(&mut self, reason: String) {
+        self.allowed_scripts_error = Some(reason);
     }
 
     /// Shows `info` in the Updates section.

@@ -324,6 +324,17 @@ impl SettingsModel {
                 }
                 return Ok(None);
             }
+            Message::RevokeAllowedScript(identity) => {
+                if self
+                    .allowed_scripts
+                    .iter()
+                    .any(|script| script.identity == identity)
+                {
+                    self.requests
+                        .push(SettingsRequest::RevokeAllowedScript(identity));
+                }
+                return Ok(None);
+            }
             Message::UpdateNow => {
                 if self.updates.available.is_some() {
                     self.requests.push(SettingsRequest::OpenUpdateWindow);

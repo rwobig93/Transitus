@@ -1,5 +1,7 @@
 use super::*;
+use crate::automation::allowed_scripts::AllowedScript;
 use crate::widgets::icon::Icon;
+use transitus_core::model::ScriptIdentity;
 use transitus_core::settings::SshHostKeySettings;
 
 /// An absolute PKCS#11 module path on this platform.
@@ -126,3 +128,14 @@ mod panels_and_updates;
 mod policy_and_themes;
 mod row_edits;
 mod sections_and_search;
+
+/// Allowed scripts named `names`, all with their files present.
+fn allowed(names: &[&str]) -> Vec<AllowedScript> {
+    names
+        .iter()
+        .map(|name| AllowedScript {
+            identity: ScriptIdentity::parse(name).expect("identity"),
+            found: true,
+        })
+        .collect()
+}

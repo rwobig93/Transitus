@@ -82,18 +82,24 @@ impl SettingsSection {
                     keywords: strings::KEYWORDS_CUSTOM_THEMES,
                 },
             ],
-            Self::Automation => &[CardScope {
-                rows: &[
-                    RowId::LocalApi,
-                    RowId::LocalApiScriptIdentities,
-                    RowId::ScriptLibraryDir,
-                    RowId::ResultWindow,
-                    RowId::BuiltinScripts,
-                    RowId::BuiltinScriptRuns,
-                    RowId::PauseScriptTriggers,
-                ],
-                keywords: "",
-            }],
+            Self::Automation => &[
+                CardScope {
+                    rows: &[
+                        RowId::LocalApi,
+                        RowId::LocalApiScriptIdentities,
+                        RowId::ScriptLibraryDir,
+                        RowId::ResultWindow,
+                        RowId::BuiltinScripts,
+                        RowId::BuiltinScriptRuns,
+                        RowId::PauseScriptTriggers,
+                    ],
+                    keywords: "",
+                },
+                CardScope {
+                    rows: &[],
+                    keywords: strings::KEYWORDS_ALLOWED_SCRIPTS,
+                },
+            ],
             Self::Protocols => &[
                 CardScope {
                     rows: &[],

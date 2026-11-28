@@ -117,6 +117,17 @@ impl App {
                 self.name_click_timer = false;
                 self.poll_name_click()
             }
+            Message::AllowedScriptsRead(read) => {
+                self.settings.set_allowed_scripts(read);
+                Task::none()
+            }
+            Message::AllowedScriptRevoked(result) => {
+                match result {
+                    Ok(()) => self.allowed_scripts_seen = None,
+                    Err(reason) => self.settings.set_allowed_scripts_error(reason),
+                }
+                Task::none()
+            }
             Message::CooldownTick => {
                 if self.settings_window().is_some() {
                     self.settings.sync_updates(&self.updates);

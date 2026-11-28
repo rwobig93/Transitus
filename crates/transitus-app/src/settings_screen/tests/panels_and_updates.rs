@@ -111,7 +111,7 @@ fn a_policy_locks_the_close_tab_row_and_its_value_wins() {
 }
 
 #[test]
-fn only_the_panels_appearance_and_protocols_pages_have_more_than_one_card() {
+fn only_the_panels_appearance_automation_and_protocols_pages_have_more_than_one_card() {
     let (model, _dir) = saving_model();
 
     for section in SettingsSection::ALL.iter().copied() {
@@ -121,7 +121,10 @@ fn only_the_panels_appearance_and_protocols_pages_have_more_than_one_card() {
                 .is_empty(),
             matches!(
                 section,
-                SettingsSection::Panels | SettingsSection::Appearance | SettingsSection::Protocols
+                SettingsSection::Panels
+                    | SettingsSection::Appearance
+                    | SettingsSection::Automation
+                    | SettingsSection::Protocols
             ),
             "{section:?}"
         );
@@ -1241,4 +1244,84 @@ fn the_view_builds_for_locked_issue_and_error_states() {
     let view = model.view(&themes);
 
     drop(view);
+}
+
+fn automation_texts(model: &mut SettingsModel) -> Vec<String> {
+    model.selected = SettingsSection::Automation;
+    view_texts(model.view(&ThemeCatalog::builtin()))
+}
+
+#[test]
+fn the_automation_page_lists_every_allowed_script_or_says_there_are_none() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    let texts = automation_texts(&mut model);
+    assert!(texts.contains(&strings::SECTION_ALLOWED_SCRIPTS.to_owned()));
+    assert!(texts.contains(&strings::NO_ALLOWED_SCRIPTS.to_owned()));
+    assert!(!texts.contains(&strings::BUTTON_REVOKE_SCRIPT.to_owned()));
+
+    model.set_allowed_scripts(Ok(allowed(&["sync.lua", "builtin:disk.lua"])));
+    let texts = automation_texts(&mut model);
+    assert!(!texts.contains(&strings::NO_ALLOWED_SCRIPTS.to_owned()));
+    for name in ["sync.lua", "builtin:disk.lua"] {
+        assert!(texts.contains(&name.to_owned()), "{name}");
+    }
+    let revokes = texts
+        .iter()
+        .filter(|text| text.as_str() == strings::BUTTON_REVOKE_SCRIPT)
+        .count();
+    assert_eq!(revokes, 2);
+}
+
+#[test]
+fn a_script_whose_file_is_gone_is_listed_by_its_identity_and_marked() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    model.set_allowed_scripts(Ok(vec![AllowedScript {
+        identity: ScriptIdentity::parse("old/removed.lua").expect("identity"),
+        found: false,
+    }]));
+
+    let texts = automation_texts(&mut model);
+    assert!(texts.contains(&"old/removed.lua".to_owned()));
+    assert!(texts.contains(&strings::ALLOWED_SCRIPT_NOT_FOUND.to_owned()));
+}
+
+#[test]
+fn revoke_asks_the_app_only_for_a_listed_script_and_a_failure_shows_inline() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    model.set_allowed_scripts(Ok(allowed(&["sync.lua"])));
+    let listed = ScriptIdentity::parse("sync.lua").expect("identity");
+    let stranger = ScriptIdentity::parse("other.lua").expect("identity");
+
+    model.update(Message::RevokeAllowedScript(stranger));
+    assert!(model.take_requests().is_empty(), "not on the list");
+    model.update(Message::RevokeAllowedScript(listed.clone()));
+    assert_eq!(
+        model.take_requests(),
+        [SettingsRequest::RevokeAllowedScript(listed)]
+    );
+
+    model.set_allowed_scripts_error("the consent file is locked".to_owned());
+    let texts = automation_texts(&mut model);
+    assert!(texts.contains(&strings::allowed_scripts_failed(
+        "the consent file is locked"
+    )));
+
+    model.set_allowed_scripts(Ok(allowed(&[])));
+    let texts = automation_texts(&mut model);
+    assert!(texts.contains(&strings::NO_ALLOWED_SCRIPTS.to_owned()));
+    assert!(
+        !texts.contains(&strings::allowed_scripts_failed(
+            "the consent file is locked"
+        )),
+        "a read that worked clears the failure"
+    );
+}
+
+#[test]
+fn the_search_reaches_the_allowed_scripts_card_by_its_keywords() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    model.update(Message::SearchChanged("revoke".to_owned()));
+    assert!(model.sections().contains(&SettingsSection::Automation));
+    let texts = automation_texts(&mut model);
+    assert!(texts.contains(&strings::SECTION_ALLOWED_SCRIPTS.to_owned()));
 }

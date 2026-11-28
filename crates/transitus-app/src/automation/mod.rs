@@ -43,6 +43,7 @@
 //! lines and line length. `tabs.run_command` never logs the command, its output or a typed
 //! secret, and types a secret into a tab only once its question shows (see [`command`]).
 
+pub mod allowed_scripts;
 pub mod caps;
 pub mod choices;
 pub mod command;
@@ -1300,6 +1301,16 @@ impl Automation {
     /// script secret's allowed list; `None` before [`Self::open`].
     pub fn script_identities(&self) -> Option<ScriptIdentities> {
         Some(Self::identities_of(self.library.as_ref()?, &self.builtin))
+    }
+
+    /// The allowed scripts of the consent file, once the config folder and library are known;
+    /// `None` before [`Self::open`].
+    pub fn allowed_scripts(&self) -> Option<allowed_scripts::AllowedScripts> {
+        Some(allowed_scripts::AllowedScripts::new(
+            self.consents.clone()?,
+            self.library.as_ref()?.root().to_owned(),
+            self.builtin.root().map(Path::to_path_buf),
+        ))
     }
 
     /// The names of the scripts a button bar can run, as its script hooks name them: the

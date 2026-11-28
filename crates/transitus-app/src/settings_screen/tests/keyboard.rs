@@ -699,3 +699,23 @@ fn enable_all_is_a_tab_stop_once_a_window_switch_is_off() {
         count(SettingsSection::Appearance) + 1
     );
 }
+
+#[test]
+fn each_allowed_script_adds_one_revoke_tab_stop_in_list_order() {
+    let (mut model, _dir) = first_options();
+    let automation = SettingsSection::Automation;
+    let base = stops(&mut model, automation);
+
+    model.set_allowed_scripts(Ok(allowed(&["a.lua", "builtin:b.lua", "c.lua"])));
+    assert_eq!(stops(&mut model, automation), base + 3);
+
+    let sent = tap_section(&mut model, automation, Named::Space, base + 3);
+    let revoked: Vec<_> = sent[base..]
+        .iter()
+        .map(|messages| match &messages[..] {
+            [Message::RevokeAllowedScript(identity)] => identity.as_str().to_owned(),
+            other => panic!("not a revoke: {other:?}"),
+        })
+        .collect();
+    assert_eq!(revoked, ["a.lua", "builtin:b.lua", "c.lua"]);
+}

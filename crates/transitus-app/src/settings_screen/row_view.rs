@@ -540,8 +540,12 @@ struct WindowGrid {
 }
 
 impl WindowGrid {
-    /// The narrowest a switch gets, sized for the longest window label.
-    const MIN_ITEM_WIDTH: f32 = 200.0;
+    /// The text size of a switch label, which is the iced default the app does not override.
+    const LABEL_TEXT_SIZE: f32 = 16.0;
+    /// A deliberately wide estimate of one label character, in em, so a label never wraps.
+    const CHAR_WIDTH_EM: f32 = 0.6;
+    /// The box of a switch and the space between it and its label.
+    const BOX_WIDTH: f32 = 16.0 + 8.0;
     /// The most switches on one line.
     const MAX_COLUMNS: usize = 4;
     /// The height of one switch.
@@ -549,16 +553,30 @@ impl WindowGrid {
     const GAP: f32 = style::SPACE_MD;
     const ROW_GAP: f32 = style::SPACE_SM;
 
+    /// The width one switch needs to keep `label` on one line.
+    fn label_width(label: &str) -> f32 {
+        Self::BOX_WIDTH + label.chars().count() as f32 * Self::LABEL_TEXT_SIZE * Self::CHAR_WIDTH_EM
+    }
+
+    /// The narrowest a switch gets: wide enough for the longest window label.
+    fn min_item_width() -> f32 {
+        ChildKind::ALL
+            .iter()
+            .map(|kind| Self::label_width(kind.label()))
+            .fold(0.0, f32::max)
+    }
+
     /// The grid of `count` switches in a block `width` wide: at least one column, at most
     /// [`Self::MAX_COLUMNS`], and the switches stretch to share the width.
     fn fit(width: f32, count: usize) -> Self {
-        let fitting = ((width + Self::GAP) / (Self::MIN_ITEM_WIDTH + Self::GAP)).floor();
+        let min = Self::min_item_width();
+        let fitting = ((width + Self::GAP) / (min + Self::GAP)).floor();
         let columns = (fitting.max(1.0) as usize).clamp(1, Self::MAX_COLUMNS.min(count.max(1)));
         let gaps = Self::GAP * (columns - 1) as f32;
         Self {
             columns,
             rows: count.div_ceil(columns),
-            item_width: ((width - gaps) / columns as f32).max(Self::MIN_ITEM_WIDTH),
+            item_width: ((width - gaps) / columns as f32).max(min),
         }
     }
 
@@ -652,7 +670,7 @@ mod tests {
 
     #[test]
     fn the_columns_follow_the_width_and_rows_cover_every_switch() {
-        let pitch = WindowGrid::MIN_ITEM_WIDTH + WindowGrid::GAP;
+        let pitch = WindowGrid::min_item_width() + WindowGrid::GAP;
         for (width, columns) in [
             (pitch - WindowGrid::GAP, 1),
             (2.0 * pitch - WindowGrid::GAP - 1.0, 1),
@@ -666,12 +684,47 @@ mod tests {
     }
 
     #[test]
+    fn no_label_is_wider_than_the_narrowest_item() {
+        let min = WindowGrid::min_item_width();
+        for kind in ChildKind::ALL {
+            assert!(
+                WindowGrid::label_width(kind.label()) <= min,
+                "{}",
+                kind.label()
+            );
+        }
+        let longest = ChildKind::ALL
+            .iter()
+            .map(|k| k.label().chars().count())
+            .max()
+            .unwrap();
+        assert!(min >= WindowGrid::BOX_WIDTH + longest as f32 * 8.0);
+    }
+
+    #[test]
+    fn a_width_below_the_label_width_never_forces_a_second_column() {
+        let min = WindowGrid::min_item_width();
+        for width in [
+            min,
+            min + WindowGrid::GAP,
+            2.0 * min + WindowGrid::GAP - 1.0,
+        ] {
+            let grid = WindowGrid::fit(width, 20);
+            assert_eq!(grid.columns, 1, "{width}");
+            assert!(grid.item_width >= min);
+        }
+        let two = WindowGrid::fit(2.0 * min + WindowGrid::GAP, 20);
+        assert_eq!(two.columns, 2);
+        assert!(two.item_width >= min);
+    }
+
+    #[test]
     fn the_items_share_the_width_and_the_height_is_exact() {
         let grid = WindowGrid::fit(700.0, 20);
         let used =
             grid.columns as f32 * grid.item_width + (grid.columns - 1) as f32 * WindowGrid::GAP;
         assert!((used - 700.0).abs() < 0.01, "{used}");
-        assert!(grid.item_width >= WindowGrid::MIN_ITEM_WIDTH);
+        assert!(grid.item_width >= WindowGrid::min_item_width());
         assert_eq!(
             grid.height(),
             grid.rows as f32 * WindowGrid::ROW_HEIGHT

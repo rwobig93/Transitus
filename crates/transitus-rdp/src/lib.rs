@@ -54,6 +54,7 @@
 //! Broker's session host): the target is checked like any server, see [`session`]. An RD Gateway
 //! ([`GatewayDialer`]) is such a route too: a redirect keeps the gateway and tunnels to the new
 //! server.
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod channels;
 pub mod config;

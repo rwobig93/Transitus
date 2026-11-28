@@ -869,6 +869,11 @@ mod path {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by the allow-in-tests clippy settings"
+)]
 mod tests {
     use std::fs;
     use std::io::{self, Read as _, Write as _};
@@ -1114,6 +1119,10 @@ mod tests {
 }
 
 #[cfg(all(test, windows))]
+#[allow(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by allow-expect-in-tests"
+)]
 mod windows_tests {
     use std::fs;
     use std::io::{self, Read as _, Write as _};

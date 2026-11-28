@@ -30,6 +30,8 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `deny:advisories` | yes | - | - | yes |
 | `package:windows` (MSI and zip), `package:linux` (deb, AppImage and tarball) | yes | - | - | - |
 | `package:windows:release`, `package:linux:release` (the same packages) | - | - | protected `v*` | - |
+| `smoke:msi`, `smoke:deb`, `smoke:appimage`, `smoke:tarball` | yes | - | - | - |
+| `smoke:msi:release`, `smoke:deb:release`, `smoke:appimage:release`, `smoke:tarball:release` | - | - | protected `v*` | - |
 | `vnc-image:*`, `rdp-image:xrdp` | when its Dockerfile changes | - | - | - |
 | `plan-release`, `tag-release` | - | yes | - | - |
 | `release-notes`, `release-sbom`, `merge-sha256sums`, `sign-manifest`, `publish-release` | - | - | protected `vX.Y.Z` only | - |
@@ -68,6 +70,7 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 | `plan-release` | `main` push | none | `xtask version next` -> `target/release/next-version.txt` |
 | `tag-release` | `main` push | `RELEASE_TOKEN` | [`tag-release.sh`](../../scripts/release/tag-release.sh): tag and push, or log a no-op |
 | `package:windows:release`, `package:linux:release` | tag | none | builds MSI and zip, and deb, AppImage and tarball, each from one release build; the MR runs the same script as `package:windows` and `package:linux` ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard` |
+| `smoke:*:release` | tag | none | installs or unpacks one package in a clean environment and requires `transitus-cli --version` to print `transitus <version>`: [`smoke-linux.sh`](../../scripts/ci/smoke-linux.sh) in a bare Ubuntu 24.04 container for deb (installed with `apt-get`, then removed), AppImage (extracted, plus `--appimage-extract-and-run --version` on the GUI binary) and tarball, and [`smoke-msi.ps1`](../../scripts/ci/smoke-msi.ps1) on the Windows runner (`msiexec /i`, run the installed CLI, `msiexec /x`, install folder gone; the msiexec logs are artifacts on failure). `publish-release` needs all four, so a package that does not install is never published. Merge requests run the same scripts against the `package:*` artifacts as `smoke:msi`, `smoke:deb`, `smoke:appimage` and `smoke:tarball` |
 | `merge-sha256sums` | tag | none | `xtask release-manifest --notes-file target/release/release-notes.md` -> canonical `SHA256SUMS` + `release-manifest.json` with the notes embedded (needs `release-notes`) |
 | `release-notes` | tag | none | `xtask release-notes` -> `release-notes.md` for this tag only |
 | `release-sbom` | tag | none | [`generate-sbom.sh`](../../scripts/release/generate-sbom.sh): CycloneDX JSON SBOM of `transitus-app` (every platform, no build or dev dependencies) from the pinned cargo-cyclonedx -> `transitus-X.Y.Z.cdx.json` in the dist directory, so `merge-sha256sums` hashes and signs it with the packages |

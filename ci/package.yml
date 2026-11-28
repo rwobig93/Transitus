@@ -169,3 +169,118 @@ package:linux:release:
   # No cache archive: `.linux_job`'s key is shared with every merge request job, and cargo does
   # not re-hash an extracted `registry/src`.
   cache: []
+
+# --- Install smoke tests -----------------------------------------------------------------------
+#
+# Each package kind is installed or unpacked in a clean environment and its CLI must print the
+# stamped version (scripts/ci/smoke-linux.sh, scripts/ci/smoke-msi.ps1). They run on merge
+# request pipelines against the package:* artifacts, so a broken package fails before the merge,
+# and on protected v* tags against the package:*:release artifacts, where publish-release needs
+# them (ci/release.yml): a package that does not install is never published. The Linux jobs run
+# in a bare Ubuntu 24.04 container, which matches the glibc 2.39 the CI image builds against
+# (packages built there do not run on older distributions). The version a job expects is the tag
+# without its `v`, or 0.0.0-dev on a merge request, as the scripts default it.
+
+variables:
+  # public.ecr.aws mirror of Docker Hub's ubuntu:24.04 (no pull limit), pinned by index digest.
+  CI_SMOKE_LINUX_IMAGE: "public.ecr.aws/docker/library/ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b" # 24.04, 2026-11-27
+
+.smoke_linux:
+  image: $CI_SMOKE_LINUX_IMAGE
+  tags:
+    - general
+  stage: release
+  interruptible: true
+  timeout: 10m
+
+.smoke_windows:
+  extends: .windows_job
+  stage: release
+  interruptible: true
+  timeout: 15m
+  script:
+    - .\scripts\ci\smoke-msi.ps1
+  # The msiexec logs are the diagnosis of a failure; the downloaded MSI is not needed afterwards.
+  after_script:
+    - if (Test-Path target/package/dist) { Remove-Item target/package/dist -Recurse -Force }
+  artifacts:
+    when: on_failure
+    paths:
+      - target/package/smoke/*.log
+    expire_in: 7 days
+
+smoke:deb:
+  extends:
+    - .smoke_linux
+    - .package_mr
+  needs:
+    - job: package:linux
+      artifacts: true
+  script:
+    - bash scripts/ci/smoke-linux.sh deb target/package/dist/*.deb
+
+smoke:appimage:
+  extends:
+    - .smoke_linux
+    - .package_mr
+  needs:
+    - job: package:linux
+      artifacts: true
+  script:
+    - bash scripts/ci/smoke-linux.sh appimage target/package/dist/*.AppImage
+
+smoke:tarball:
+  extends:
+    - .smoke_linux
+    - .package_mr
+  needs:
+    - job: package:linux
+      artifacts: true
+  script:
+    - bash scripts/ci/smoke-linux.sh tarball target/package/dist/*.tar.gz
+
+smoke:msi:
+  extends:
+    - .smoke_windows
+    - .package_mr
+  needs:
+    - job: package:windows
+      artifacts: true
+
+smoke:deb:release:
+  extends:
+    - .smoke_linux
+    - .package_release
+  needs:
+    - job: package:linux:release
+      artifacts: true
+  script:
+    - bash scripts/ci/smoke-linux.sh deb target/package/dist/*.deb
+
+smoke:appimage:release:
+  extends:
+    - .smoke_linux
+    - .package_release
+  needs:
+    - job: package:linux:release
+      artifacts: true
+  script:
+    - bash scripts/ci/smoke-linux.sh appimage target/package/dist/*.AppImage
+
+smoke:tarball:release:
+  extends:
+    - .smoke_linux
+    - .package_release
+  needs:
+    - job: package:linux:release
+      artifacts: true
+  script:
+    - bash scripts/ci/smoke-linux.sh tarball target/package/dist/*.tar.gz
+
+smoke:msi:release:
+  extends:
+    - .smoke_windows
+    - .package_release
+  needs:
+    - job: package:windows:release
+      artifacts: true

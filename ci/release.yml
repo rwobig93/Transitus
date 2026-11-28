@@ -202,5 +202,14 @@ publish-release:
       artifacts: true
     - job: release-notes
       artifacts: true
+    # A package that does not install or report its version is never published.
+    - job: "smoke:deb:release"
+      artifacts: false
+    - job: "smoke:appimage:release"
+      artifacts: false
+    - job: "smoke:tarball:release"
+      artifacts: false
+    - job: "smoke:msi:release"
+      artifacts: false
   script:
     - bash scripts/release/publish-release.sh

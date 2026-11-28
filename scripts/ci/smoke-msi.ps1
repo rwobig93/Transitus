@@ -11,7 +11,7 @@ install folder to be gone. A failure names the msiexec log. The installer is alw
 again, also after a failed check, so a runner is not left with a half-installed product.
 
 .PARAMETER MsiPath
-Path of the MSI to test. Defaults to the only target\package\dist\*.msi.
+Path of the MSI to test. Defaults to the only target\package\dist\transitus-*.msi (SHA256SUMS.msi sits beside it).
 
 .PARAMETER ExpectedVersion
 The version the build stamped: the tag without its v, or 0.0.0-dev without a tag. Defaults to
@@ -92,7 +92,7 @@ class MsiSmoke {
 	}
 
 	static [string] FindMsi([string]$RepoRoot) {
-		$found = @(Get-ChildItem -Path (Join-Path $RepoRoot "target\package\dist") -Filter "*.msi")
+		$found = @(Get-ChildItem -Path (Join-Path $RepoRoot "target\package\dist") -Filter "transitus-*.msi")
 		if ($found.Count -ne 1) {
 			throw "Expected exactly one MSI in target\package\dist, found $($found.Count)"
 		}

@@ -217,7 +217,7 @@ smoke:deb:
     - job: package:linux
       artifacts: true
   script:
-    - bash scripts/ci/smoke-linux.sh deb target/package/dist/*.deb
+    - bash scripts/ci/smoke-linux.sh deb target/package/dist/transitus-*.deb
 
 smoke:appimage:
   extends:
@@ -227,7 +227,7 @@ smoke:appimage:
     - job: package:linux
       artifacts: true
   script:
-    - bash scripts/ci/smoke-linux.sh appimage target/package/dist/*.AppImage
+    - bash scripts/ci/smoke-linux.sh appimage target/package/dist/transitus-*.AppImage
 
 smoke:tarball:
   extends:
@@ -237,7 +237,7 @@ smoke:tarball:
     - job: package:linux
       artifacts: true
   script:
-    - bash scripts/ci/smoke-linux.sh tarball target/package/dist/*.tar.gz
+    - bash scripts/ci/smoke-linux.sh tarball target/package/dist/transitus-*.tar.gz
 
 smoke:msi:
   extends:
@@ -255,7 +255,7 @@ smoke:deb:release:
     - job: package:linux:release
       artifacts: true
   script:
-    - bash scripts/ci/smoke-linux.sh deb target/package/dist/*.deb
+    - bash scripts/ci/smoke-linux.sh deb target/package/dist/transitus-*.deb
 
 smoke:appimage:release:
   extends:
@@ -265,7 +265,7 @@ smoke:appimage:release:
     - job: package:linux:release
       artifacts: true
   script:
-    - bash scripts/ci/smoke-linux.sh appimage target/package/dist/*.AppImage
+    - bash scripts/ci/smoke-linux.sh appimage target/package/dist/transitus-*.AppImage
 
 smoke:tarball:release:
   extends:
@@ -275,7 +275,7 @@ smoke:tarball:release:
     - job: package:linux:release
       artifacts: true
   script:
-    - bash scripts/ci/smoke-linux.sh tarball target/package/dist/*.tar.gz
+    - bash scripts/ci/smoke-linux.sh tarball target/package/dist/transitus-*.tar.gz
 
 smoke:msi:release:
   extends:

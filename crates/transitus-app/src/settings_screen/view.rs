@@ -568,20 +568,20 @@ impl SettingsModel {
     }
 }
 
-/// One folder of the File system section: its name, its path and the Open button, which says
-/// why it is unavailable while the folder does not exist.
+/// One folder of the File system section: the Open button first, which says why it is
+/// unavailable while the folder does not exist, then the folder's name and its path.
 pub(super) fn folder_view<'a>(folder: &FolderRow) -> Element<'a, Message> {
     let reason = (!folder.exists).then_some(strings::FOLDER_MISSING);
     let open = ButtonKind::Secondary
         .button(strings::BUTTON_OPEN_FOLDER)
         .on_press_maybe(folder.exists.then_some(Message::OpenFolder(folder.kind)));
     row![
+        with_reason(open, reason, Position::Top),
         text(folder.kind.label()).width(140),
         text(folder.path.display().to_string())
             .size(style::TEXT_SM)
             .style(secondary_text)
             .width(Length::Fill),
-        with_reason(open, reason, Position::Top),
     ]
     .spacing(style::SPACE_SM)
     .align_y(iced::Alignment::Center)

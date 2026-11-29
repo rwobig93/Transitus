@@ -162,7 +162,7 @@ With background checks off, the mode and window rows say **Background checks are
 
 ### File system
 
-The **File system** section lists the folders Transitus reads and writes, each with its full path and an **Open** button that shows the folder in your file manager (Explorer on Windows, the desktop's default handler through `xdg-open` on Linux)
+The **File system** section lists the folders Transitus reads and writes, each with an **Open** button at the start of its row and its full path. The button shows the folder in your file manager (Explorer on Windows, the desktop's default handler through `xdg-open` on Linux)
 
 | Folder | What it is |
 | --- | --- |

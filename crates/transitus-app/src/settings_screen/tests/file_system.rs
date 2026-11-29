@@ -100,12 +100,35 @@ fn the_page_shows_only_the_intro_and_the_folders() {
         strings::FILE_SYSTEM_PORTABLE.to_owned(),
     ];
     for folder in model.folders() {
+        expected.push(strings::BUTTON_OPEN_FOLDER.to_owned());
         expected.push(folder.kind.label().to_owned());
         expected.push(folder.path.display().to_string());
-        expected.push(strings::BUTTON_OPEN_FOLDER.to_owned());
     }
     assert_eq!(shown[list..], expected[..]);
 }
+
+#[test]
+fn each_folder_row_starts_with_its_open_button() {
+    let (paths, _exe) = portable_paths();
+    create_all(&paths);
+    let (model, _dir) = model_for(&paths, &FolderLog::default());
+    let themes = ThemeCatalog::builtin();
+
+    let shown = view_texts(model.view(&themes));
+    let rows = &shown[shown.len() - 3 * FolderKind::ALL.len()..];
+
+    for (folder, row) in model.folders().iter().zip(rows.chunks(3)) {
+        assert_eq!(
+            row,
+            [
+                strings::BUTTON_OPEN_FOLDER,
+                folder.kind.label(),
+                &folder.path.display().to_string()
+            ]
+        );
+    }
+}
+
 #[test]
 fn the_scripts_folder_is_the_configured_script_library() {
     let (paths, exe) = portable_paths();

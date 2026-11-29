@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings_screen::row_view::WindowGrid;
 
 #[test]
 fn the_panels_section_has_a_panels_card_and_a_send_to_sessions_card() {
@@ -264,19 +265,24 @@ fn the_window_switches_are_listed_by_label() {
         .iter()
         .position(|t| t == strings::SECTION_WINDOWS)
         .expect("the Windows card");
-    let positions: Vec<usize> = ChildKind::sorted_by_label()
+    let kinds = ChildKind::sorted_by_label();
+    let labels: Vec<&str> = kinds.iter().map(|kind| kind.label()).collect();
+    let rendered: Vec<&str> = shown[card..]
         .iter()
-        .map(|kind| {
-            card + shown[card..]
-                .iter()
-                .position(|t| t == kind.label())
-                .expect("a switch")
+        .map(String::as_str)
+        .filter(|t| labels.contains(t))
+        .collect();
+    assert_eq!(rendered.len(), labels.len(), "{rendered:?}");
+
+    // The rows are rendered one after another, so the text order is the row-major reading of a
+    // grid whose columns each run A to Z.
+    let fills: Vec<usize> = (1..=WindowGrid::MAX_COLUMNS)
+        .filter(|&columns| {
+            let lines = WindowGrid::with_columns(columns, kinds.len()).lines(&labels);
+            lines.concat() == rendered
         })
         .collect();
-    assert!(
-        positions.windows(2).all(|pair| pair[0] < pair[1]),
-        "{positions:?}"
-    );
+    assert_eq!(fills.len(), 1, "{rendered:?}");
     assert!(
         shown
             .iter()

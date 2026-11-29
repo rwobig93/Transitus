@@ -85,8 +85,8 @@ impl SettingsModel {
                 .height(WindowGrid::ROW_HEIGHT)
                 .align_y(iced::Alignment::Center)
             };
-            let rows = kinds.chunks(fit.columns).map(|line| {
-                iced::widget::Row::with_children(line.iter().map(|&kind| cell(kind).into()))
+            let rows = fit.lines(&kinds).into_iter().map(|line| {
+                iced::widget::Row::with_children(line.into_iter().map(|kind| cell(kind).into()))
                     .spacing(style::SPACE_MD)
                     .into()
             });
@@ -539,8 +539,8 @@ impl SettingsModel {
 /// How the remember-window switches are laid out in a given width: equal-width columns, as many
 /// as fit, filling the row.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct WindowGrid {
-    columns: usize,
+pub(super) struct WindowGrid {
+    pub(super) columns: usize,
     rows: usize,
     item_width: f32,
 }
@@ -553,7 +553,7 @@ impl WindowGrid {
     /// The box of a switch and the space between it and its label.
     const BOX_WIDTH: f32 = 16.0 + 8.0;
     /// The most switches on one line.
-    const MAX_COLUMNS: usize = 4;
+    pub(super) const MAX_COLUMNS: usize = 4;
     /// The height of one switch.
     const ROW_HEIGHT: f32 = 24.0;
     const GAP: f32 = style::SPACE_MD;
@@ -574,16 +574,36 @@ impl WindowGrid {
 
     /// The grid of `count` switches in a block `width` wide: at least one column, at most
     /// [`Self::MAX_COLUMNS`], and the switches stretch to share the width.
-    fn fit(width: f32, count: usize) -> Self {
+    pub(super) fn fit(width: f32, count: usize) -> Self {
         let min = Self::min_item_width();
         let fitting = ((width + Self::GAP) / (min + Self::GAP)).floor();
         let columns = (fitting.max(1.0) as usize).clamp(1, Self::MAX_COLUMNS.min(count.max(1)));
         let gaps = Self::GAP * (columns - 1) as f32;
         Self {
+            item_width: ((width - gaps) / columns as f32).max(min),
+            ..Self::with_columns(columns, count)
+        }
+    }
+
+    /// The grid of `count` switches in exactly `columns` columns, at the narrowest item width.
+    pub(super) fn with_columns(columns: usize, count: usize) -> Self {
+        Self {
             columns,
             rows: count.div_ceil(columns),
-            item_width: ((width - gaps) / columns as f32).max(min),
+            item_width: Self::min_item_width(),
         }
+    }
+
+    /// `items` laid out column by column, so each column reads in order from top to bottom and
+    /// the last column is the short one. Each returned line is one row of the grid.
+    pub(super) fn lines<T: Copy>(&self, items: &[T]) -> Vec<Vec<T>> {
+        (0..self.rows)
+            .map(|row| {
+                (0..self.columns)
+                    .filter_map(|column| items.get(column * self.rows + row).copied())
+                    .collect()
+            })
+            .collect()
     }
 
     /// The height of all rows and the gaps between them.
@@ -672,6 +692,17 @@ mod tests {
         let wide = WindowGrid::fit(5000.0, 20);
         assert_eq!(wide.columns, WindowGrid::MAX_COLUMNS);
         assert_eq!(wide.rows, 20usize.div_ceil(WindowGrid::MAX_COLUMNS));
+    }
+
+    #[test]
+    fn the_lines_fill_column_by_column_with_a_short_last_column() {
+        let items: Vec<usize> = (0..7).collect();
+        let lines = |columns| WindowGrid::with_columns(columns, items.len()).lines(&items);
+        assert_eq!(lines(1), (0..7).map(|i| vec![i]).collect::<Vec<_>>());
+        assert_eq!(lines(2), [vec![0, 4], vec![1, 5], vec![2, 6], vec![3]]);
+        assert_eq!(lines(3), [vec![0, 3, 6], vec![1, 4], vec![2, 5]]);
+        // The columns shorten from the right when the rows hold more than one item's worth.
+        assert_eq!(lines(4), [vec![0, 2, 4, 6], vec![1, 3, 5]]);
     }
 
     #[test]

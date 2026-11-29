@@ -790,6 +790,11 @@ impl<M: Send + 'static> Panels<M> {
     /// Focuses `id` for the pointer or an edit and has the next `sync` leave the cursor alone.
     /// A docked `id` does not close an overlay whose panel [keeps it open](PanelHost::keeps_open).
     fn claim_focus(&mut self, id: &PanelId) {
+        // A press can only land on a visible panel; one queued behind a collapse in the same
+        // event batch would otherwise reopen the overlay that just closed.
+        if !self.dock.visible_panels().contains(id) {
+            return;
+        }
         if self.dock.focus() != Some(id) {
             self.claimed_focus = Some(id.clone());
         }
@@ -2021,6 +2026,30 @@ mod tests {
         let _ = panels.collapse_unpinned_overlay();
         assert_eq!(panels.dock().overlay(), None, "click");
         assert_eq!(panels.dock().focus(), None, "the overlay held the focus");
+    }
+
+    #[test]
+    fn a_press_queued_behind_a_collapse_does_not_reopen_the_overlay() {
+        let mut panels = auto_hide_panels();
+        let _ = panels.update(Message::TabClicked(id("tree")));
+        let _ = panels.collapse_unpinned_overlay();
+
+        let _ = panels.update(Message::PanelPressed(id("tree")));
+
+        assert_eq!(panels.dock().overlay(), None);
+        assert_eq!(panels.dock().focus(), None);
+    }
+
+    #[test]
+    fn a_press_on_the_visible_unpinned_overlay_claims_focus() {
+        let mut panels = auto_hide_panels();
+        let _ = panels.update(Message::TabHovered(id("tree")));
+        assert_eq!(panels.dock().focus(), None);
+
+        let _ = panels.update(Message::PanelPressed(id("tree")));
+
+        assert_eq!(panels.dock().overlay(), Some(&id("tree")));
+        assert_eq!(panels.dock().focus(), Some(&id("tree")));
     }
 
     #[test]

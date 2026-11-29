@@ -617,6 +617,31 @@ async fn a_double_clicked_saved_session_slides_an_unpinned_list_away_in_every_mo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_press_that_double_clicks_a_session_does_not_reopen_the_list_it_collapsed() {
+    for mode in [WindowMode::Central, WindowMode::SessionList] {
+        for click in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut app = app_with_links(&dir);
+            let saved = telnet_session(&dir);
+            if mode != WindowMode::Central {
+                pick_mode(&mut app, mode);
+                let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+            }
+            open_session_list(&mut app, click);
+
+            let _ = app.unlock_or_session_tree_action(session_tree::Action::Connect(saved));
+            let _ = app.update(Message::Panels(panels::Message::PanelPressed(
+                SessionTree::panel_id(),
+            )));
+
+            let what = format!("{mode:?}, click opened: {click}");
+            assert_eq!(app.panels.dock().overlay(), None, "{what}");
+            assert_eq!(app.panels.dock().focus(), None, "{what}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_collapsing_off_an_opened_session_leaves_the_session_list_open() {
     for mode in [WindowMode::Central, WindowMode::SessionList] {
         for click in [false, true] {

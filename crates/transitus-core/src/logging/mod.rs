@@ -28,7 +28,7 @@
 //! # Log rotation
 //!
 //! [`init::init`] rotates the log file **daily** on the UTC date, naming files
-//! `transitus.YYYY-MM-DD`. `tracing-appender` has no built-in size-based rotation (only
+//! `transitus.YYYY-MM-DD.log`. `tracing-appender` has no built-in size-based rotation (only
 //! minutely/hourly/daily/never), so "daily vs size-based" reduces to picking a time
 //! granularity; daily keeps the file count bounded to roughly one file per day of use, which
 //! is coarse enough to avoid excessive file counts for a desktop diagnostic log while still

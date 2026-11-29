@@ -18,7 +18,11 @@ use super::single_line::SingleLine;
 /// Prefix shared by every rotated log file, so a caller (or [`init`] itself) can identify
 /// this crate's log files in `log_dir` without needing to know `tracing-appender`'s internal
 /// date-formatting scheme.
-const LOG_FILE_PREFIX: &str = "transitus";
+pub(crate) const LOG_FILE_PREFIX: &str = "transitus";
+
+/// Extension of every rotated log file, without the dot. Files written before the extension was
+/// added are named `transitus.YYYY-MM-DD`.
+pub(crate) const LOG_FILE_EXTENSION: &str = "log";
 
 /// Targets whose debug and trace events print secrets or whole protocol messages. Each is capped
 /// at INFO whatever the level, so none of it reaches the log (the logging layer redaction). A target is a
@@ -235,7 +239,12 @@ fn open_appender(log_dir: &Path) -> io::Result<DailyFileWriter<SystemClock>> {
 
 #[cfg(not(unix))]
 fn open_appender(log_dir: &Path) -> io::Result<tracing_appender::rolling::RollingFileAppender> {
-    Ok(tracing_appender::rolling::daily(log_dir, LOG_FILE_PREFIX))
+    tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix(LOG_FILE_PREFIX)
+        .filename_suffix(LOG_FILE_EXTENSION)
+        .build(log_dir)
+        .map_err(io::Error::other)
 }
 
 /// Seconds since the Unix epoch, injectable so rotation can be tested without waiting for
@@ -259,7 +268,7 @@ impl Clock for SystemClock {
 
 /// A file writer that rotates daily on the UTC date and creates every file with mode `0600`, so
 /// a file opened by a midnight rotation in a long-running process is as private as the first
-/// one. Files are named `transitus.YYYY-MM-DD`, the scheme `tracing-appender` uses.
+/// one. Files are named `transitus.YYYY-MM-DD.log`, the scheme `tracing-appender` uses.
 #[cfg(unix)]
 struct DailyFileWriter<C: Clock> {
     dir: std::path::PathBuf,
@@ -290,7 +299,10 @@ impl<C: Clock> DailyFileWriter<C> {
             .create(true)
             .append(true)
             .mode(0o600)
-            .open(dir.join(format!("{LOG_FILE_PREFIX}.{}", Self::date_stamp(day))))
+            .open(dir.join(format!(
+                "{LOG_FILE_PREFIX}.{}.{LOG_FILE_EXTENSION}",
+                Self::date_stamp(day)
+            )))
     }
 
     /// `YYYY-MM-DD` for a day count since the Unix epoch (proleptic Gregorian calendar).
@@ -702,8 +714,8 @@ mod tests {
         writer.write_all(b"after-midnight\n").expect("second write");
         writer.flush().expect("flush");
 
-        let day_one = log_dir.join("transitus.2024-02-29");
-        let day_two = log_dir.join("transitus.2024-03-01");
+        let day_one = log_dir.join("transitus.2024-02-29.log");
+        let day_two = log_dir.join("transitus.2024-03-01.log");
         assert_eq!(
             fs::read_to_string(&day_one).expect("first file"),
             "before-midnight\n"
@@ -790,6 +802,14 @@ mod tests {
             build_subscriber(&new_dir, Level::INFO).expect("build_subscriber should succeed");
         drop(guard);
         assert!(owner_only(&new_dir), "a new log directory is owner-only");
+        let dotted_extension = format!(".{LOG_FILE_EXTENSION}");
+        assert!(
+            log_files(&new_dir)
+                .expect("log files")
+                .iter()
+                .all(|file| file.to_string_lossy().ends_with(&dotted_extension)),
+            "new log files carry the extension"
+        );
 
         // An existing folder that Authenticated Users can modify keeps its ACL, but the log
         // files in it, old and new, are restricted.
@@ -798,6 +818,7 @@ mod tests {
             .expect("descriptor")
             .apply(shared.path())
             .expect("apply");
+        // A file from before the extension was added still matches.
         let old = shared.path().join(format!("{LOG_FILE_PREFIX}.2020-01-01"));
         fs::write(&old, "old").expect("old log");
         assert!(!owner_only(&old));

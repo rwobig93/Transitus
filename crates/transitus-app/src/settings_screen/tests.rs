@@ -1,7 +1,8 @@
 use super::*;
 use crate::automation::allowed_scripts::AllowedScript;
+use crate::automation::scheduled::ScheduledTrigger;
 use crate::widgets::icon::Icon;
-use transitus_core::model::ScriptIdentity;
+use transitus_core::model::{ScriptIdentity, TriggerKind, TriggerSpec};
 use transitus_core::settings::SshHostKeySettings;
 
 /// An absolute PKCS#11 module path on this platform.

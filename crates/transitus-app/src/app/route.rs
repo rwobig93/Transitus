@@ -141,6 +141,21 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ScheduledTriggersRead(read) => {
+                self.settings.set_scheduled(read);
+                Task::none()
+            }
+            Message::ScheduledTriggerChanged(result) => {
+                match result {
+                    Ok(()) => self.automation.triggers_changed(),
+                    Err(reason) => self.settings.set_scheduled_error(reason),
+                }
+                self.scheduled_stale = true;
+                let refresh = Message::Automation(automation::Message::Panel(
+                    automation::panel::Message::Refresh,
+                ));
+                Task::done(refresh)
+            }
             Message::CooldownTick => {
                 if self.settings_window().is_some() {
                     self.settings.sync_updates(&self.updates);
@@ -643,6 +658,7 @@ impl App {
             .map(move |message| Message::ScriptWindow(window, message));
         if updated.settings_saved {
             self.automation.triggers_changed();
+            self.scheduled_stale = true;
             // The Scripts panel reads the saved choices again for its rows and details.
             let refresh = Message::Automation(automation::Message::Panel(
                 automation::panel::Message::Refresh,

@@ -627,6 +627,17 @@ pub fn about_platform(os: &str, arch: &str) -> String {
     format!("{os} ({arch})")
 }
 
+// Scheduled: the Automation card that lists the timed script triggers
+pub const SECTION_SCHEDULED: &str = "Scheduled";
+pub const SCHEDULED_INTRO: &str = "Scripts that run by themselves at a time. Remove deletes that schedule from the script. Edit it in the script's Properties window";
+pub const NO_SCHEDULED: &str = "No script runs on a schedule";
+pub const BUTTON_REMOVE_SCHEDULED: &str = "Remove";
+pub const KEYWORDS_SCHEDULED: &str = "scheduled schedule cron timer daily every interval first unlock pause automatic runs triggers scripts automation";
+
+pub fn scheduled_failed(reason: &str) -> String {
+    format!("The scheduled triggers could not be updated: {reason}")
+}
+
 // Allowed scripts: the Automation card that lists and revokes script consents
 pub const SECTION_ALLOWED_SCRIPTS: &str = "Allowed scripts";
 pub const ALLOWED_SCRIPTS_INTRO: &str = "Scripts you allowed to use grants that reach beyond their own folder. Revoke asks again on the next run";

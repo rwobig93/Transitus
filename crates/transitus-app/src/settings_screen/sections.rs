@@ -91,9 +91,12 @@ impl SettingsSection {
                         RowId::ResultWindow,
                         RowId::BuiltinScripts,
                         RowId::BuiltinScriptRuns,
-                        RowId::PauseScriptTriggers,
                     ],
                     keywords: "",
+                },
+                CardScope {
+                    rows: &[RowId::PauseScriptTriggers],
+                    keywords: strings::KEYWORDS_SCHEDULED,
                 },
                 CardScope {
                     rows: &[],

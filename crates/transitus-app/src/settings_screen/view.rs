@@ -385,8 +385,9 @@ impl SettingsModel {
                 .chain(later(3).map(|_| self.custom_themes_card(themes)))
                 .collect(),
             SettingsSection::Automation => later(1)
-                .map(|_| self.allowed_scripts_card())
+                .map(|scope| self.scheduled_card(scope))
                 .into_iter()
+                .chain(later(2).map(|_| self.allowed_scripts_card()))
                 .collect(),
             SettingsSection::Protocols => later(1)
                 .map(|scope| {
@@ -439,6 +440,54 @@ impl SettingsModel {
         }
         for row in &self.scope_rows(scope) {
             card = card.push(self.row_view(row));
+        }
+        card
+    }
+
+    /// The Scheduled card of the Automation page: the Pause automatic runs row, then one line per
+    /// scheduled trigger with its checkbox and Remove button. A search that matches only the
+    /// pause row leaves out the list.
+    pub(super) fn scheduled_card<'a>(&'a self, scope: &CardScope) -> SectionCard<'a, Message> {
+        let mut card = SectionCard::new(strings::SECTION_SCHEDULED);
+        for row in &self.scope_rows(scope) {
+            card = card.push(self.row_view(row));
+        }
+        if !self.keywords_match(scope) {
+            return card;
+        }
+        card = card.push(
+            text(strings::SCHEDULED_INTRO)
+                .size(style::TEXT_SM)
+                .style(secondary_text),
+        );
+        if let Some(reason) = &self.scheduled_error {
+            card = card.push(text(strings::scheduled_failed(reason)).style(text::danger));
+        }
+        if self.scheduled.is_empty() {
+            card = card.push(text(strings::NO_SCHEDULED).style(secondary_text));
+        }
+        for trigger in &self.scheduled {
+            let label = format!(
+                "{} - {}",
+                trigger.identity.as_str(),
+                strings::trigger_spec_phrase(&trigger.spec)
+            );
+            let toggled = trigger.clone();
+            card = card.push(
+                row![
+                    container(
+                        key_check(trigger.spec.enabled)
+                            .label(label)
+                            .on_toggle(move |on| Message::ScheduledToggled(toggled.clone(), on))
+                    )
+                    .width(Length::Fill),
+                    ButtonKind::Secondary
+                        .button(strings::BUTTON_REMOVE_SCHEDULED)
+                        .on_press(Message::RemoveScheduled(trigger.clone())),
+                ]
+                .spacing(style::SPACE_SM)
+                .align_y(iced::Alignment::Center),
+            );
         }
         card
     }

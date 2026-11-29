@@ -70,6 +70,7 @@ use transitus_update::{InstallKind, LastCheck, UpdateStatus};
 
 use self::proxy::ProxyForm;
 use crate::automation::allowed_scripts::AllowedScript;
+use crate::automation::scheduled::ScheduledTrigger;
 use crate::child_window::ChildKind;
 use crate::dialogs::popup::{self, Popup};
 use crate::dialogs::session_editor::{
@@ -132,6 +133,10 @@ pub enum SettingsRequest {
     PickScriptLibrary(Option<PathBuf>),
     /// Take back the consent of this script.
     RevokeAllowedScript(ScriptIdentity),
+    /// Switch this scheduled trigger on or off.
+    SetScheduledEnabled(ScheduledTrigger, bool),
+    /// Delete this scheduled trigger.
+    RemoveScheduled(ScheduledTrigger),
     /// Open the profile editors on the Protocols tab, where the protocol default profiles hold
     /// what the terminal input, remote desktop and tab text sections used to.
     OpenProtocolProfiles,
@@ -238,6 +243,10 @@ pub enum Message {
     UpdateNow,
     /// The Revoke button of an allowed script; the app takes its consent back.
     RevokeAllowedScript(ScriptIdentity),
+    /// The checkbox of a scheduled trigger; the app saves it and reloads the triggers.
+    ScheduledToggled(ScheduledTrigger, bool),
+    /// The Remove button of a scheduled trigger; the app deletes that trigger at once.
+    RemoveScheduled(ScheduledTrigger),
     VaultIdleLockSelected(IdleLockChoice),
     VaultScreenLockToggled(bool),
     CollapseSessionListOnOpenToggled(bool),
@@ -396,6 +405,11 @@ pub struct SettingsModel {
     allowed_scripts: Vec<AllowedScript>,
     /// Why the last revoke or read of the allowed scripts failed, until the next one succeeds.
     allowed_scripts_error: Option<String>,
+    /// The scheduled script triggers, as the Scheduled card lists them.
+    scheduled: Vec<ScheduledTrigger>,
+    /// Why the last read, switch or removal of a scheduled trigger failed, until the next read
+    /// succeeds.
+    scheduled_error: Option<String>,
     /// The gates the latest reload made stricter, until the app takes them
     /// ([`SettingsModel::take_tightened`]).
     tightened: Vec<Tightened>,
@@ -508,6 +522,8 @@ impl SettingsModel {
             check_request: false,
             allowed_scripts: Vec::new(),
             allowed_scripts_error: None,
+            scheduled: Vec::new(),
+            scheduled_error: None,
             tightened: Vec::new(),
             session_list_open_on: layout.left_open_on,
             drawer_open_on: layout.bottom_open_on,
@@ -761,6 +777,22 @@ impl SettingsModel {
     /// Shows why a revoke failed.
     pub fn set_allowed_scripts_error(&mut self, reason: String) {
         self.allowed_scripts_error = Some(reason);
+    }
+
+    /// Shows the scheduled triggers `read` found; a failed read keeps the list and shows why.
+    pub fn set_scheduled(&mut self, read: Result<Vec<ScheduledTrigger>, String>) {
+        match read {
+            Ok(triggers) => {
+                self.scheduled = triggers;
+                self.scheduled_error = None;
+            }
+            Err(reason) => self.scheduled_error = Some(reason),
+        }
+    }
+
+    /// Shows why a switch or removal of a scheduled trigger failed.
+    pub fn set_scheduled_error(&mut self, reason: String) {
+        self.scheduled_error = Some(reason);
     }
 
     /// Shows `info` in the Updates section.

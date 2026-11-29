@@ -281,6 +281,11 @@ pub enum Message {
     AllowedScriptsRead(Result<Vec<automation::allowed_scripts::AllowedScript>, String>),
     /// The answer to a revoke of an allowed script from the Settings list.
     AllowedScriptRevoked(Result<(), String>),
+    /// The scheduled triggers the settings file holds, read off the UI thread for the Settings
+    /// list.
+    ScheduledTriggersRead(Result<Vec<automation::scheduled::ScheduledTrigger>, String>),
+    /// The answer to a switch or removal of a scheduled trigger from the Settings list.
+    ScheduledTriggerChanged(Result<(), String>),
     /// Opens the details window of a tab, or brings the open one forward.
     OpenSessionDetails(TabId),
     /// The content of a session details window.
@@ -442,6 +447,9 @@ pub struct App {
     glow: updates::GlowPulse,
     /// When the consent file is looked at for the Settings list, and what was read last.
     allowed_scripts_watch: automation::allowed_scripts::ConsentWatch,
+    /// Whether the Settings list of scheduled triggers must be read again: set while the window
+    /// is closed and whenever the saved triggers changed.
+    scheduled_stale: bool,
     /// Whether a timer is already out that polls a pending title bar name click again.
     name_click_timer: bool,
     /// Multi-line pastes under review, one popup in the window of each tab.
@@ -557,6 +565,7 @@ impl App {
             self.sync_settings_panels();
         }
         let allowed_scripts = self.refresh_allowed_scripts();
+        let scheduled = self.refresh_scheduled_triggers();
         let held = if held_changed {
             self.after_windows_changed()
         } else {
@@ -570,6 +579,7 @@ impl App {
             held,
             triggered,
             allowed_scripts,
+            scheduled,
             self.sync_import_export_window(),
             self.sync_credentials_window(),
             self.sync_profiles_window(),
@@ -604,6 +614,25 @@ impl App {
             return Task::none();
         }
         Task::perform(allowed.read_off_thread(), Message::AllowedScriptsRead)
+    }
+
+    /// Reads the scheduled triggers again, off the UI thread, when the Settings window is open
+    /// and the saved triggers changed since the list was read (a Properties or bulk window saved,
+    /// or the list's own switch or removal). While the window is closed the list only goes
+    /// stale, so opening it reads at once.
+    fn refresh_scheduled_triggers(&mut self) -> Task<Message> {
+        if self.settings_window().is_none() {
+            self.scheduled_stale = true;
+            return Task::none();
+        }
+        if !self.scheduled_stale {
+            return Task::none();
+        }
+        let Some(scheduled) = self.automation.scheduled_triggers() else {
+            return Task::none();
+        };
+        self.scheduled_stale = false;
+        Task::perform(scheduled.read_off_thread(), Message::ScheduledTriggersRead)
     }
 
     /// Shows the open run windows the latest state of their runs.
@@ -1281,6 +1310,22 @@ impl App {
                         tasks.push(Task::perform(
                             allowed.revoke_off_thread(identity),
                             Message::AllowedScriptRevoked,
+                        ));
+                    }
+                }
+                SettingsRequest::SetScheduledEnabled(trigger, enabled) => {
+                    if let Some(scheduled) = self.automation.scheduled_triggers() {
+                        tasks.push(Task::perform(
+                            scheduled.set_enabled_off_thread(trigger, enabled),
+                            Message::ScheduledTriggerChanged,
+                        ));
+                    }
+                }
+                SettingsRequest::RemoveScheduled(trigger) => {
+                    if let Some(scheduled) = self.automation.scheduled_triggers() {
+                        tasks.push(Task::perform(
+                            scheduled.remove_off_thread(trigger),
+                            Message::ScheduledTriggerChanged,
                         ));
                     }
                 }

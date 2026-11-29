@@ -1372,6 +1372,100 @@ fn revoke_asks_the_app_only_for_a_listed_script_and_a_failure_shows_inline() {
     );
 }
 
+fn scheduled(script: &str, index: usize, kind: TriggerKind) -> ScheduledTrigger {
+    ScheduledTrigger {
+        identity: ScriptIdentity::parse(script).expect("identity"),
+        index,
+        spec: TriggerSpec::new(kind),
+    }
+}
+
+#[test]
+fn the_scheduled_card_holds_the_pause_row_and_lists_each_trigger_or_says_there_are_none() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    let texts = automation_texts(&mut model);
+    assert!(texts.contains(&strings::SECTION_SCHEDULED.to_owned()));
+    assert!(texts.contains(&strings::LABEL_PAUSE_TRIGGERS.to_owned()));
+    assert!(texts.contains(&strings::NO_SCHEDULED.to_owned()));
+    assert!(!texts.contains(&strings::BUTTON_REMOVE_SCHEDULED.to_owned()));
+
+    let scope = &SettingsSection::Automation.scopes()[1];
+    assert_eq!(scope.rows, [RowId::PauseScriptTriggers]);
+    assert!(
+        !SettingsSection::Automation.scopes()[0]
+            .rows
+            .contains(&RowId::PauseScriptTriggers)
+    );
+
+    model.set_scheduled(Ok(vec![
+        scheduled("sync.lua", 0, TriggerKind::DailyAt { hour: 8, minute: 0 }),
+        scheduled("sync.lua", 1, TriggerKind::Every { minutes: 30 }),
+        scheduled("builtin:disk.lua", 0, TriggerKind::FirstUnlockOfDay),
+    ]));
+    let texts = automation_texts(&mut model);
+    assert!(!texts.contains(&strings::NO_SCHEDULED.to_owned()));
+    let removes = texts
+        .iter()
+        .filter(|text| text.as_str() == strings::BUTTON_REMOVE_SCHEDULED)
+        .count();
+    assert_eq!(removes, 3, "one row per script and trigger");
+}
+
+#[test]
+fn a_policy_locked_pause_row_leaves_the_scheduled_list_showing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut effective = resolve_defaults();
+    effective.forbid_script_triggers = true;
+    let mut model = SettingsModel::from_resolved(
+        dir.path().to_owned(),
+        effective,
+        LockedFields::default(),
+        Vec::new(),
+    );
+    model.set_scheduled(Ok(vec![scheduled("a.lua", 0, TriggerKind::Cron)]));
+
+    let texts = automation_texts(&mut model);
+    assert!(texts.contains(&strings::LABEL_PAUSE_TRIGGERS.to_owned()));
+    assert!(texts.contains(&strings::BUTTON_REMOVE_SCHEDULED.to_owned()));
+}
+
+#[test]
+fn switching_or_removing_a_scheduled_trigger_asks_the_app_at_once_and_only_for_a_listed_one() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    let listed = scheduled("a.lua", 0, TriggerKind::Every { minutes: 10 });
+    let stranger = scheduled("b.lua", 0, TriggerKind::Every { minutes: 10 });
+    model.set_scheduled(Ok(vec![listed.clone()]));
+
+    model.update(Message::RemoveScheduled(stranger.clone()));
+    model.update(Message::ScheduledToggled(stranger, false));
+    assert!(model.take_requests().is_empty(), "not on the list");
+
+    model.update(Message::ScheduledToggled(listed.clone(), false));
+    model.update(Message::RemoveScheduled(listed.clone()));
+    assert_eq!(
+        model.take_requests(),
+        [
+            SettingsRequest::SetScheduledEnabled(listed.clone(), false),
+            SettingsRequest::RemoveScheduled(listed)
+        ],
+        "no confirmation popup between the press and the request"
+    );
+
+    model.set_scheduled_error("locked".to_owned());
+    assert!(automation_texts(&mut model).contains(&strings::scheduled_failed("locked")));
+    model.set_scheduled(Ok(Vec::new()));
+    assert!(!automation_texts(&mut model).contains(&strings::scheduled_failed("locked")));
+}
+
+#[test]
+fn the_search_reaches_the_scheduled_card_by_its_keywords() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    model.update(Message::SearchChanged("cron".to_owned()));
+    assert!(model.sections().contains(&SettingsSection::Automation));
+    let texts = automation_texts(&mut model);
+    assert!(texts.contains(&strings::SECTION_SCHEDULED.to_owned()));
+}
+
 #[test]
 fn the_search_reaches_the_allowed_scripts_card_by_its_keywords() {
     let (mut model, _dir) = model_with(LockedFields::default());

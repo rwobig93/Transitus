@@ -62,6 +62,7 @@ pub mod prompt;
 pub mod python;
 pub mod run_board;
 mod runs;
+pub mod scheduled;
 pub mod script_windows;
 pub mod tab_needs;
 pub mod triggers;
@@ -1311,6 +1312,11 @@ impl Automation {
             self.library.as_ref()?.root().to_owned(),
             self.builtin.root().map(Path::to_path_buf),
         ))
+    }
+
+    /// The scheduled triggers of the settings file; `None` before the config folder is known.
+    pub fn scheduled_triggers(&self) -> Option<scheduled::ScheduledTriggers> {
+        self.settings.clone().map(scheduled::ScheduledTriggers::new)
     }
 
     /// The names of the scripts a button bar can run, as its script hooks name them: the

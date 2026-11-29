@@ -73,6 +73,15 @@ impl TriggerKind {
         matches!(self, Self::SessionConnected | Self::SessionDisconnected)
     }
 
+    /// Whether the kind runs at a time (a clock time, an interval, a cron expression or the first
+    /// unlock of a day) rather than on an event such as a start, a lock or a session.
+    pub fn is_scheduled(&self) -> bool {
+        matches!(
+            self,
+            Self::DailyAt { .. } | Self::Every { .. } | Self::Cron | Self::FirstUnlockOfDay
+        )
+    }
+
     /// The stable key of the kind: the state file and history labels use it.
     pub fn id(&self) -> TriggerKindId {
         TriggerKindId(match self {
@@ -564,6 +573,27 @@ mod tests {
 
     fn daily(hour: u8) -> TriggerSpec {
         spec(TriggerKind::DailyAt { hour, minute: 0 })
+    }
+
+    #[test]
+    fn only_the_timed_kinds_are_scheduled() {
+        let scheduled = [
+            TriggerKind::DailyAt { hour: 8, minute: 0 },
+            TriggerKind::Every { minutes: 15 },
+            TriggerKind::Cron,
+            TriggerKind::FirstUnlockOfDay,
+        ];
+        let events = [
+            TriggerKind::AppStart,
+            TriggerKind::AppExit,
+            TriggerKind::EveryUnlock,
+            TriggerKind::OnVaultLock,
+            TriggerKind::SessionConnected,
+            TriggerKind::SessionDisconnected,
+            TriggerKind::NetworkChange,
+        ];
+        assert!(scheduled.iter().all(TriggerKind::is_scheduled));
+        assert!(!events.iter().any(TriggerKind::is_scheduled));
     }
 
     #[test]

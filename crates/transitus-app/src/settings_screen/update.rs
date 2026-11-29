@@ -335,6 +335,20 @@ impl SettingsModel {
                 }
                 return Ok(None);
             }
+            Message::ScheduledToggled(trigger, enabled) => {
+                if self.scheduled.contains(&trigger) {
+                    self.requests
+                        .push(SettingsRequest::SetScheduledEnabled(trigger, enabled));
+                }
+                return Ok(None);
+            }
+            Message::RemoveScheduled(trigger) => {
+                if self.scheduled.contains(&trigger) {
+                    self.requests
+                        .push(SettingsRequest::RemoveScheduled(trigger));
+                }
+                return Ok(None);
+            }
             Message::UpdateNow => {
                 if self.updates.available.is_some() {
                     self.requests.push(SettingsRequest::OpenUpdateWindow);

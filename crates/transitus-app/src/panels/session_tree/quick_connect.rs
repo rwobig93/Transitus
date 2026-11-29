@@ -95,6 +95,13 @@ impl QuickProtocol {
         }
     }
 
+    /// The protocol named by the text before the first `>` of a partly typed entry; `None`
+    /// without a `>` or when the text names no protocol.
+    pub fn from_prefix(input: &str) -> Option<Self> {
+        let (alias, _) = input.split_once('>')?;
+        Self::from_alias(alias.trim())
+    }
+
     /// The protocol whose [`key_name`](Self::key_name) is `name`.
     pub fn from_key_name(name: &str) -> Option<Self> {
         Self::ALL
@@ -181,15 +188,14 @@ pub fn parse(protocol: QuickProtocol, input: &str) -> Result<QuickConnect, Quick
         return Err(QuickConnectError::InvalidHost);
     }
     match input.split_once('>') {
-        Some((alias, target)) => parse_prefixed(alias, target.trim()),
+        Some((_, target)) => parse_prefixed(input, target.trim()),
         None => parse_target(protocol, input),
     }
 }
 
-/// The entry `alias>target`.
-fn parse_prefixed(alias: &str, target: &str) -> Result<QuickConnect, QuickConnectError> {
-    let protocol =
-        QuickProtocol::from_alias(alias.trim()).ok_or(QuickConnectError::UnknownProtocol)?;
+/// The entry `input`, whose prefix is followed by `target`.
+fn parse_prefixed(input: &str, target: &str) -> Result<QuickConnect, QuickConnectError> {
+    let protocol = QuickProtocol::from_prefix(input).ok_or(QuickConnectError::UnknownProtocol)?;
     if target.contains('>') {
         return Err(QuickConnectError::InvalidHost);
     }
@@ -415,6 +421,22 @@ mod tests {
         ] {
             assert_eq!(parse(QuickProtocol::Telnet, input), Err(error), "{input:?}");
         }
+    }
+
+    #[test]
+    fn from_prefix_reads_the_text_before_the_first_arrow() {
+        assert_eq!(QuickProtocol::from_prefix("rdp>"), Some(QuickProtocol::Rdp));
+        assert_eq!(
+            QuickProtocol::from_prefix(" RDP >h>x"),
+            Some(QuickProtocol::Rdp)
+        );
+        assert_eq!(
+            QuickProtocol::from_prefix("local>"),
+            Some(QuickProtocol::LocalShell)
+        );
+        assert_eq!(QuickProtocol::from_prefix("foo>h"), None);
+        assert_eq!(QuickProtocol::from_prefix("rdp"), None);
+        assert_eq!(QuickProtocol::from_prefix(">h"), None);
     }
 
     #[test]

@@ -196,6 +196,11 @@ impl ConnectBar {
             Message::Input(input) => {
                 self.input = input;
                 self.error = None;
+                if let Some(protocol) = QuickProtocol::from_prefix(&self.input)
+                    && protocol != QuickProtocol::LocalShell
+                {
+                    self.protocol = protocol;
+                }
                 let needle = self.input.trim();
                 if needle.is_empty() {
                     self.set_matches(Vec::new());
@@ -987,7 +992,8 @@ mod tests {
     #[test]
     fn enter_on_a_prefixed_entry_connects_over_that_protocol_and_sets_the_picker() {
         let mut bar = typed("rdp>win.lan:3390", Vec::new());
-        assert_eq!(bar.protocol(), QuickProtocol::Ssh);
+        assert_eq!(bar.protocol(), QuickProtocol::Rdp, "set while typing");
+        let _ = bar.update(Message::Protocol(QuickProtocol::Ssh));
 
         assert_eq!(
             bar.update(Message::Submit),
@@ -1005,17 +1011,48 @@ mod tests {
 
     #[test]
     fn a_refused_prefix_keeps_the_entry_and_the_picker_and_says_why() {
-        for (input, error) in [
-            ("foo>h", QuickConnectError::UnknownProtocol),
-            ("rdp>", QuickConnectError::Empty),
-            ("rdp>a>b", QuickConnectError::InvalidHost),
+        for (input, error, picker) in [
+            (
+                "foo>h",
+                QuickConnectError::UnknownProtocol,
+                QuickProtocol::Ssh,
+            ),
+            ("rdp>", QuickConnectError::Empty, QuickProtocol::Rdp),
+            (
+                "rdp>a>b",
+                QuickConnectError::InvalidHost,
+                QuickProtocol::Rdp,
+            ),
         ] {
             let mut bar = typed(input, Vec::new());
             assert_eq!(bar.update(Message::Submit), Outcome::None, "{input}");
             assert_eq!(bar.error(), Some(error), "{input}");
             assert_eq!(bar.input(), input);
-            assert_eq!(bar.protocol(), QuickProtocol::Ssh, "{input}");
+            assert_eq!(bar.protocol(), picker, "{input}");
         }
+    }
+
+    #[test]
+    fn typing_a_known_prefix_sets_the_picker_before_enter() {
+        for (input, picker) in [
+            ("rdp>", QuickProtocol::Rdp),
+            ("RDP>", QuickProtocol::Rdp),
+            (" vnc >host", QuickProtocol::Vnc),
+            ("ftps>h", QuickProtocol::Ftp),
+            ("foo>", QuickProtocol::Ssh),
+            ("local>", QuickProtocol::Ssh),
+            ("rdp", QuickProtocol::Ssh),
+        ] {
+            let bar = typed(input, Vec::new());
+            assert_eq!(bar.protocol(), picker, "{input}");
+        }
+    }
+
+    #[test]
+    fn deleting_the_prefix_keeps_the_picker() {
+        let mut bar = typed("rdp>h", Vec::new());
+        let _ = bar.update(Message::Input("h".to_owned()));
+        assert_eq!(bar.protocol(), QuickProtocol::Rdp);
     }
 
     #[test]

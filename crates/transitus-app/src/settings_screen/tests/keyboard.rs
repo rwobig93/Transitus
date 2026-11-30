@@ -12,11 +12,11 @@ use crate::panels::focus_probe::Probe;
 /// the Updates section in Notify mode.
 const CONTROLS: [(SettingsSection, usize); 11] = [
     // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
-    // the connect bar shortcut list, the graphics backend list and the switch of every kind
+    // the connect bar shortcut list, the graphics backend list, the Use X11 switch and the switch of every kind
     // of dialog window, then the interface and terminal font lists, the four size, line
     // height and spacing fields with their Apply buttons and the two bold switches, then the New custom theme button.
     // Disable all precedes the window switches; Enable all joins it once a switch is off.
-    (SettingsSection::Appearance, 21 + ChildKind::ALL.len()),
+    (SettingsSection::Appearance, 22 + ChildKind::ALL.len()),
     // The local API and forwarded script secrets switches, the script folder field with its
     // Browse and Apply buttons, the result window list and the built-in scripts, built-in
     // script runs and pause switches.

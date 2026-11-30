@@ -34,8 +34,8 @@
 //! is coarse enough to avoid excessive file counts for a desktop diagnostic log while still
 //! bounding the growth of any single file to one day of activity. On unix a small writer in
 //! `init` does the rotation so it can set the file mode; on Windows `rolling::daily` is used.
-//! Retention/cleanup of old rotated files is left to a future store-maintenance pass (out of
-//! scope here).
+//! Start-up deletes rotated files older than the app log retention setting
+//! ([`AppLogRetention`]).
 //!
 //! # Log directory and file permissions
 //!
@@ -72,9 +72,11 @@
 
 pub mod graphics;
 pub mod init;
+pub mod retention;
 pub mod secret;
 pub mod single_line;
 
 pub use graphics::{AdapterSummary, GraphicsSignals, GraphicsSnapshot};
 pub use init::{InitError, LogHandle, init};
+pub use retention::AppLogRetention;
 pub use secret::Secret;

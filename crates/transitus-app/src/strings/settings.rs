@@ -161,12 +161,23 @@ pub const FOLDER_DATA: &str = "Data";
 pub const FOLDER_LOGS: &str = "Logs";
 pub const FOLDER_BACKUPS: &str = "Backups";
 pub const FOLDER_VAULT: &str = "Vault";
-pub const LABEL_SESSION_LOG_RETENTION: &str = "Delete logs older than";
+pub const LABEL_SESSION_LOG_RETENTION: &str = "Delete session logs over";
 pub const DESC_SESSION_LOG_RETENTION: &str = "At start-up, permanently deletes session logs not written for this many days, 1 to 3650. Empty keeps all";
 pub const SESSION_LOG_RETENTION_PLACEHOLDER: &str = "Off";
 pub const SESSION_LOG_RETENTION_UNIT: &str = "days";
 pub const NOTE_SESSION_LOG_RETENTION_INVALID: &str =
     "Enter a whole number of days from 1 to 3650, or leave it empty";
+pub const LABEL_APP_LOG_RETENTION: &str = "Delete app logs over";
+pub const DESC_APP_LOG_RETENTION: &str = "At start-up, permanently deletes application logs dated more than this many days ago, 1 to 3650. Empty or 0 keeps all";
+pub const APP_LOG_RETENTION_PLACEHOLDER: &str = "Keep all";
+
+/// "Keep all", or the number of days.
+pub fn app_log_retention_label(days: Option<u16>) -> String {
+    match days {
+        None => "Keep all".to_owned(),
+        days => session_log_retention_label(days),
+    }
+}
 
 /// "Off", or the number of days.
 pub fn session_log_retention_label(days: Option<u16>) -> String {

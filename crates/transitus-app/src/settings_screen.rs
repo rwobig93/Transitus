@@ -262,6 +262,8 @@ pub enum Message {
     NumberSubmitted(NumberField),
     SessionLogRetentionEdited(String),
     SessionLogRetentionSubmitted,
+    AppLogRetentionEdited(String),
+    AppLogRetentionSubmitted,
     SessionListOpenOnSelected(OpenOn),
     DrawerOpenOnSelected(OpenOn),
     FolderModeSelected(FolderMode),
@@ -423,6 +425,8 @@ pub struct SettingsModel {
     threshold_invalid: bool,
     /// The session log retention being typed.
     retention: DraftField,
+    /// The app log retention being typed.
+    app_retention: DraftField,
     /// The session log name format being typed, and why the last submitted one was refused.
     name_format_draft: String,
     name_format_error: Option<String>,
@@ -491,6 +495,7 @@ impl SettingsModel {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         let script_library_draft = path_text(effective.script_library_dir.as_deref());
         let retention = DraftField::new(RetentionDays::text(effective.session_log_retention_days));
+        let app_retention = DraftField::new(RetentionDays::text(effective.app_log_retention_days));
         let name_format_draft = effective
             .session_log_name_format
             .clone()
@@ -532,6 +537,7 @@ impl SettingsModel {
             threshold_draft: SendDefaults::default().threshold.to_string(),
             threshold_invalid: false,
             retention,
+            app_retention,
             name_format_draft,
             name_format_error: None,
             tooltip,

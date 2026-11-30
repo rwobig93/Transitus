@@ -27,9 +27,9 @@ const CONTROLS: [(SettingsSection, usize); 11] = [
     (SettingsSection::FileSystem, 0),
     // The Export and Import buttons.
     (SettingsSection::ImportExport, 2),
-    // The log level list, the session log retention field and its Apply button, then the
-    // log file name format field with its Apply and format help buttons.
-    (SettingsSection::Logging, 6),
+    // The log level list, the session and app log retention fields each with an Apply button,
+    // then the log file name format field with its Apply and format help buttons.
+    (SettingsSection::Logging, 8),
     // The proxy mode list (System) and the keepalive miss limit field with its Apply button;
     // a custom proxy adds its own fields.
     (SettingsSection::Network, 3),

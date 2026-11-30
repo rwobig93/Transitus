@@ -162,13 +162,14 @@ fn a_policy_locked_log_level_is_disabled_and_makes_no_request() {
 }
 
 #[test]
-fn the_logging_page_holds_the_level_and_the_session_log_rows() {
+fn the_logging_page_holds_the_level_and_the_log_rows() {
     let rows = SettingsSection::Logging.scopes()[0].rows;
     assert_eq!(
         rows,
         [
             RowId::LogLevel,
             RowId::SessionLogRetention,
+            RowId::AppLogRetention,
             RowId::SessionLogNameFormat
         ]
     );
@@ -743,7 +744,8 @@ fn labels_are_the_short_approved_ones() {
         "Strict key exchange",
         "Accept legacy host keys",
         "Lock vault when idle",
-        "Delete logs older than",
+        "Delete session logs over",
+        "Delete app logs over",
     ] {
         assert!(labels.contains(&label), "{label}");
     }

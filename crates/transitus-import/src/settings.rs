@@ -100,6 +100,7 @@ pub enum SettingKey {
     HistoryClearOnExit,
     MarkDownloads,
     SessionLogRetention,
+    AppLogRetention,
     Osc52Policy,
     Proxy,
     HostKeyTofu,
@@ -160,6 +161,9 @@ pub struct PortableSettings {
     #[serde(default = "mark_downloads_default")]
     pub mark_downloads: bool,
     pub session_log_retention_days: Option<u16>,
+    /// An export written before this setting existed imports the app default.
+    #[serde(default = "app_log_retention_default")]
+    pub app_log_retention_days: u16,
     pub osc52_policy: Osc52Policy,
     /// The app-wide proxy; its login is a reference into the vault, travelling with the file's
     /// credentials when those are exported.
@@ -245,6 +249,12 @@ setting_keys! {
         |s: &PortableSettings| s
             .session_log_retention_days
             .map_or_else(|| "off".to_owned(), |days| format!("{days} days"));
+    AppLogRetention, "app_log_retention_days", app_log_retention_days,
+        |_: &LockedFields| false,
+        |s: &PortableSettings| match s.app_log_retention_days {
+            0 => "keep all".to_owned(),
+            days => format!("{days} days"),
+        };
     Osc52Policy, "osc52_policy", osc52_policy, |l: &LockedFields| l.osc52_policy,
         |s: &PortableSettings| format!("{:?}", s.osc52_policy);
     Proxy, "proxy", proxy, |l: &LockedFields| l.proxy,
@@ -293,6 +303,10 @@ fn mark_downloads_default() -> bool {
     UserSettings::default().mark_downloads
 }
 
+fn app_log_retention_default() -> u16 {
+    UserSettings::default().app_log_retention_days
+}
+
 fn show_bool(on: bool) -> String {
     if on { "on" } else { "off" }.to_owned()
 }
@@ -337,7 +351,7 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 18] = [
+    pub const INCLUDED: [&'static str; 19] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
@@ -352,6 +366,7 @@ impl PortableSettings {
         "history_clear_on_exit",
         "mark_downloads",
         "session_log_retention_days",
+        "app_log_retention_days",
         "osc52_policy",
         "proxy",
         "ssh_host_key",
@@ -410,6 +425,7 @@ impl PortableSettings {
             history_clear_on_exit: user.history_clear_on_exit,
             mark_downloads: user.mark_downloads,
             session_log_retention_days: user.session_log_retention_days,
+            app_log_retention_days: user.app_log_retention_days,
             osc52_policy: user.osc52_policy,
             proxy: user.proxy.clone(),
             host_key_tofu: user.ssh_host_key.tofu,
@@ -490,6 +506,7 @@ impl PortableSettings {
         user.history_clear_on_exit = portable.history_clear_on_exit;
         user.mark_downloads = portable.mark_downloads;
         user.session_log_retention_days = portable.session_log_retention_days;
+        user.app_log_retention_days = portable.app_log_retention_days;
         user.osc52_policy = portable.osc52_policy;
         user.proxy = portable.proxy;
         user.ssh_host_key.tofu = portable.host_key_tofu;

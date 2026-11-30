@@ -121,6 +121,7 @@ pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
         SettingKey::HistoryClearOnExit => "Clear session history on exit",
         SettingKey::MarkDownloads => "Mark downloaded files",
         SettingKey::SessionLogRetention => "Session log retention",
+        SettingKey::AppLogRetention => "App log retention",
         SettingKey::Osc52Policy => "OSC 52 clipboard writes",
         SettingKey::Proxy => "Proxy",
         SettingKey::HostKeyTofu => "SSH: ask about unknown hosts",

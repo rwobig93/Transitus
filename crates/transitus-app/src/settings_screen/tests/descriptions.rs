@@ -26,7 +26,7 @@ const NO_DESCRIPTION: [(RowId, &str); 6] = [
 ];
 
 /// Every row, in declaration order.
-const ALL: [RowId; 74] = [
+const ALL: [RowId; 75] = [
     RowId::Theme,
     RowId::WindowMode,
     RowId::TitleBar,
@@ -101,6 +101,7 @@ const ALL: [RowId; 74] = [
     RowId::ZoomMaxPx,
     RowId::ZoomPercentPerNotch,
     RowId::CollapseSessionListOnOpen,
+    RowId::AppLogRetention,
 ];
 
 /// The position of a row in [`ALL`]. The match has no wildcard, so a new row fails to compile
@@ -182,6 +183,7 @@ fn position(id: RowId) -> usize {
         RowId::ZoomMaxPx => 71,
         RowId::ZoomPercentPerNotch => 72,
         RowId::CollapseSessionListOnOpen => 73,
+        RowId::AppLogRetention => 74,
     }
 }
 

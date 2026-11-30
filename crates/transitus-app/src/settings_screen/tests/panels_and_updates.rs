@@ -1474,3 +1474,44 @@ fn the_search_reaches_the_allowed_scripts_card_by_its_keywords() {
     let texts = automation_texts(&mut model);
     assert!(texts.contains(&strings::SECTION_ALLOWED_SCRIPTS.to_owned()));
 }
+
+#[test]
+fn the_app_log_retention_row_defaults_to_14_days_parses_days_and_keeps_all_when_empty() {
+    let (mut model, dir) = saving_model();
+    let row = find(&model, RowId::AppLogRetention);
+    assert_eq!(row.value, "14 days");
+    assert_eq!(row.state, RowState::Editable);
+    assert!(row.description.is_some());
+
+    model.update(Message::AppLogRetentionEdited(" 30 ".to_owned()));
+    model.update(Message::AppLogRetentionSubmitted);
+    assert_eq!(find(&model, RowId::AppLogRetention).value, "30 days");
+    assert_eq!(
+        SettingsModel::load(dir.path())
+            .effective()
+            .app_log_retention_days,
+        Some(30),
+        "the value is saved"
+    );
+
+    for bad in ["many", "-1", "2.5", "3651", "1 day"] {
+        model.update(Message::AppLogRetentionEdited(bad.to_owned()));
+        model.update(Message::AppLogRetentionSubmitted);
+        let row = find(&model, RowId::AppLogRetention);
+        assert_eq!(row.value, "30 days", "{bad:?} changes nothing");
+        assert_eq!(
+            row.status,
+            Some(strings::NOTE_SESSION_LOG_RETENTION_INVALID),
+            "{bad:?}"
+        );
+    }
+
+    for off in ["", "0"] {
+        model.update(Message::AppLogRetentionEdited(off.to_owned()));
+        model.update(Message::AppLogRetentionSubmitted);
+        assert_eq!(model.effective().app_log_retention_days, None, "{off:?}");
+        assert_eq!(find(&model, RowId::AppLogRetention).value, "Keep all");
+        model.update(Message::AppLogRetentionEdited("5".to_owned()));
+        model.update(Message::AppLogRetentionSubmitted);
+    }
+}

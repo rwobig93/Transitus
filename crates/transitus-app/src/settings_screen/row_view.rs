@@ -437,6 +437,12 @@ impl SettingsModel {
                 Message::SessionLogRetentionEdited,
                 Message::SessionLogRetentionSubmitted,
             ),
+            (RowId::AppLogRetention, true) => self.app_retention.view(
+                strings::APP_LOG_RETENTION_PLACEHOLDER,
+                strings::SESSION_LOG_RETENTION_UNIT,
+                Message::AppLogRetentionEdited,
+                Message::AppLogRetentionSubmitted,
+            ),
             (RowId::SessionLogNameFormat, true) => {
                 let line = row![
                     style::text_field(DEFAULT_FILENAME_TEMPLATE, &self.name_format_draft)

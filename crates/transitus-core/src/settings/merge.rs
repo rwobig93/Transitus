@@ -39,7 +39,7 @@ pub const MAX_KEEPALIVE_MISS_LIMIT: u32 = 100;
 /// The most sessions the session list's history may keep, the top of the setting's range.
 pub const MAX_HISTORY_MAX: u16 = 100;
 
-/// The longest session log retention, in days.
+/// The longest session or application log retention, in days.
 pub const MAX_SESSION_LOG_RETENTION_DAYS: u16 = 3650;
 
 /// Resolves one field's effective value and lock state against
@@ -99,6 +99,9 @@ pub struct EffectiveSettings {
     /// Days after which start-up deletes old session logs, clamped to 1-[`MAX_SESSION_LOG_RETENTION_DAYS`];
     /// `None` (a stored `0` too) keeps them. Only the user sets it.
     pub session_log_retention_days: Option<u16>,
+    /// Days after which start-up deletes old application logs, clamped to 1-[`MAX_SESSION_LOG_RETENTION_DAYS`];
+    /// `None` (a stored `0` too) keeps them. Only the user sets it.
+    pub app_log_retention_days: Option<u16>,
     /// The session log file name format, trimmed; `None` (an empty one too) is the default. Only
     /// the user sets it.
     pub session_log_name_format: Option<String>,
@@ -495,6 +498,9 @@ pub fn resolve_settings(
         .session_log_retention_days
         .filter(|days| *days != 0)
         .map(|days| days.min(MAX_SESSION_LOG_RETENTION_DAYS));
+    let app_log_retention_days = Some(user.unwrap_or(default).app_log_retention_days)
+        .filter(|days| *days != 0)
+        .map(|days| days.min(MAX_SESSION_LOG_RETENTION_DAYS));
     let (min_idle, max_idle) = VAULT_IDLE_LOCK_MINUTES;
     let user_idle_lock_minutes = user
         .unwrap_or(default)
@@ -530,6 +536,7 @@ pub fn resolve_settings(
             update_mode,
             session_logging_default,
             session_log_retention_days,
+            app_log_retention_days,
             session_log_name_format: user
                 .and_then(|u| u.session_log_name_format.as_deref())
                 .map(str::trim)
@@ -669,6 +676,7 @@ mod tests {
             mark_downloads: false,
             session_logging_default: true,
             session_log_retention_days: None,
+            app_log_retention_days: UserSettings::DEFAULT_APP_LOG_RETENTION_DAYS,
             session_log_name_format: None,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
@@ -770,6 +778,33 @@ mod tests {
                 .session_log_retention_days,
             None
         );
+    }
+
+    #[test]
+    fn the_app_log_retention_defaults_to_14_days_and_is_clamped_to_1_to_3650_days() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let resolve = |days| {
+            let user = UserSettings {
+                app_log_retention_days: days,
+                ..UserSettings::default()
+            };
+            resolve_settings(&policy, Some(&user), &default)
+                .0
+                .app_log_retention_days
+        };
+
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .app_log_retention_days,
+            Some(14)
+        );
+        assert_eq!(resolve(0), None, "0 keeps every log");
+        assert_eq!(resolve(1), Some(1));
+        assert_eq!(resolve(3650), Some(3650));
+        assert_eq!(resolve(3651), Some(3650));
+        assert_eq!(resolve(u16::MAX), Some(3650));
     }
 
     #[test]

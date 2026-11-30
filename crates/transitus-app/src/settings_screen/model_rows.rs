@@ -41,6 +41,7 @@ impl SettingsModel {
             | RowId::ConnectBarChord
             | RowId::WindowMemory
             | RowId::SessionLogRetention
+            | RowId::AppLogRetention
             | RowId::UiFontFamily
             | RowId::UiFontSize
             | RowId::TerminalFontFamily
@@ -178,6 +179,15 @@ impl SettingsModel {
                 strings::session_log_retention_label(self.effective.session_log_retention_days),
                 self.row_state(RowId::SessionLogRetention),
                 self.retention
+                    .invalid
+                    .then_some(strings::NOTE_SESSION_LOG_RETENTION_INVALID),
+            )))
+            .chain(std::iter::once(Row::new(
+                RowId::AppLogRetention,
+                strings::LABEL_APP_LOG_RETENTION,
+                strings::app_log_retention_label(self.effective.app_log_retention_days),
+                self.row_state(RowId::AppLogRetention),
+                self.app_retention
                     .invalid
                     .then_some(strings::NOTE_SESSION_LOG_RETENTION_INVALID),
             )))

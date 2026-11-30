@@ -108,6 +108,10 @@ pub struct UserSettings {
     /// stored `0` means off and resolution clamps it to [`crate::settings::MAX_SESSION_LOG_RETENTION_DAYS`].
     #[serde(default)]
     pub session_log_retention_days: Option<u16>,
+    /// Days after which start-up deletes old application log files; `0` keeps them all. No admin
+    /// policy governs it, and resolution clamps it to [`crate::settings::MAX_SESSION_LOG_RETENTION_DAYS`].
+    #[serde(default = "default_app_log_retention_days")]
+    pub app_log_retention_days: u16,
     /// The session log file name format (`{date}_{session}.log` style); `None` keeps the
     /// default. Only the user sets it; the settings screen checks it before saving, and a log
     /// whose name it cannot form falls back to the default.
@@ -248,6 +252,11 @@ fn default_collapse_session_list_on_open() -> bool {
     true
 }
 
+/// The serde default of [`UserSettings::app_log_retention_days`].
+fn default_app_log_retention_days() -> u16 {
+    UserSettings::DEFAULT_APP_LOG_RETENTION_DAYS
+}
+
 /// The serde default of [`UserSettings::history_max`].
 fn default_history_max() -> u16 {
     UserSettings::DEFAULT_HISTORY_MAX
@@ -298,6 +307,9 @@ impl UserSettings {
 
     /// The default of [`UserSettings::history_max`].
     pub const DEFAULT_HISTORY_MAX: u16 = 20;
+
+    /// The default of [`UserSettings::app_log_retention_days`].
+    pub const DEFAULT_APP_LOG_RETENTION_DAYS: u16 = 14;
 }
 
 impl Default for UserSettings {
@@ -322,6 +334,7 @@ impl Default for UserSettings {
             mark_downloads: default_mark_downloads(),
             session_logging_default: false,
             session_log_retention_days: None,
+            app_log_retention_days: UserSettings::DEFAULT_APP_LOG_RETENTION_DAYS,
             session_log_name_format: None,
             osc52_policy: Osc52Policy::default(),
             local_api_enabled: true,
@@ -670,6 +683,44 @@ mod tests {
         std::fs::write(&path, old).expect("write");
         let loaded = store.load().expect("an old file loads").into_value();
         assert_eq!(loaded.session_log_retention_days, None);
+    }
+
+    /// The app log retention is 14 days for a file written before it existed, and a stored value
+    /// (0 included) survives a save and load.
+    #[test]
+    fn the_app_log_retention_loads_14_days_when_absent_and_keeps_a_stored_value() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+        assert_eq!(UserSettings::default().app_log_retention_days, 14);
+
+        for days in [0, 30] {
+            store
+                .save(&UserSettings {
+                    app_log_retention_days: days,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            assert_eq!(
+                store
+                    .load()
+                    .expect("load")
+                    .into_value()
+                    .app_log_retention_days,
+                days
+            );
+        }
+
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| !line.starts_with("app_log_retention_days"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.app_log_retention_days, 14);
     }
 
     /// The session log name format is absent from a default file, loads as `None` when missing
@@ -1652,6 +1703,7 @@ mod tests {
             mark_downloads: false,
             session_logging_default: true,
             session_log_retention_days: None,
+            app_log_retention_days: UserSettings::DEFAULT_APP_LOG_RETENTION_DAYS,
             session_log_name_format: Some("{date}_{host}.log".to_owned()),
             osc52_policy: Osc52Policy::Prompt,
             local_api_enabled: true,
@@ -1737,6 +1789,7 @@ mod tests {
             mark_downloads: false,
             session_logging_default: true,
             session_log_retention_days: None,
+            app_log_retention_days: UserSettings::DEFAULT_APP_LOG_RETENTION_DAYS,
             session_log_name_format: None,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,

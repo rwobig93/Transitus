@@ -174,6 +174,7 @@ impl SettingsSection {
                 rows: &[
                     RowId::LogLevel,
                     RowId::SessionLogRetention,
+                    RowId::AppLogRetention,
                     RowId::SessionLogNameFormat,
                 ],
                 keywords: strings::KEYWORDS_LOGGING,

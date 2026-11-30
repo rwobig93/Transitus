@@ -400,6 +400,21 @@ impl SettingsModel {
                     None => return Ok(None),
                 }
             }
+            Message::AppLogRetentionEdited(draft) => {
+                if self.is_editable(RowId::AppLogRetention) {
+                    self.app_retention.edit(draft);
+                }
+                return Ok(None);
+            }
+            Message::AppLogRetentionSubmitted => {
+                if !self.is_editable(RowId::AppLogRetention) {
+                    return Ok(None);
+                }
+                match self.app_retention.submit(RetentionDays::parse) {
+                    Some(value) => Edit::AppLogRetention(value),
+                    None => return Ok(None),
+                }
+            }
             Message::SessionLogNameFormatEdited(draft) => {
                 if self.is_editable(RowId::SessionLogNameFormat) {
                     self.name_format_draft = draft;
@@ -612,6 +627,8 @@ impl SettingsModel {
         self.script_library_draft = path_text(effective.script_library_dir.as_deref());
         self.retention
             .reset(RetentionDays::text(effective.session_log_retention_days));
+        self.app_retention
+            .reset(RetentionDays::text(effective.app_log_retention_days));
         self.name_format_draft = effective
             .session_log_name_format
             .clone()

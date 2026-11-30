@@ -73,6 +73,8 @@ pub enum RowId {
     HostKeyLegacy,
     /// Days after which start-up deletes old session logs.
     SessionLogRetention,
+    /// Days after which start-up deletes old application logs.
+    AppLogRetention,
     /// System or custom app-wide proxy.
     ProxyMode,
     /// The rows below are listed only while the proxy is custom.
@@ -307,6 +309,7 @@ impl RowId {
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
             Self::HostKeyLegacy => strings::DESC_HOST_KEY_LEGACY,
             Self::SessionLogRetention => strings::DESC_SESSION_LOG_RETENTION,
+            Self::AppLogRetention => strings::DESC_APP_LOG_RETENTION,
             Self::SessionLogNameFormat => strings::DESC_SESSION_LOG_NAME_FORMAT,
             Self::ProxyMode => strings::DESC_PROXY_MODE,
             Self::ProxyKind => strings::DESC_PROXY_KIND,

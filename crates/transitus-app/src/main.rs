@@ -75,11 +75,11 @@ use std::process::ExitCode;
 
 use console::{ConsoleFlags, GpuLossGuard, PanicReport, ParentConsole, StartupFailure};
 use transitus_core::build_info::VersionFlag;
-use transitus_core::logging::{self, GraphicsSignals};
+use transitus_core::logging::{self, AppLogRetention, GraphicsSignals};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel, PolicyIssue, SettingsError,
-    TypographySettings,
+    TypographySettings, UserSettings,
 };
 use transitus_gpu_recovery::backend::{BackendChoice, BackendPlan};
 
@@ -112,6 +112,17 @@ fn startup_log_level(
             |(effective, _locked, _issues)| effective.log_level,
         )
         .to_tracing_level()
+}
+
+/// The app log retention to start with: the effective one, or the default when the settings cannot
+/// be loaded.
+fn startup_app_log_retention(
+    loaded: &Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
+) -> AppLogRetention {
+    AppLogRetention::new(loaded.as_ref().map_or(
+        UserSettings::DEFAULT_APP_LOG_RETENTION_DAYS,
+        |(effective, _locked, _issues)| effective.app_log_retention_days.unwrap_or(0),
+    ))
 }
 
 /// The graphics backend to start with: the effective one (admin policy over user over default),
@@ -178,6 +189,7 @@ fn run() -> ExitCode {
     let loaded = settings::load_effective(paths.config_dir());
     let startup_backend = startup_graphics_backend(&loaded);
     let startup_typography = startup_typography(&loaded);
+    let app_log_retention = startup_app_log_retention(&loaded);
     let startup_level = startup_log_level(loaded);
     let (_log_guard, graphics, log) = match logging::init(paths.log_dir(), startup_level) {
         Ok((guard, handle)) => (Some(guard), handle.graphics(), Some(handle)),
@@ -186,6 +198,11 @@ fn run() -> ExitCode {
             (None, GraphicsSignals::default(), None)
         }
     };
+
+    match app_log_retention.sweep_now(paths.log_dir()) {
+        Ok(deleted) => tracing::info!(deleted, "old application logs removed"),
+        Err(err) => tracing::warn!(error = %err, "old application logs could not be removed"),
+    }
 
     for dir in paths.writable_by_others() {
         tracing::warn!(

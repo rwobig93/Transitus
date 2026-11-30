@@ -97,6 +97,8 @@ pub enum RowId {
     BuiltinScriptRuns,
     /// The graphics backend the renderer tries first.
     GraphicsBackend,
+    /// Whether the window connects to X11 on Linux so its position is remembered.
+    UseX11,
     /// The level of the application log, applied as it is chosen.
     LogLevel,
     /// Whether every script trigger is paused.
@@ -276,6 +278,7 @@ impl RowId {
             Self::BuiltinScripts => strings::DESC_BUILTIN_SCRIPTS,
             Self::BuiltinScriptRuns => strings::DESC_BUILTIN_RUNS,
             Self::GraphicsBackend => strings::DESC_GRAPHICS_BACKEND,
+            Self::UseX11 => strings::DESC_USE_X11,
             Self::LogLevel => strings::DESC_LOG_LEVEL,
             Self::PauseScriptTriggers => strings::DESC_PAUSE_TRIGGERS,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,

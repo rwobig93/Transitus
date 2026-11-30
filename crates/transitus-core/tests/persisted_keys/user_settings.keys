@@ -54,5 +54,6 @@ typography.ui_font_size
 update_checks
 update_mode
 update_mode.mode
+use_x11
 vault_idle_lock_minutes
 window_mode

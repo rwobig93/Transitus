@@ -207,6 +207,7 @@ impl SettingsModel {
         let edit = match message {
             Message::HistoryClearOnExitToggled(on) => Edit::HistoryClearOnExit(on),
             Message::MarkDownloadsToggled(on) => Edit::MarkDownloads(on),
+            Message::UseX11Toggled(on) => Edit::UseX11(on),
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
             Message::WindowMemoryToggled(kind, remembered) => Edit::WindowMemory(kind, remembered),
             Message::WindowMemoryAll(remembered) => {

@@ -82,6 +82,8 @@ use transitus_core::settings::{
     TypographySettings, UserSettings,
 };
 use transitus_gpu_recovery::backend::{BackendChoice, BackendPlan};
+#[cfg(target_os = "linux")]
+use transitus_gpu_recovery::display::{DisplayBackend, DisplayEnv};
 
 /// The renderer's choice for a setting.
 fn backend_choice(setting: GraphicsBackend) -> BackendChoice {
@@ -136,6 +138,15 @@ fn startup_graphics_backend(
     )
 }
 
+/// Whether the user asked for an X11 connection on Linux; off when the settings cannot be loaded.
+fn startup_use_x11(
+    loaded: &Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
+) -> bool {
+    loaded
+        .as_ref()
+        .is_ok_and(|(effective, _locked, _issues)| effective.use_x11)
+}
+
 /// The typography to start with: the effective one, or the defaults when the settings cannot be
 /// loaded.
 fn startup_typography(
@@ -188,6 +199,7 @@ fn run() -> ExitCode {
     // Keep the guard alive: it flushes buffered log lines when dropped.
     let loaded = settings::load_effective(paths.config_dir());
     let startup_backend = startup_graphics_backend(&loaded);
+    let use_x11 = startup_use_x11(&loaded);
     let startup_typography = startup_typography(&loaded);
     let app_log_retention = startup_app_log_retention(&loaded);
     let startup_level = startup_log_level(loaded);
@@ -212,12 +224,27 @@ fn run() -> ExitCode {
     }
 
     #[cfg(target_os = "linux")]
-    tracing::debug!(
-        session_type = ?std::env::var_os("XDG_SESSION_TYPE"),
-        wayland_display = ?std::env::var_os("WAYLAND_DISPLAY"),
-        display = ?std::env::var_os("DISPLAY"),
-        "display session"
-    );
+    {
+        let env = DisplayEnv::capture();
+        let selection = DisplayBackend::select(use_x11, env);
+        if selection.x11_unavailable {
+            tracing::warn!(
+                "Use X11 is on but DISPLAY is not set; keeping the default display backend"
+            );
+        }
+        selection.backend.set_global();
+        tracing::info!(
+            session_type = ?std::env::var_os("XDG_SESSION_TYPE"),
+            wayland_display = ?std::env::var_os("WAYLAND_DISPLAY"),
+            wayland_socket_set = env.wayland_socket,
+            display = ?std::env::var_os("DISPLAY"),
+            use_x11,
+            display_backend = selection.backend.describe(env),
+            "display session"
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = use_x11;
 
     // An e2e hooks build (never a release package) warns at every start and offers the
     // headless update driver, which runs before this start is counted for a pending update.
@@ -310,6 +337,22 @@ mod tests {
         let loaded = resolved(&policy, LogLevel::Trace);
 
         assert_eq!(startup_log_level(loaded), tracing::Level::ERROR);
+    }
+
+    #[test]
+    fn startup_use_x11_follows_the_user_setting_and_is_off_on_a_settings_error() {
+        let user = UserSettings {
+            use_x11: true,
+            ..UserSettings::default()
+        };
+        let (effective, locked) = resolve_settings(
+            &AdminPolicy::default(),
+            Some(&user),
+            &UserSettings::default(),
+        );
+        assert!(startup_use_x11(&Ok((effective, locked, Vec::new()))));
+        let failed = Err(SettingsError::Io(std::io::Error::other("unreadable")));
+        assert!(!startup_use_x11(&failed));
     }
 
     #[test]

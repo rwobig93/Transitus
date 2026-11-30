@@ -205,6 +205,7 @@ pub enum Message {
     HistoryMaxSubmitted,
     HistoryClearOnExitToggled(bool),
     MarkDownloadsToggled(bool),
+    UseX11Toggled(bool),
     /// Saved at once; the app applies it to every window (`ConnectBarChordSetting::set_global`).
     ConnectBarChordSelected(ConnectBarChord),
     /// A window kind's switch; saved at once and applied by `WindowModes::set_window_memory`.

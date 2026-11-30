@@ -11,6 +11,7 @@
 //! poisoning: a panic while a record is written must not stop later reports.
 
 pub mod backend;
+pub mod display;
 pub mod policy;
 
 use std::panic::{self, AssertUnwindSafe};

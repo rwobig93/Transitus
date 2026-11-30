@@ -186,6 +186,12 @@ pub struct UserSettings {
     /// value this build does not know, loads as [`GraphicsBackend::Auto`].
     #[serde(default)]
     pub graphics_backend: GraphicsBackend,
+    /// Whether the window connects to X11 (XWayland on a Wayland session) on Linux, so the
+    /// window position is saved and restored; applies from the next start and is ignored on other
+    /// systems. Off by default. No admin policy governs it. A file written without it loads as
+    /// off.
+    #[serde(default)]
+    pub use_x11: bool,
     /// The interface and terminal fonts and how the terminal draws text. A file written without
     /// it loads the values the app drew before; no admin policy governs it.
     #[serde(default)]
@@ -353,6 +359,7 @@ impl Default for UserSettings {
             windows_not_remembered: BTreeSet::new(),
             allow_builtin_script_runs: default_allow_builtin_script_runs(),
             graphics_backend: GraphicsBackend::default(),
+            use_x11: false,
             typography: TypographySettings::default(),
             mouse: MouseSettings::default(),
             schema_version: Self::SCHEMA_VERSION,
@@ -1576,6 +1583,38 @@ mod tests {
     }
 
     #[test]
+    fn use_x11_is_off_by_default_persists_and_loads_off_from_an_old_file() {
+        assert!(!UserSettings::default().use_x11);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                use_x11: true,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("use_x11 = true"), "{text}");
+        assert!(store.load().expect("load").into_value().use_x11);
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("use_x11"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        assert!(
+            !store
+                .load()
+                .expect("an old file loads")
+                .into_value()
+                .use_x11
+        );
+    }
+
+    #[test]
     fn the_history_settings_default_to_20_and_clear_on_exit_persist_and_load_from_an_old_file() {
         let defaults = UserSettings::default();
         assert_eq!(defaults.history_max, 20);
@@ -1740,6 +1779,7 @@ mod tests {
             windows_not_remembered: BTreeSet::from(["settings".to_owned(), "later".to_owned()]),
             allow_builtin_script_runs: false,
             graphics_backend: GraphicsBackend::Vulkan,
+            use_x11: true,
             typography: TypographySettings::default(),
             mouse: MouseSettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
@@ -1826,6 +1866,7 @@ mod tests {
             windows_not_remembered: BTreeSet::new(),
             allow_builtin_script_runs: false,
             graphics_backend: GraphicsBackend::Software,
+            use_x11: false,
             typography: TypographySettings::default(),
             mouse: MouseSettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,

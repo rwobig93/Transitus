@@ -229,6 +229,8 @@ pub struct EffectiveSettings {
     pub allow_builtin_script_runs: bool,
     /// The graphics backend the renderer tries first, from the next start.
     pub graphics_backend: GraphicsBackend,
+    /// Whether the window connects to X11 on Linux, from the next start; only the user sets it.
+    pub use_x11: bool,
     /// The typography values, clamped to their ranges; only the user sets them.
     pub typography: TypographySettings,
     /// The mouse and scrolling values, clamped to their ranges; only the user sets them.
@@ -593,6 +595,7 @@ pub fn resolve_settings(
             windows_not_remembered: user.unwrap_or(default).windows_not_remembered.clone(),
             allow_builtin_script_runs: user.unwrap_or(default).allow_builtin_script_runs,
             graphics_backend,
+            use_x11: user.unwrap_or(default).use_x11,
             typography: user.unwrap_or(default).typography.clamped(),
             mouse: user.unwrap_or(default).mouse.clamped(),
         },
@@ -713,6 +716,7 @@ mod tests {
             windows_not_remembered: BTreeSet::from(["profiles".to_owned()]),
             allow_builtin_script_runs: false,
             graphics_backend: GraphicsBackend::Vulkan,
+            use_x11: true,
             typography: TypographySettings::default(),
             mouse: MouseSettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,

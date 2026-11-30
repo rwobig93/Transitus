@@ -78,9 +78,22 @@ where
     let settings = program.settings();
     let window_settings = program.window();
 
-    let event_loop = EventLoop::with_user_event()
-        .build()
-        .expect("Create event loop");
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "x11")),
+        allow(unused_mut)
+    )]
+    let mut event_loop_builder =EventLoop::with_user_event();
+
+    #[cfg(all(target_os = "linux", feature = "x11"))]
+    if transitus_gpu_recovery::display::DisplayBackend::global()
+        == transitus_gpu_recovery::display::DisplayBackend::X11
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+
+        let _ = event_loop_builder.with_x11();
+    }
+
+    let event_loop = event_loop_builder.build().expect("Create event loop");
 
     let graphics_settings = settings.clone().into();
     let display_handle = event_loop.owned_display_handle();

@@ -30,6 +30,9 @@
 #     new one: one swapchain per native window) and `Window::rebuild_graphics`
 #   - src/lib.rs window creation: the "Window attributes" line is a compact `log::debug!` line
 #     without the window icon instead of a pretty-printed INFO dump
+#   - src/lib.rs `run`: on Linux the event loop is built with winit's `with_x11()` when
+#     `transitus_gpu_recovery::display::DisplayBackend::global()` is X11 (the opt-in "Use X11"
+#     setting; Wayland gives windows no position), instead of winit's Wayland-first order
 #   - this file: the `transitus-gpu-recovery` dependency; `deprecated = "allow"` (upstream
 #     calls the `try_next` the locked futures-channel deprecates); this header replaces cargo's
 #     generated one

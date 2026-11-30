@@ -66,6 +66,7 @@ impl SettingsSection {
                         RowId::TooltipDelay,
                         RowId::ConnectBarChord,
                         RowId::GraphicsBackend,
+                        RowId::UseX11,
                     ],
                     keywords: "",
                 },

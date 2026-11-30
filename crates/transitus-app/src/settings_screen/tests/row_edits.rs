@@ -483,6 +483,23 @@ fn the_mark_downloads_row_is_on_by_default_saves_and_no_policy_locks_it() {
 }
 
 #[test]
+fn the_use_x11_row_is_off_by_default_saves_and_no_policy_locks_it() {
+    let (mut model, dir) = saving_model();
+    assert_eq!(find(&model, RowId::UseX11).value, "Off");
+    assert_eq!(find(&model, RowId::UseX11).state, RowState::Editable);
+    assert!(find(&model, RowId::UseX11).description.is_some());
+
+    model.update(Message::UseX11Toggled(true));
+
+    assert!(model.effective().use_x11);
+    assert_eq!(find(&model, RowId::UseX11).value, "On");
+    assert!(
+        SettingsModel::load(dir.path()).effective().use_x11,
+        "reached the disk"
+    );
+}
+
+#[test]
 fn the_history_rows_save_the_size_and_the_switch_and_no_policy_locks_them() {
     let (mut model, dir) = saving_model();
     assert_eq!(find(&model, RowId::HistoryMax).value, "20 sessions");
@@ -853,6 +870,7 @@ fn each_info_icon_is_named_by_its_rows_description() {
             strings::DESC_TOOLTIP_DELAY,
             strings::DESC_CONNECT_BAR_CHORD,
             strings::DESC_GRAPHICS_BACKEND,
+            strings::DESC_USE_X11,
             strings::DESC_WINDOW_MEMORY,
             strings::DESC_UI_FONT_FAMILY,
             strings::DESC_UI_FONT_SIZE,

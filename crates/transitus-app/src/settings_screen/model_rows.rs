@@ -38,6 +38,7 @@ impl SettingsModel {
             | RowId::HistoryMax
             | RowId::HistoryClearOnExit
             | RowId::MarkDownloads
+            | RowId::UseX11
             | RowId::ConnectBarChord
             | RowId::WindowMemory
             | RowId::SessionLogRetention
@@ -410,6 +411,12 @@ impl SettingsModel {
                     self.row_state(RowId::GraphicsBackend),
                     strings::LOCKED_BY_POLICY,
                 ),
+            ),
+            row(
+                RowId::UseX11,
+                strings::LABEL_USE_X11,
+                strings::on_off_label(self.effective.use_x11).to_owned(),
+                Self::status_for(self.row_state(RowId::UseX11), strings::LOCKED_BY_POLICY),
             ),
             row(
                 RowId::LogLevel,

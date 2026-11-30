@@ -1078,6 +1078,9 @@ pub fn result_window_label(setting: transitus_core::settings::ResultWindowSettin
 }
 pub const LABEL_GRAPHICS_BACKEND: &str = "Graphics backend";
 pub const DESC_GRAPHICS_BACKEND: &str = "The renderer Transitus draws with. Pick one or Software to work around a driver problem. Applies after a restart";
+pub const LABEL_USE_X11: &str = "Use X11 on Linux";
+pub const USE_X11_ENABLE: &str = "Connect to X11 so window positions are restored";
+pub const DESC_USE_X11: &str = "Linux only. Wayland gives apps no window position, so Transitus restores only the size there. On connects through X11 (XWayland) instead, which restores the position too. Applies after a restart";
 pub const NOTE_GRAPHICS_RESTART: &str = "Takes effect after a restart";
 pub const NOTE_FONT_RESTART: &str = NOTE_GRAPHICS_RESTART;
 pub const SECTION_TYPOGRAPHY: &str = "Typography";

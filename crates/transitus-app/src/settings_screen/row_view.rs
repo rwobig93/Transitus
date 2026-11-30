@@ -198,6 +198,10 @@ impl SettingsModel {
                 strings::graphics_backend_label,
                 Message::GraphicsBackendSelected,
             ),
+            (RowId::UseX11, true) => key_check(self.effective.use_x11)
+                .label(strings::USE_X11_ENABLE)
+                .on_toggle(Message::UseX11Toggled)
+                .into(),
             (RowId::LogLevel, true) => enum_select(
                 LOG_LEVELS,
                 self.effective.log_level,

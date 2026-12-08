@@ -208,7 +208,7 @@ async fn a_locked_vault_is_asked_to_unlock_once_before_the_username_prompt() {
     // Skipped (still locked): no second ask, the prompt instead.
     assert!(matches!(
         h.sessions.resolve_username(vault.spec(), true),
-        Resolution::Prompt(_)
+        Resolution::Prompt(..)
     ));
     answer_unlock(&mut h, vault.spec());
     assert!(h.sessions.has_prompt(), "skipped: the username prompt");
@@ -232,7 +232,7 @@ async fn a_locked_vault_nobody_can_unlock_goes_straight_to_the_prompt() {
     h.sessions.vault = vault.lock.vault_slot();
     assert!(matches!(
         h.sessions.resolve_username(vault.spec(), false),
-        Resolution::Prompt(_)
+        Resolution::Prompt(..)
     ));
 
     let mut h = harness();
@@ -241,7 +241,7 @@ async fn a_locked_vault_nobody_can_unlock_goes_straight_to_the_prompt() {
         matches!(
             h.sessions
                 .resolve_username(vault.spec().unattended(), false),
-            Resolution::Prompt(_)
+            Resolution::Prompt(..)
         ),
         "a connect for automation never opens the unlock dialog"
     );
@@ -257,7 +257,7 @@ async fn a_vault_created_after_the_registry_opened_supplies_the_username() {
 
     assert!(matches!(
         h.sessions.resolve_username(created.spec(), false),
-        Resolution::Prompt(_)
+        Resolution::Prompt(..)
     ));
     let (vault, unlock) = h.sessions.vault_access(&created.spec());
     assert!(vault.is_none());

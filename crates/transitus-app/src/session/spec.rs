@@ -38,7 +38,9 @@
 //!    else the default profile's;
 //! 2. the username of the session's vault credential ([`CredentialUsername`]), read at each
 //!    connect so an edit of the credential applies to the next one;
-//! 3. a name typed earlier this run for the same session key (in memory, never saved);
+//! 3. a name typed earlier this run for the same session key (in memory, never saved), used
+//!    silently only when the session has a credential; without one the connect still shows the
+//!    sign-in prompt with the name filled in, and no password is ever kept;
 //! 4. the username prompt (SSH, SSH jump hosts of Telnet) or an empty account field (RDP).
 //!    VNC jump hosts use the local user's name instead, the VNC destination none.
 //!

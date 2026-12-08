@@ -59,6 +59,7 @@ mod keepalive;
 mod knock;
 mod live_forwards;
 mod local_shell;
+mod no_credential_prompt;
 mod policy_refresh;
 mod policy_tightened;
 mod prompt_origin;
@@ -1555,12 +1556,12 @@ async fn ssh_without_a_username_asks_for_one_first_and_remembers_it() {
         Some("carol")
     );
 
-    // The second connect of the same session does not ask again.
+    // Without a credential the second connect of the same session asks again.
     let _ = h
         .sessions
         .connect_spec(spec, None, &h.effective, &h.locked, &mut h.windows);
-    assert_eq!(h.sessions.tabs().count(), 2);
-    assert!(!h.sessions.has_prompt());
+    assert_eq!(h.sessions.tabs().count(), 1);
+    assert!(h.sessions.has_prompt());
 }
 
 /// The user name `resolution` connects with, `None` when it asks instead.
@@ -1594,10 +1595,12 @@ async fn only_a_typed_name_is_remembered_and_a_stored_one_drops_it() {
         ready_username(h.sessions.resolve_username(typed, true)),
         Some("bob".to_owned())
     );
-    assert_eq!(
-        ready_username(h.sessions.resolve_username(bare.clone(), true)),
-        Some("bob".to_owned()),
-        "a typed name is remembered"
+    assert!(
+        matches!(
+            h.sessions.resolve_username(bare.clone(), true),
+            super::Resolution::Prompt(_, Some(name)) if name == "bob"
+        ),
+        "a typed name is remembered, and only fills the prompt"
     );
 
     assert_eq!(

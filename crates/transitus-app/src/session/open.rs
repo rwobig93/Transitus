@@ -182,8 +182,9 @@ impl Sessions {
         let spec = match self.resolve_username(spec, asked_unlock) {
             Resolution::Ready(spec) => spec,
             Resolution::AskUnlock(spec, hub) => return Self::ask_unlock(spec, tab, hub, false),
-            Resolution::Prompt(spec) => {
-                let outcome = self.prompts.ask_username(spec, default_username(), tab);
+            Resolution::Prompt(spec, prefill) => {
+                let suggestion = prefill.unwrap_or_else(default_username);
+                let outcome = self.prompts.ask_username(spec, suggestion, tab);
                 return self.focus(outcome);
             }
         };
@@ -238,9 +239,13 @@ impl Sessions {
             }
             CredentialUsername::Locked | CredentialUsername::Absent => {}
         }
-        match self.usernames.get(&key) {
-            Some(name) => Resolution::Ready(spec.with_typed_username(name.clone())),
-            None => Resolution::Prompt(spec),
+        let remembered = self.usernames.get(&key).cloned();
+        match remembered {
+            // Without a credential nothing is signed in silently: the remembered name only
+            // fills the prompt.
+            Some(name) if spec.credential().is_none() => Resolution::Prompt(spec, Some(name)),
+            Some(name) => Resolution::Ready(spec.with_typed_username(name)),
+            None => Resolution::Prompt(spec, None),
         }
     }
 
@@ -840,10 +845,10 @@ impl Sessions {
         Some(
             match (self.resolve_username(spec, true), current.username()) {
                 (Resolution::Ready(spec), _) => spec,
-                (Resolution::AskUnlock(spec, _) | Resolution::Prompt(spec), Some(name)) => {
+                (Resolution::AskUnlock(spec, _) | Resolution::Prompt(spec, _), Some(name)) => {
                     spec.with_username(name)
                 }
-                (Resolution::AskUnlock(..) | Resolution::Prompt(_), None) => current.clone(),
+                (Resolution::AskUnlock(..) | Resolution::Prompt(..), None) => current.clone(),
             },
         )
     }

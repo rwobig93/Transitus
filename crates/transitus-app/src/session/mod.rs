@@ -284,8 +284,9 @@ enum Resolution {
     Ready(ConnectSpec),
     /// The credential's username is behind the locked vault: ask to unlock it first.
     AskUnlock(ConnectSpec, UnlockHub),
-    /// Nothing supplies a username: ask the user.
-    Prompt(ConnectSpec),
+    /// Ask the user to sign in, the username field filled with the name (when there is one) a
+    /// session without a credential remembers from earlier this run.
+    Prompt(ConnectSpec, Option<String>),
 }
 
 /// An SFTP or SCP session whose username is known, for the file-manager tabs (`files`) to open:

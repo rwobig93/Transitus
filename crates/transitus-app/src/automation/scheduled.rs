@@ -8,7 +8,7 @@
 //! edited elsewhere since) is dropped, and the list is read again.
 
 use transitus_core::model::{
-    LoadedSettings, ScriptIdentity, ScriptSettings, ScriptTriggers, TriggerSpec,
+    LoadedSettings, ScriptIdentity, ScriptSettings, ScriptTriggers, SettingsStamp, TriggerSpec,
 };
 
 /// One scheduled trigger of one script.
@@ -54,6 +54,11 @@ pub struct ScheduledTriggers {
 impl ScheduledTriggers {
     pub fn new(settings: ScriptSettings) -> Self {
         Self { settings }
+    }
+
+    /// The state of the settings file now; a metadata read only.
+    pub fn stamp(&self) -> SettingsStamp {
+        self.settings.stamp()
     }
 
     /// Every scheduled trigger now.
@@ -193,6 +198,19 @@ mod tests {
         let listed = lab.triggers().read().expect("read");
         let positions: Vec<usize> = listed.iter().map(|trigger| trigger.index).collect();
         assert_eq!(positions, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_stamp_changes_when_the_settings_are_saved_and_not_otherwise() {
+        let lab = Lab::new();
+        let before = lab.triggers().stamp();
+        assert_eq!(lab.triggers().stamp(), before);
+
+        lab.save("a.lua", &[daily(8)]);
+
+        let saved = lab.triggers().stamp();
+        assert_ne!(saved, before);
+        assert_eq!(lab.triggers().stamp(), saved);
     }
 
     #[test]

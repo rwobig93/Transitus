@@ -447,6 +447,7 @@ pub struct App {
     glow: updates::GlowPulse,
     /// When the consent file is looked at for the Settings list, and what was read last.
     allowed_scripts_watch: automation::allowed_scripts::ConsentWatch,
+    scheduled_watch: automation::allowed_scripts::FileWatch<transitus_core::model::SettingsStamp>,
     /// Whether the Settings list of scheduled triggers must be read again: set while the window
     /// is closed and whenever the saved triggers changed.
     scheduled_stale: bool,
@@ -625,12 +626,19 @@ impl App {
             self.scheduled_stale = true;
             return Task::none();
         }
-        if !self.scheduled_stale {
-            return Task::none();
-        }
         let Some(scheduled) = self.automation.scheduled_triggers() else {
             return Task::none();
         };
+        if !self.scheduled_stale
+            && self
+                .scheduled_watch
+                .stale(std::time::Instant::now(), || scheduled.stamp())
+        {
+            self.scheduled_stale = true;
+        }
+        if !self.scheduled_stale {
+            return Task::none();
+        }
         self.scheduled_stale = false;
         Task::perform(scheduled.read_off_thread(), Message::ScheduledTriggersRead)
     }

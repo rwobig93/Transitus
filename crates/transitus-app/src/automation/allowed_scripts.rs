@@ -26,20 +26,32 @@ pub struct AllowedScript {
 /// file.
 pub type ConsentStamp = Option<(SystemTime, u64)>;
 
-/// Decides when the Settings list needs the consent file again. The app asks after every message,
-/// so the file is looked at no more than once per [`Self::INTERVAL`].
-#[derive(Debug, Default)]
-pub struct ConsentWatch {
-    seen: Option<ConsentStamp>,
+/// Decides when a Settings list needs its file again. The app asks after every message, so the
+/// file is looked at no more than once per [`Self::INTERVAL`]. `S` is the file's stamp.
+#[derive(Debug)]
+pub struct FileWatch<S> {
+    seen: Option<S>,
     checked: Option<Instant>,
 }
 
-impl ConsentWatch {
+impl<S> Default for FileWatch<S> {
+    fn default() -> Self {
+        Self {
+            seen: None,
+            checked: None,
+        }
+    }
+}
+
+/// The watch of the consent file.
+pub type ConsentWatch = FileWatch<ConsentStamp>;
+
+impl<S: Copy + PartialEq> FileWatch<S> {
     pub const INTERVAL: Duration = Duration::from_secs(1);
 
     /// Whether the list must be read again: `stamp` is only called once the interval since the
     /// last look has passed, and the answer is yes when it differs from the one read last.
-    pub fn stale(&mut self, now: Instant, stamp: impl FnOnce() -> ConsentStamp) -> bool {
+    pub fn stale(&mut self, now: Instant, stamp: impl FnOnce() -> S) -> bool {
         if self
             .checked
             .is_some_and(|at| now.saturating_duration_since(at) < Self::INTERVAL)
@@ -235,12 +247,12 @@ mod tests {
     #[test]
     fn the_watch_looks_at_the_file_once_per_interval_and_reads_only_a_change() {
         let start = Instant::now();
-        let mut watch = ConsentWatch::default();
+        let mut watch = FileWatch::<u64>::default();
         let mut looks = 0;
-        let mut at = |watch: &mut ConsentWatch, offset: Duration, stamp: u64| {
+        let mut at = |watch: &mut FileWatch<u64>, offset: Duration, stamp: u64| {
             watch.stale(start + offset, || {
                 looks += 1;
-                Some((SystemTime::UNIX_EPOCH, stamp))
+                stamp
             })
         };
 

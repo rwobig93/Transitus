@@ -420,6 +420,7 @@ impl App {
             system_motion: SystemMotion::default(),
             glow: updates::GlowPulse::default(),
             allowed_scripts_watch: Default::default(),
+            scheduled_watch: Default::default(),
             scheduled_stale: true,
             name_click_timer: false,
             paste_reviews: PasteReviews::default(),

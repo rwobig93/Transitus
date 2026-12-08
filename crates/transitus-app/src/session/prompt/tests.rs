@@ -1099,3 +1099,156 @@ async fn rejecting_a_host_without_the_certificate_of_its_ca_needs_no_confirmatio
         HostKeyDecision::Reject { .. }
     ));
 }
+
+fn sign_in_request(password: bool, key_file: bool) -> PromptRequest {
+    PromptRequest {
+        kind: PromptKind::SignIn { password, key_file },
+        name: "Sign in".into(),
+        instructions: "Sign in as alice@router".into(),
+        ..password_request()
+    }
+}
+
+/// Asks `request` through a fresh hub and puts it on `queue`; returns the waiting answer and
+/// the prompt's id.
+async fn ask_sign_in(
+    queue: &mut PromptQueue,
+    request: PromptRequest,
+) -> (tokio::task::JoinHandle<PromptResponse>, PromptId) {
+    let (hub, mut rx) = PromptHub::new();
+    let asking = tokio::spawn(async move { hub.prompt(&request).await });
+    let event = bounded(rx.recv()).await.expect("event");
+    let HubEvent::Auth { id, .. } = &event else {
+        panic!("not an authentication prompt");
+    };
+    let id = *id;
+    queue.on_hub(event);
+    (asking, id)
+}
+
+#[tokio::test]
+async fn a_password_typed_at_the_sign_in_prompt_is_its_answer() {
+    let mut queue = PromptQueue::default();
+    let (asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
+    drop(queue.view().expect("dialog shown"));
+
+    queue.update(Message::Input(0, "hunter2".into()));
+    queue.update(Message::Submit);
+
+    let PromptResponse::Answers(answers) = bounded(asking).await.expect("task") else {
+        panic!("expected the password");
+    };
+    assert_eq!(answers[0].expose_secret(), "hunter2");
+    assert!(queue.key_history().paths().is_empty());
+}
+
+#[tokio::test]
+async fn a_key_file_chosen_at_the_sign_in_prompt_is_its_answer_and_is_remembered_without_its_passphrase()
+ {
+    let mut queue = PromptQueue::default();
+    let (asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
+
+    queue.update(Message::SignInMethod(SignInMethod::KeyFile));
+    drop(queue.view().expect("key file fields shown"));
+    queue.update(Message::KeyPath(" /keys/id_work ".into()));
+    queue.update(Message::KeyPassphrase("open sesame".into()));
+    queue.update(Message::Submit);
+
+    let PromptResponse::KeyFile(answer) = bounded(asking).await.expect("task") else {
+        panic!("expected the key file");
+    };
+    assert_eq!(answer.path, PathBuf::from("/keys/id_work"));
+    assert_eq!(
+        answer
+            .passphrase
+            .as_ref()
+            .map(|p| p.expose_secret().as_str()),
+        Some("open sesame")
+    );
+    assert_eq!(queue.key_history().paths(), ["/keys/id_work"]);
+    assert!(queue.is_empty());
+}
+
+#[tokio::test]
+async fn the_key_file_choice_waits_for_a_path_and_sends_no_empty_passphrase() {
+    let mut queue = PromptQueue::default();
+    let (asking, _) = ask_sign_in(&mut queue, sign_in_request(false, true)).await;
+
+    // Only a key is taken: the key file fields are shown from the start.
+    queue.update(Message::KeyPath("   ".into()));
+    queue.update(Message::Submit);
+    assert_eq!(queue.len(), 1, "nothing to sign in with yet");
+
+    queue.update(Message::KeyPath("/keys/id_plain".into()));
+    queue.update(Message::Submit);
+    let PromptResponse::KeyFile(answer) = bounded(asking).await.expect("task") else {
+        panic!("expected the key file");
+    };
+    assert!(answer.passphrase.is_none());
+}
+
+#[tokio::test]
+async fn a_key_picked_in_the_file_dialog_reaches_its_prompt_behind_another() {
+    let mut queue = PromptQueue::default();
+    let (first, _) = ask_sign_in(&mut queue, password_request()).await;
+    let (second, id) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
+    assert!(
+        queue
+            .key_file_request(id)
+            .is_some_and(|request| request.kind == crate::import_export::picker::PickKind::OpenFile)
+    );
+
+    queue.update(Message::KeyPicked(id, Some(PathBuf::from("/keys/picked"))));
+    queue.update(Message::Input(0, "pw".into()));
+    queue.update(Message::Submit);
+    assert!(matches!(
+        bounded(first).await.expect("task"),
+        PromptResponse::Answers(_)
+    ));
+    queue.update(Message::Submit);
+
+    let PromptResponse::KeyFile(answer) = bounded(second).await.expect("task") else {
+        panic!("the picked key switched the prompt to the key file");
+    };
+    assert_eq!(answer.path, PathBuf::from("/keys/picked"));
+    assert!(queue.key_file_request(id).is_none(), "the prompt is gone");
+}
+
+#[tokio::test]
+async fn the_key_file_used_last_is_filled_in_and_missing_ones_are_not_offered() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kept = dir.path().join("id_kept");
+    std::fs::write(&kept, b"key").expect("write");
+    let kept = kept.to_string_lossy().into_owned();
+    let mut history = KeyFileHistory::open(dir.path());
+    history.record(&kept);
+    history.record(&dir.path().join("id_gone").to_string_lossy());
+    let mut queue = PromptQueue::default();
+    queue.set_key_history(history);
+    let (asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
+
+    queue.update(Message::SignInMethod(SignInMethod::KeyFile));
+    queue.update(Message::Submit);
+
+    let PromptResponse::KeyFile(answer) = bounded(asking).await.expect("task") else {
+        panic!("expected the key file");
+    };
+    assert_eq!(
+        answer.path,
+        PathBuf::from(&kept),
+        "the existing one, not the newer missing one"
+    );
+}
+
+#[test]
+fn sign_in_messages_never_print_what_was_typed() {
+    let printed = format!(
+        "{:?} {:?}",
+        Message::KeyPassphrase("open sesame".into()),
+        Message::KeyPath("/home/alice/.ssh/id_work".into())
+    );
+    assert!(
+        !printed.contains("sesame") && !printed.contains("alice"),
+        "{printed}"
+    );
+}

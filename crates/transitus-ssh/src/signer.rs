@@ -19,6 +19,7 @@ use russh::keys::ssh_key::private::KeypairData;
 use russh::keys::ssh_key::{Algorithm, Signature};
 use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey};
 use tokio::sync::Mutex;
+use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_vault::EntryKind;
 
@@ -442,6 +443,16 @@ fn reject_security_key(text: &str) -> Result<(), SignerError> {
 }
 
 async fn load_file(path: &Path, prompt: &PassphrasePrompt<'_>) -> Result<LoadedKey, SignerError> {
+    load_key_file(path, None, prompt).await
+}
+
+/// Loads the key file at `path`, decrypting it with `passphrase` first and then asking through
+/// `prompt`; `sk-*` stubs are refused before any passphrase is asked for.
+pub(crate) async fn load_key_file(
+    path: &Path,
+    passphrase: Option<&Secret<String>>,
+    prompt: &PassphrasePrompt<'_>,
+) -> Result<LoadedKey, SignerError> {
     let bytes = keys::read_key_file(path)?;
     let text = keys::key_text(&bytes)?;
     reject_security_key(text)?;
@@ -449,7 +460,7 @@ async fn load_file(path: &Path, prompt: &PassphrasePrompt<'_>) -> Result<LoadedK
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "key file".into());
-    let key = keys::load_private_key(text, &label, None, Some(prompt)).await?;
+    let key = keys::load_private_key(text, &label, passphrase, Some(prompt)).await?;
     Ok(LoadedKey::new(key, label))
 }
 

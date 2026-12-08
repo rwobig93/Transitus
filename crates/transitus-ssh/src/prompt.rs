@@ -1,5 +1,6 @@
 //! The single UI callback every interactive auth step goes through: keyboard-interactive
-//! challenges (MFA/OTP), password prompts and private-key passphrases.
+//! challenges (MFA/OTP), password prompts, the sign-in choice of a session without a stored
+//! credential and private-key passphrases.
 //!
 //! Prompts are forwarded verbatim - `name`, `instructions` and each field's text are exactly
 //! what the server (or key loader) sent - so a phishing-style server prompt is visible to the
@@ -8,6 +9,7 @@
 //!
 //! [`AuthPause`] tracks the waits on the user so the authentication timeout leaves them out.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::watch;
@@ -22,6 +24,12 @@ pub enum PromptKind {
     KeyboardInteractive,
     /// The account password for `password` authentication (one hidden field).
     Password,
+    /// How to sign in, asked before anything is tried for a session without a stored
+    /// credential: one hidden field for the password, which a prompter that knows this kind
+    /// may replace with a key file ([`PromptResponse::KeyFile`]). `password` and `key_file`
+    /// say whether the server takes a password (`password` or `keyboard-interactive`) and a
+    /// key (`publickey`).
+    SignIn { password: bool, key_file: bool },
     /// The passphrase of an encrypted private key (one hidden field). `key_label` names the
     /// key (file name or vault entry), never its contents.
     KeyPassphrase { key_label: String },
@@ -59,11 +67,23 @@ pub struct PromptRequest {
     pub attempt: u32,
 }
 
+/// A private key file chosen at a [`PromptKind::SignIn`] prompt.
+#[derive(Debug)]
+pub struct KeyFileAnswer {
+    pub path: PathBuf,
+    /// Typed at the sign-in prompt; when absent or wrong for an encrypted key, the passphrase
+    /// is asked for on its own.
+    pub passphrase: Option<Secret<String>>,
+}
+
 /// The user's answer to a [`PromptRequest`].
 #[derive(Debug)]
 pub enum PromptResponse {
     /// One answer per field, in order.
     Answers(Vec<Secret<String>>),
+    /// Sign in with this key file instead of the password: only an answer to
+    /// [`PromptKind::SignIn`], every other prompt takes it as cancelled.
+    KeyFile(KeyFileAnswer),
     /// The user dismissed the prompt: keyboard-interactive and password authentication abort
     /// the whole negotiation; a key passphrase prompt only skips that key.
     Cancelled,

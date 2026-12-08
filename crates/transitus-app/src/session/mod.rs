@@ -461,6 +461,8 @@ impl Sessions {
             .with_forbid_changed_key_override(forbid_changed)
             .with_require_ca_certificate(effective.ssh_ca_hosts_require_certificate);
         self.prompts.set_forbid_changed_update(forbid_changed);
+        self.prompts
+            .set_key_history(prompt::KeyFileHistory::open(data_dir));
         let openssh = OpenSshKnownHosts::system();
         verifier.set_read_only(openssh.sources(&effective.ssh_known_hosts_files));
         let verifier = Arc::new(verifier);
@@ -668,6 +670,14 @@ impl Sessions {
             }
             ConnectionState::Connected | ConnectionState::Disconnected(_) => None,
         }
+    }
+
+    /// The file dialog Browse on sign-in prompt `id` opens; `None` once the prompt is gone.
+    pub fn key_file_request(
+        &self,
+        id: prompt::PromptId,
+    ) -> Option<crate::import_export::picker::FileRequest> {
+        self.prompts.key_file_request(id)
     }
 
     /// Who the prompt dialog on screen is for: the tab that asked, else for a prompt that names

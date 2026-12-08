@@ -678,7 +678,7 @@ impl PinAsker<'_> {
         };
         match self.context.prompter.prompt(&request).await {
             PromptResponse::Answers(mut answers) => answers.pop().ok_or(PinDenied::Cancelled),
-            PromptResponse::Cancelled => Err(PinDenied::Cancelled),
+            PromptResponse::Cancelled | PromptResponse::KeyFile(_) => Err(PinDenied::Cancelled),
             PromptResponse::Unavailable => Err(PinDenied::Unavailable),
         }
     }

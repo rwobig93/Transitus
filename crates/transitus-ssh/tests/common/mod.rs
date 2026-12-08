@@ -12,6 +12,7 @@ pub mod scp_server;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,7 +29,9 @@ use transitus_ssh::agent::{AgentError, DynAgentClient, SshAgentClient};
 use transitus_ssh::auth::{AuthOrder, AuthRegistry, PasswordSource};
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::credentials::{CredentialError, CredentialProvider};
-use transitus_ssh::prompt::{AuthPrompter, NoPrompter, PromptKind, PromptRequest, PromptResponse};
+use transitus_ssh::prompt::{
+    AuthPrompter, KeyFileAnswer, NoPrompter, PromptKind, PromptRequest, PromptResponse,
+};
 use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::verifier::PinnedHostKeys;
 use transitus_vault::EntryKind;
@@ -794,6 +797,8 @@ pub struct ScriptedPrompter {
 
 pub enum ScriptedResponse {
     Answers(Vec<&'static str>),
+    /// A key file (and the passphrase typed with it) chosen at a sign-in prompt.
+    KeyFile(PathBuf, Option<&'static str>),
     Cancel,
     Unavailable,
 }
@@ -827,6 +832,12 @@ impl AuthPrompter for ScriptedPrompter {
                     .map(|answer| Secret::new(answer.to_owned()))
                     .collect(),
             ),
+            Some(ScriptedResponse::KeyFile(path, passphrase)) => {
+                PromptResponse::KeyFile(KeyFileAnswer {
+                    path,
+                    passphrase: passphrase.map(|passphrase| Secret::new(passphrase.to_owned())),
+                })
+            }
             Some(ScriptedResponse::Cancel) => PromptResponse::Cancelled,
             Some(ScriptedResponse::Unavailable) | None => PromptResponse::Unavailable,
         };

@@ -1,5 +1,6 @@
 //! Interactive prompts of the connect flow, as modal dialogs: authentication input (password,
-//! keyboard-interactive, key passphrase, PIN, security key touch; the SSH client, FIDO and smart card auth), first-seen
+//! keyboard-interactive, key passphrase, PIN, security key touch; the SSH client, FIDO and smart card auth),
+//! the sign-in choice of a session without a credential ([`sign_in_method`]), first-seen
 //! host keys (TOFU) and changed host keys with the out-of-band override, the username
 //! the session model does not store yet, and the FTPS server certificates FTP file sessions
 //! ask about ([`certificate`]).
@@ -39,11 +40,14 @@
 //! changed certificate), Escape rejects, and trusting takes Tab to a trust button and a press.
 
 mod certificate;
+mod key_history;
 mod origin;
 mod sign_in;
+mod sign_in_method;
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -63,13 +67,17 @@ use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 use zeroize::Zeroizing;
 
 pub use self::certificate::CertificateRequest;
+pub use self::key_history::KeyFileHistory;
 use self::origin::PromptOrigin;
 pub use self::origin::{TabPrompter, TabVerifier};
 pub use self::sign_in::NotedVerifier;
 use self::sign_in::SignInNote;
+use self::sign_in_method::SignInDraft;
+pub use self::sign_in_method::SignInMethod;
 use super::spec::ConnectSpec;
 use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
+use crate::import_export::picker::FileRequest;
 use crate::remote_prompt::Reply;
 use crate::strings;
 use crate::style;
@@ -281,6 +289,8 @@ enum Pending {
         tab: Option<TabId>,
         /// Typed answers (passwords, PINs); wiped when the prompt ends.
         answers: Vec<Zeroizing<String>>,
+        /// The method choice and key file of a sign-in prompt.
+        sign_in: Option<Box<SignInDraft>>,
         reply: Reply<PromptResponse>,
     },
     HostKey {
@@ -405,6 +415,17 @@ impl Drop for Pending {
 pub enum Message {
     /// Text of input `index` changed (may be a secret: never printed, see `Debug`).
     Input(usize, String),
+    /// The method picked on a sign-in prompt.
+    SignInMethod(SignInMethod),
+    /// The key file path typed, or picked from the ones used before, on a sign-in prompt.
+    KeyPath(String),
+    /// The key file passphrase typed on a sign-in prompt (a secret, see `Debug`).
+    KeyPassphrase(String),
+    /// Show the file dialog for the key file of sign-in prompt `PromptId`; the app answers
+    /// with [`Message::KeyPicked`].
+    BrowseKey(PromptId),
+    /// The file dialog's answer for sign-in prompt `PromptId` (`None` when cancelled).
+    KeyPicked(PromptId, Option<PathBuf>),
     Submit,
     Cancel,
     HostKey(HostKeyPromptResponse),
@@ -424,6 +445,11 @@ impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Input(index, _) => write!(f, "Input({index}, <redacted>)"),
+            Self::SignInMethod(method) => write!(f, "SignInMethod({method:?})"),
+            Self::KeyPath(_) => f.write_str("KeyPath(..)"),
+            Self::KeyPassphrase(_) => f.write_str("KeyPassphrase(<redacted>)"),
+            Self::BrowseKey(id) => write!(f, "BrowseKey({id})"),
+            Self::KeyPicked(id, path) => write!(f, "KeyPicked({id}, {})", path.is_some()),
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
             Self::HostKey(answer) => write!(f, "HostKey({answer:?})"),
@@ -462,6 +488,8 @@ pub struct PromptQueue {
     next_seq: u64,
     /// Admin policy: a changed host key cannot be overridden.
     forbid_changed_update: bool,
+    /// The key files signed in with at sign-in prompts, offered by the next ones.
+    key_history: KeyFileHistory,
 }
 
 /// The kind of the dialog on screen; see [`PromptQueue::showing`].
@@ -493,6 +521,47 @@ impl PromptQueue {
     /// verifier refuses one too).
     pub fn set_forbid_changed_update(&mut self, forbid: bool) {
         self.forbid_changed_update = forbid;
+    }
+
+    /// Uses `history` (the saved one) for the key files of sign-in prompts.
+    pub fn set_key_history(&mut self, history: KeyFileHistory) {
+        self.key_history = history;
+    }
+
+    /// The key files signed in with at sign-in prompts.
+    #[cfg(test)]
+    pub fn key_history(&self) -> &KeyFileHistory {
+        &self.key_history
+    }
+
+    /// The file dialog Browse on sign-in prompt `id` opens; `None` once the prompt is gone.
+    pub fn key_file_request(&self, id: PromptId) -> Option<FileRequest> {
+        self.items.iter().find_map(|(_, item)| match item {
+            Pending::Auth {
+                id: asked,
+                sign_in: Some(draft),
+                ..
+            } if *asked == id => Some(draft.file_request()),
+            _ => None,
+        })
+    }
+
+    /// Takes the file dialog's answer into sign-in prompt `id`, wherever it is in the queue.
+    fn key_picked(&mut self, id: PromptId, path: Option<PathBuf>) {
+        let Some(path) = path else {
+            return;
+        };
+        for (_, item) in &mut self.items {
+            if let Pending::Auth {
+                id: asked,
+                sign_in: Some(draft),
+                ..
+            } = item
+                && *asked == id
+            {
+                draft.picked(&path);
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -528,11 +597,13 @@ impl PromptQueue {
                     .iter()
                     .map(|_| Zeroizing::new(String::new()))
                     .collect();
+                let sign_in = SignInDraft::of(&request, &self.key_history);
                 self.push(Pending::Auth {
                     id,
                     request,
                     tab,
                     answers,
+                    sign_in,
                     reply,
                 });
             }
@@ -671,10 +742,62 @@ impl PromptQueue {
     pub fn update(&mut self, message: Message) -> Outcome {
         self.prune();
         let before = self.first_id();
+        // The file dialog answers after a while: the prompt may no longer be in front.
+        if let Message::KeyPicked(id, path) = message {
+            self.key_picked(id, path);
+            return Outcome::Nothing;
+        }
         let Some((_, front)) = self.items.front_mut() else {
             return Outcome::Nothing;
         };
         let (done, outcome) = match (front, message) {
+            (
+                Pending::Auth {
+                    sign_in: Some(draft),
+                    ..
+                },
+                Message::SignInMethod(method),
+            ) => {
+                draft.choose(method);
+                (false, Outcome::Nothing)
+            }
+            (
+                Pending::Auth {
+                    sign_in: Some(draft),
+                    ..
+                },
+                Message::KeyPath(path),
+            ) => {
+                draft.set_key_path(path);
+                (false, Outcome::Nothing)
+            }
+            (
+                Pending::Auth {
+                    sign_in: Some(draft),
+                    ..
+                },
+                Message::KeyPassphrase(passphrase),
+            ) => {
+                draft.set_passphrase(passphrase);
+                (false, Outcome::Nothing)
+            }
+            (
+                Pending::Auth {
+                    sign_in: Some(draft),
+                    reply,
+                    ..
+                },
+                Message::Submit,
+            ) if draft.method == SignInMethod::KeyFile => match draft.key_file_answer() {
+                Some(answer) => {
+                    // Recorded when submitted: whether the server takes the key is only known
+                    // to the connection.
+                    self.key_history.record(&answer.path.to_string_lossy());
+                    reply.send(PromptResponse::KeyFile(answer));
+                    (true, Outcome::Nothing)
+                }
+                None => (false, Outcome::Nothing),
+            },
             (Pending::Auth { answers, .. }, Message::Input(index, value)) => {
                 if let Some(answer) = answers.get_mut(index) {
                     // The old text is wiped as it is replaced; the new text moves in unchanged.
@@ -794,6 +917,18 @@ impl PromptQueue {
     pub fn view(&self) -> Option<Element<'_, Message>> {
         let (_, front) = self.items.front()?;
         let body: Element<'_, Message> = match front {
+            Pending::Auth {
+                id,
+                request,
+                answers,
+                sign_in: Some(draft),
+                ..
+            } => sign_in_method::view(
+                *id,
+                request,
+                draft,
+                answers.first().map_or("", |answer| answer.as_str()),
+            ),
             Pending::Auth {
                 request, answers, ..
             } => auth_view(request, answers),

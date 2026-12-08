@@ -303,9 +303,9 @@ impl AuthFactory {
         })
     }
 
-    /// The registry: the credential's key first, then agent keys and the default key
-    /// files, security keys, smart cards, Kerberos (delegating the ticket
-    /// when `delegate_credentials`), the stored password and finally a password prompt.
+    /// The registry of a session with a credential: the credential's key first, then agent
+    /// keys and the default key files, security keys, smart cards, Kerberos (delegating the
+    /// ticket when `delegate_credentials`), the stored password and finally a password prompt.
     /// While the vault is locked a stored credential first asks for the vault to be unlocked;
     /// without a vault, or when that is skipped, the password is asked for instead. A
     /// `smartcard_key` restricts the smart card signers to that key.
@@ -313,6 +313,9 @@ impl AuthFactory {
     /// A stored credential decides which method goes first ([`CredentialOrder`]); `method`
     /// applies only without one, or when it cannot be read. A stored password also answers
     /// the server's keyboard-interactive password question.
+    ///
+    /// Without a credential nothing of this is registered: the user is asked how to sign in
+    /// first (`prompted_registry`).
     pub fn registry(
         &self,
         method: &SshAuthMethod,
@@ -320,6 +323,9 @@ impl AuthFactory {
         delegate_credentials: bool,
         smartcard_key: Option<&SmartCardKeyChoice>,
     ) -> AuthRegistry {
+        if credential.is_none() {
+            return self.prompted_registry(method, smartcard_key);
+        }
         let mut registry = AuthRegistry::standard(Self::order(method));
         let credentials = self.credentials(Some(registry.pause()));
         let stored = credential.zip(credentials.clone());
@@ -380,6 +386,38 @@ impl AuthFactory {
             });
         }
         registry.register_password(PasswordSource::Prompt);
+        registry
+    }
+
+    /// The registry of a session (or jump hop) without a credential: nothing is tried before
+    /// the user says at the sign-in prompt how to sign in, a password or a key file, and only
+    /// that is tried. What the session itself names still goes first: the agent's keys when
+    /// its authentication is Agent, and its chosen smart card key. Default key files, other
+    /// smart card keys, security keys and Kerberos are never tried.
+    fn prompted_registry(
+        &self,
+        method: &SshAuthMethod,
+        smartcard_key: Option<&SmartCardKeyChoice>,
+    ) -> AuthRegistry {
+        // A chosen password goes to `password` unless the session asks for
+        // keyboard-interactive; the server's own questions still reach the user either way.
+        let order = match method {
+            SshAuthMethod::KeyboardInteractive | SshAuthMethod::Password => Self::order(method),
+            SshAuthMethod::PublicKey | SshAuthMethod::Agent => {
+                Self::preferring(&[AuthMethodKind::PublicKey, AuthMethodKind::Password])
+            }
+        };
+        let mut registry = AuthRegistry::new(order);
+        registry.register(Arc::new(transitus_ssh::auth::NoneMethod));
+        if matches!(method, SshAuthMethod::Agent) && self.sources.agent {
+            registry.register_signer(Arc::new(AgentSigner::new(Arc::new(SystemAgent::detect()))));
+        }
+        if let Some(key) = smartcard_key
+            && self.sources.smart_card
+        {
+            self.register_smart_card(&mut registry, &KeyFilter::from(key));
+        }
+        registry.prompt_sign_in();
         registry
     }
 

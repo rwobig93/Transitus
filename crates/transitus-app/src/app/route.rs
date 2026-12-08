@@ -747,6 +747,9 @@ impl App {
 
     fn route_session(&mut self, message: session::Message) -> Task<Message> {
         match message {
+            session::Message::Prompt(session::prompt::Message::BrowseKey(id)) => {
+                self.browse_key_file(id)
+            }
             session::Message::Bar(tab, BarAction::Sftp) => {
                 let task = self.session_sftp.toggle(
                     tab,
@@ -779,6 +782,23 @@ impl App {
                 Task::batch([focus, self.session_effects(effects)])
             }
         }
+    }
+
+    /// Shows the key file dialog of sign-in prompt `id` in front of the window its dialog is
+    /// drawn in; the chosen file goes back to that prompt.
+    fn browse_key_file(&self, id: session::prompt::PromptId) -> Task<Message> {
+        let Some(request) = self.sessions.key_file_request(id) else {
+            return Task::none();
+        };
+        let window = self
+            .sessions
+            .dialog_owner()
+            .map(|owner| self.windows.window_for(owner));
+        self.file_picker.pick(window, request).map(move |path| {
+            Message::Session(session::Message::Prompt(
+                session::prompt::Message::KeyPicked(id, path),
+            ))
+        })
     }
 
     fn route_session_sftp(&mut self, message: session::sftp::Message) -> Task<Message> {

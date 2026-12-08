@@ -935,7 +935,9 @@ async fn prompt_pin(
     };
     match context.prompter.prompt(&request).await {
         PromptResponse::Answers(mut answers) if answers.len() == 1 => Ok(answers.remove(0)),
-        PromptResponse::Answers(_) | PromptResponse::Cancelled => Err(FidoError::Cancelled),
+        PromptResponse::Answers(_) | PromptResponse::KeyFile(_) | PromptResponse::Cancelled => {
+            Err(FidoError::Cancelled)
+        }
         PromptResponse::Unavailable => Err(FidoError::PromptUnavailable),
     }
 }
@@ -965,7 +967,7 @@ async fn with_touch_prompt<'a>(
         biased;
         result = &mut assertion => result,
         response = notice => match response {
-            PromptResponse::Cancelled => Err(FidoError::Cancelled),
+            PromptResponse::Cancelled | PromptResponse::KeyFile(_) => Err(FidoError::Cancelled),
             // Dismissed or no UI: the touch is physical, keep waiting for the device.
             PromptResponse::Answers(_) | PromptResponse::Unavailable => assertion.await,
         },

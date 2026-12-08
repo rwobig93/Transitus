@@ -19,6 +19,9 @@
 //! (an assigned credential's key first, then agent keys, vault/file keys and other signer
 //! backends in registration order, then OpenSSH user certificates) -> `gssapi-with-mic` ->
 //! `keyboard-interactive` -> `password`.
+//!
+//! A registry built with [`AuthRegistry::prompt_sign_in`] instead asks the user how to sign in
+//! (a password or a key file) before trying anything in those slots, and tries only that.
 
 use std::fmt;
 use std::str::FromStr;
@@ -36,6 +39,9 @@ use transitus_vault::EntryKind;
 
 pub use russh::{GssapiError, GssapiStep};
 
+mod sign_in;
+
+use self::sign_in::PromptedSignIn;
 use crate::BoxFuture;
 use crate::credentials::{CredentialError, CredentialProvider};
 use crate::events::SshEvent;
@@ -587,7 +593,9 @@ impl<'s> AuthSession<'s> {
                                 got: answers.len(),
                             });
                         }
-                        PromptResponse::Cancelled => return Err(AuthError::Cancelled),
+                        PromptResponse::Cancelled | PromptResponse::KeyFile(_) => {
+                            return Err(AuthError::Cancelled);
+                        }
                         PromptResponse::Unavailable if expected == 0 => Vec::new(),
                         PromptResponse::Unavailable => {
                             return Ok(AttemptOutcome::NotApplicable {
@@ -879,7 +887,9 @@ impl PasswordMethod {
                             got: answers.len(),
                         });
                     }
-                    PromptResponse::Cancelled => return Err(AuthError::Cancelled),
+                    PromptResponse::Cancelled | PromptResponse::KeyFile(_) => {
+                        return Err(AuthError::Cancelled);
+                    }
                     PromptResponse::Unavailable => {
                         return Ok(AttemptOutcome::NotApplicable {
                             reason: "no interactive prompt available".into(),
@@ -1027,6 +1037,8 @@ pub struct AuthRegistry {
     decider: Option<Arc<dyn OrderDecider>>,
     methods: Vec<Arc<dyn AuthMethod>>,
     signers: Vec<Arc<dyn SshSigner>>,
+    /// See [`prompt_sign_in`](Self::prompt_sign_in).
+    sign_in_prompt: bool,
     pause: AuthPause,
 }
 
@@ -1038,8 +1050,20 @@ impl AuthRegistry {
             decider: None,
             methods: Vec::new(),
             signers: Vec::new(),
+            sign_in_prompt: false,
             pause: AuthPause::new(),
         }
+    }
+
+    /// Asks the user how to sign in ([`PromptKind::SignIn`]: a password or a key file) and
+    /// signs in that way only, for a session without a stored credential. The question takes
+    /// the `publickey`, `keyboard-interactive` and `password` slots of the order, after the
+    /// methods and signers registered for them; it is asked once per authentication, at the
+    /// first of those slots the server offers. See the `sign_in` module for the follow-ups of a
+    /// partial success.
+    pub fn prompt_sign_in(&mut self) -> &mut Self {
+        self.sign_in_prompt = true;
+        self
     }
 
     /// The waits on the user of authentications run with this registry (clones share it).
@@ -1133,6 +1157,8 @@ impl AuthRegistry {
 
     fn plan_in(&self, order: &AuthOrder) -> Vec<Arc<dyn AuthMethod>> {
         let mut plan: Vec<Arc<dyn AuthMethod>> = Vec::new();
+        // Fresh for every plan, so an answer never carries over to another authentication.
+        let sign_in = self.sign_in_prompt.then(|| PromptedSignIn::new(order));
         for kind in order.kinds() {
             if *kind == AuthMethodKind::PublicKey && !self.signers.is_empty() {
                 plan.push(Arc::new(PublicKeyMethod::new(self.signers.clone())));
@@ -1143,6 +1169,7 @@ impl AuthRegistry {
                     .filter(|method| method.kind() == *kind)
                     .cloned(),
             );
+            plan.extend(sign_in.as_ref().and_then(|sign_in| sign_in.method(*kind)));
         }
         plan
     }

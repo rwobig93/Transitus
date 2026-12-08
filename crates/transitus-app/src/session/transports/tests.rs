@@ -656,16 +656,28 @@ fn direct_target(delegate_credentials: bool) -> SshTarget {
     }
 }
 
+// Kerberos is tried only for a session with a credential; without one the user is asked first.
 #[tokio::test]
 async fn the_destinations_delegation_flag_reaches_the_registry() {
     let connector = connector(true, AlgorithmPolicy::default());
     DelegationLog::take();
     for delegate in [true, false] {
+        let target = SshTarget {
+            credential: Some(CredentialRef::random()),
+            ..direct_target(delegate)
+        };
         let _launch = connector
-            .launch_ssh(TabId::test(1), &direct_target(delegate), None, 80, 24)
+            .launch_ssh(TabId::test(1), &target, None, 80, 24)
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(DelegationLog::take(), [delegate]);
     }
+    let _launch = connector
+        .launch_ssh(TabId::test(1), &direct_target(true), None, 80, 24)
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert!(
+        DelegationLog::take().is_empty(),
+        "no credential, no Kerberos"
+    );
 }
 
 // Delegation is destination-only: a hop never gets the ticket, whatever its own session says.
@@ -674,16 +686,18 @@ async fn a_jump_hop_never_delegates_even_when_its_saved_session_opts_in() {
     let connector = connector(true, AlgorithmPolicy::default());
     DelegationLog::take();
     for delegate in [true, false] {
-        let hop = saved_hop(SshSessionOptions {
+        let mut hop = saved_hop(SshSessionOptions {
             delegate_credentials: Some(delegate),
             ..SshSessionOptions::default()
         });
+        hop.credential = Some(CredentialRef::random());
         hop_setup(&connector, &hop)
             .await
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(DelegationLog::take(), [false]);
     }
-    let ad_hoc = SshHop::ad_hoc("bastion.lan", 22);
+    let mut ad_hoc = SshHop::ad_hoc("bastion.lan", 22);
+    ad_hoc.credential = Some(CredentialRef::random());
     hop_setup(&connector, &ad_hoc)
         .await
         .unwrap_or_else(|err| panic!("{err}"));
@@ -691,6 +705,30 @@ async fn a_jump_hop_never_delegates_even_when_its_saved_session_opts_in() {
         DelegationLog::take(),
         [false],
         "no saved session, no delegation"
+    );
+}
+
+#[tokio::test]
+async fn a_jump_hop_without_a_credential_asks_how_to_sign_in() {
+    let connector = connector(true, AlgorithmPolicy::default());
+    DelegationLog::take();
+    let setup = hop_setup(&connector, &SshHop::ad_hoc("bastion.lan", 22))
+        .await
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert!(
+        DelegationLog::take().is_empty(),
+        "no Kerberos before asking"
+    );
+    assert!(setup.registry.signers().is_empty());
+    assert_eq!(
+        kinds_of(&setup.registry),
+        [
+            AuthMethodKind::None,
+            AuthMethodKind::PublicKey,
+            AuthMethodKind::Password,
+            AuthMethodKind::KeyboardInteractive,
+        ],
+        "the sign-in prompt's slots only"
     );
 }
 
@@ -915,7 +953,7 @@ async fn a_credential_that_cannot_be_read_leaves_the_sessions_method_first() {
 }
 
 #[tokio::test]
-async fn without_a_credential_the_sessions_method_decides_as_before() {
+async fn without_a_credential_the_sign_in_prompt_takes_every_slot_and_the_method_orders_them() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (vault, _) = vault_with(dir.path(), Vec::new());
     let mut factory = factory(AuthSources::prompts_only());
@@ -927,6 +965,7 @@ async fn without_a_credential_the_sessions_method_decides_as_before() {
             [
                 AuthMethodKind::None,
                 AuthMethodKind::Password,
+                AuthMethodKind::PublicKey,
                 AuthMethodKind::KeyboardInteractive,
             ],
         ),
@@ -935,6 +974,7 @@ async fn without_a_credential_the_sessions_method_decides_as_before() {
             [
                 AuthMethodKind::None,
                 AuthMethodKind::KeyboardInteractive,
+                AuthMethodKind::PublicKey,
                 AuthMethodKind::Password,
             ],
         ),
@@ -942,8 +982,9 @@ async fn without_a_credential_the_sessions_method_decides_as_before() {
             SshAuthMethod::PublicKey,
             [
                 AuthMethodKind::None,
-                AuthMethodKind::KeyboardInteractive,
+                AuthMethodKind::PublicKey,
                 AuthMethodKind::Password,
+                AuthMethodKind::KeyboardInteractive,
             ],
         ),
     ];
@@ -1017,26 +1058,149 @@ async fn the_credentials_key_is_offered_before_the_agents_keys() {
 }
 
 #[tokio::test]
-async fn without_a_credential_the_agents_keys_come_before_the_key_files() {
+async fn without_a_credential_no_key_is_offered_unless_the_session_names_the_agent() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let file_key = random_key();
-    write_default_key(dir.path(), &file_key);
+    write_default_key(dir.path(), &random_key());
+    std::fs::write(dir.path().join("id_ed25519_sk"), b"security key stub").expect("write");
     let (vault, _) = vault_with(dir.path(), Vec::new());
     let mut factory = factory(AuthSources {
         agent: true,
         key_dir: Some(dir.path().to_owned()),
+        kerberos: true,
+        security_keys: true,
         ..AuthSources::prompts_only()
     });
     factory.vault = VaultSlot::filled(vault);
+    DelegationLog::take();
 
-    let registry = factory.registry(&SshAuthMethod::PublicKey, None, false, None);
+    for method in [
+        SshAuthMethod::PublicKey,
+        SshAuthMethod::Password,
+        SshAuthMethod::KeyboardInteractive,
+    ] {
+        let registry = factory.registry(&method, None, true, None);
+        assert!(registry.signers().is_empty(), "{method:?}");
+        assert!(
+            !kinds_of(&registry).contains(&AuthMethodKind::GssapiWithMic),
+            "{method:?}"
+        );
+    }
+    let agent = factory.registry(&SshAuthMethod::Agent, None, false, None);
     assert_eq!(
-        signer_order(&registry).await,
-        [
-            ("agent".to_owned(), Vec::new()),
-            ("key".to_owned(), vec![file_key.public_key().clone()]),
-        ]
+        signer_order(&agent).await,
+        [("agent".to_owned(), Vec::new())],
+        "the agent the session names, and no key file"
     );
+    assert!(
+        DelegationLog::take().is_empty(),
+        "no Kerberos backend was built"
+    );
+}
+
+/// Answers the sign-in prompt with `answer` and records every prompt kind it saw.
+struct SignInPrompter {
+    answer: Box<dyn Fn() -> transitus_ssh::prompt::PromptResponse + Send + Sync>,
+    seen: Mutex<Vec<transitus_ssh::prompt::PromptKind>>,
+}
+
+impl SignInPrompter {
+    fn new(
+        answer: impl Fn() -> transitus_ssh::prompt::PromptResponse + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Box::new(answer),
+            seen: Mutex::default(),
+        })
+    }
+}
+
+impl AuthPrompter for SignInPrompter {
+    fn prompt<'a>(
+        &'a self,
+        request: &'a transitus_ssh::prompt::PromptRequest,
+    ) -> BoxFuture<'a, transitus_ssh::prompt::PromptResponse> {
+        self.seen.lock().unwrap().push(request.kind.clone());
+        let answer = (self.answer)();
+        Box::pin(async move { answer })
+    }
+}
+
+/// Dials `target` on `server` with a default key file the server accepts in `~/.ssh` and the
+/// agent on, answering the sign-in prompt through `prompter`.
+async fn dial_credentialless(
+    server: &super::super::test_support::SshServer,
+    key_dir: &Path,
+    prompter: Arc<SignInPrompter>,
+) -> Result<transitus_ssh::client::SshClient, String> {
+    let mut connector = connector(false, AlgorithmPolicy::default());
+    connector.env.verifier = Arc::new(PinnedHostKeys::new([server.host_key.clone()]));
+    connector.env.prompter = prompter;
+    connector.env.auth.sources = AuthSources {
+        key_dir: Some(key_dir.to_owned()),
+        ..AuthSources::prompts_only()
+    };
+    let target = SshTarget {
+        port: server.addr.port(),
+        ..direct_target(false)
+    };
+    let dialer = connector
+        .ssh_dialer(&target, None, ProfileProtocol::Sftp)
+        .unwrap_or_else(|err| panic!("{err}"));
+    super::super::test_support::bounded(dialer.dial()).await
+}
+
+#[tokio::test]
+async fn a_session_without_a_credential_asks_before_trying_any_key() {
+    let key = random_key();
+    let server =
+        super::super::test_support::SshServer::start_accepting_key(key.public_key().clone()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_default_key(dir.path(), &key);
+    let prompter = SignInPrompter::new(|| transitus_ssh::prompt::PromptResponse::Unavailable);
+
+    let refused = dial_credentialless(&server, dir.path(), prompter.clone()).await;
+
+    assert!(refused.is_err(), "the default key file was never tried");
+    assert_eq!(auths(&server), 0, "no key reached the server");
+    assert_eq!(
+        *prompter.seen.lock().unwrap(),
+        [transitus_ssh::prompt::PromptKind::SignIn {
+            password: false,
+            key_file: true
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_key_file_chosen_at_the_sign_in_prompt_signs_in() {
+    let key = random_key();
+    let server =
+        super::super::test_support::SshServer::start_accepting_key(key.public_key().clone()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let chosen = dir.path().join("work_key");
+    std::fs::write(
+        &chosen,
+        key.to_openssh(transitus_ssh::russh::keys::ssh_key::LineEnding::LF)
+            .expect("encode key")
+            .as_bytes(),
+    )
+    .expect("write key file");
+    let answer = chosen.clone();
+    let prompter = SignInPrompter::new(move || {
+        transitus_ssh::prompt::PromptResponse::KeyFile(transitus_ssh::prompt::KeyFileAnswer {
+            path: answer.clone(),
+            passphrase: None,
+        })
+    });
+
+    let client = dial_credentialless(&server, dir.path(), prompter.clone())
+        .await
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let success = client.authenticated().cloned().expect("authenticated");
+    assert_eq!(success.method, AuthMethodKind::PublicKey);
+    assert_eq!(auths(&server), 1, "the chosen key, once");
+    assert_eq!(prompter.seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -436,6 +436,7 @@ impl Inner {
                 Some(answers)
             }
             PromptResponse::Answers(_)
+            | PromptResponse::KeyFile(_)
             | PromptResponse::Cancelled
             | PromptResponse::Unavailable => None,
         }

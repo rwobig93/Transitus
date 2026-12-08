@@ -619,6 +619,16 @@ pub const PROMPT_ANSWER_PLACEHOLDER: &str = "";
 pub const PROMPT_USERNAME_HINT: &str = "The login name on the server; remembered until Transitus \
     closes";
 pub const PROMPT_USERNAME_PLACEHOLDER: &str = "Username";
+pub const PROMPT_SIGN_IN_WITH: &str = "Sign in with";
+pub const PROMPT_SIGN_IN_PASSWORD: &str = "Password";
+pub const PROMPT_SIGN_IN_KEY_FILE: &str = "Key file";
+pub const PROMPT_PASSWORD_LABEL: &str = "Password";
+pub const PROMPT_KEY_FILE_LABEL: &str = "Private key file";
+pub const PROMPT_KEY_FILE_PLACEHOLDER: &str = "Type a path or pick a key used before";
+pub const PROMPT_KEY_FILE_NO_HISTORY: &str = "No key files used before";
+pub const PROMPT_KEY_BROWSE: &str = "Browse...";
+pub const PROMPT_KEY_PICK_TITLE: &str = "Choose a private key file";
+pub const PROMPT_KEY_PASSPHRASE_LABEL: &str = "Passphrase, if the key has one";
 
 pub fn prompt_more_waiting(count: usize) -> String {
     format!("{count} more waiting")
@@ -628,6 +638,7 @@ pub fn prompt_auth_title(kind: &PromptKind) -> String {
     match kind {
         PromptKind::KeyboardInteractive => "The server asks for input".to_owned(),
         PromptKind::Password => "Password".to_owned(),
+        PromptKind::SignIn { .. } => "Sign in".to_owned(),
         PromptKind::KeyPassphrase { key_label } => format!("Passphrase for key {key_label}"),
         PromptKind::Pin { device_label } => format!("PIN for {device_label}"),
         PromptKind::Touch { device_label } => format!("Touch your security key {device_label}"),

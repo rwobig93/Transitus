@@ -27,7 +27,8 @@ impl SessionTree {
         // is heard whatever its status.
         if self.rename.is_some() {
             parts.push(event::listen_with(escape_in_rename));
-        } else if self.menu.is_some()
+        } else if self.drag.active
+            || self.menu.is_some()
             || self.delete.is_some()
             || self.connect.is_some()
             || self.clip.is_some()
@@ -63,10 +64,14 @@ impl SessionTree {
                 Outcome::task(self.refresh_rows())
             }
             Message::Pressed(node) => self.press(node),
-            Message::Activated(node) => match node {
-                NodeId::Session(id) => Outcome::actions(vec![Action::Connect(id)]),
-                NodeId::Folder(id) => self.toggle_folder(id),
-            },
+            Message::Activated(node) => {
+                // The button-up of a double click may land after the list collapsed.
+                self.drag = Drag::default();
+                match node {
+                    NodeId::Session(id) => Outcome::actions(vec![Action::Connect(id)]),
+                    NodeId::Folder(id) => self.toggle_folder(id),
+                }
+            }
             Message::DragMoved(point) => {
                 self.drag.moved(point);
                 Outcome::none()
@@ -114,14 +119,19 @@ impl SessionTree {
             }
             Message::Cancel => self.cancel(),
             Message::OpenMenu(node) => {
+                self.drag = Drag::default();
                 self.open_menu(node, None);
                 Outcome::none()
             }
             Message::OpenMenuAt(node, at) => {
+                self.drag = Drag::default();
                 self.open_menu(node, Some(at));
                 Outcome::none()
             }
-            Message::OpenPanelMenu(at) => self.open_menu_target(MenuTarget::Panel, at),
+            Message::OpenPanelMenu(at) => {
+                self.drag = Drag::default();
+                self.open_menu_target(MenuTarget::Panel, at)
+            }
             // A chosen item took the menu already and put focus where its command needs it.
             Message::CloseMenu => {
                 if self.menu.take().is_some() {
@@ -186,7 +196,10 @@ impl SessionTree {
                 Outcome::none()
             }
             Message::HistoryActivated(id) => Outcome::actions(vec![Action::Connect(id)]),
-            Message::OpenHistoryMenu(id, at) => self.open_menu_target(MenuTarget::History(id), at),
+            Message::OpenHistoryMenu(id, at) => {
+                self.drag = Drag::default();
+                self.open_menu_target(MenuTarget::History(id), at)
+            }
             Message::HistoryRemove(id) => {
                 self.menu = None;
                 self.history.remove(id);
@@ -755,6 +768,10 @@ impl SessionTree {
     /// Escape: closes the innermost thing that is open and gives focus back to the list.
     pub(super) fn cancel(&mut self) -> Outcome {
         // `||` stops at the first that was open: one Escape closes one thing.
+        let dragging = std::mem::take(&mut self.drag).active;
+        if dragging {
+            return Outcome::none();
+        }
         let acted = self.rename.take().is_some()
             || self.delete.take().is_some()
             || self.connect.take().is_some()

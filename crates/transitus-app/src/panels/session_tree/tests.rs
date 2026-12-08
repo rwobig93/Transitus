@@ -4826,6 +4826,7 @@ fn escape_is_heard_only_when_no_widget_used_it_except_in_a_rename() {
 fn the_panel_listens_for_escape_only_while_something_can_be_cancelled() {
     let (mut h, _, _, _, a, _) = move_fixture();
     let _ = h.send(Message::Pressed(node_of(&a)));
+    let _ = h.send(Message::Released);
     let idle = h.tree.subscription().units();
 
     let _ = key(&mut h, TreeKey::Menu);
@@ -5449,4 +5450,57 @@ fn one_session_and_a_small_selection_never_ask() {
     let _ = t.h.send(Message::Released);
     let one = choose(&mut t.h, node_of(second), MenuCommand::ConnectSelected);
     assert_eq!(one, connects([second.id]));
+}
+
+fn assert_no_stale_drag(h: &mut Harness) {
+    drag_pointer(h);
+    assert!(h.tree.drag.source().is_none(), "no drag source");
+    assert!(!h.tree.shows_top_level_drop(), "no top-level drop");
+}
+
+#[test]
+fn a_press_left_over_a_hide_is_not_a_drag_when_the_list_is_shown_again() {
+    let (mut h, lab, ..) = move_fixture();
+    let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+
+    let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut h.tree, false);
+    let _ = PanelHost::<crate::app::Message>::visibility_changed(&mut h.tree, true);
+
+    assert_no_stale_drag(&mut h);
+}
+
+#[test]
+fn a_window_unfocus_ends_a_press_but_an_empty_click_does_not() {
+    let (mut h, lab, ..) = move_fixture();
+    let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+    blur(&mut h, BlurCause::EmptyClick);
+    assert!(h.tree.drag.pressed.is_some());
+
+    blur(&mut h, BlurCause::WindowUnfocus);
+
+    assert_no_stale_drag(&mut h);
+}
+
+#[test]
+fn escape_ends_a_press_and_a_drag() {
+    let (mut h, lab, ..) = move_fixture();
+    begin_drag(&mut h, NodeId::Folder(lab.id));
+    assert!(h.tree.drag.active);
+
+    let _ = h.send(Message::Cancel);
+
+    assert!(h.tree.drag.pressed.is_none());
+    assert_no_stale_drag(&mut h);
+}
+
+#[test]
+fn activating_a_row_or_opening_a_menu_ends_a_press() {
+    let (mut h, lab, ..) = move_fixture();
+    let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+    let _ = h.send(Message::Activated(NodeId::Folder(lab.id)));
+    assert_no_stale_drag(&mut h);
+
+    let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+    let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
+    assert_no_stale_drag(&mut h);
 }

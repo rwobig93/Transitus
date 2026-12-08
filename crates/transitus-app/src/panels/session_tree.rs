@@ -746,6 +746,10 @@ impl PanelHost<crate::app::Message> for SessionTree {
     fn visibility_changed(&mut self, visible: bool) -> Task<crate::app::Message> {
         // A hidden panel keeps ticking (see `subscription`), so the store stays in step.
         self.visible = visible;
+        if !visible {
+            // The release is no longer heard once hidden, so a press would outlive its button.
+            self.drag = Drag::default();
+        }
         Task::none()
     }
 
@@ -763,6 +767,10 @@ impl PanelHost<crate::app::Message> for SessionTree {
     /// search text and a rename in progress stay.
     fn blur(&mut self, cause: BlurCause) -> Task<crate::app::Message> {
         if self.drag.pressed.is_some() {
+            // Losing the window loses the button-up too; an empty click cannot happen mid-drag.
+            if matches!(cause, BlurCause::WindowUnfocus) {
+                self.drag = Drag::default();
+            }
             return Task::none();
         }
         self.focus = None;

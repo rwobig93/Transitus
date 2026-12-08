@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use iced::widget::{container, text};
+use iced::widget::{container, space, stack, text};
 use iced::{Element, Length, Task};
 use transitus_core::model::SessionAccent;
 use transitus_core::tab_title::{Placeholder, TabLabel, TabTitle, TitleContext};
@@ -24,6 +24,7 @@ use super::tab_index::{IndexSlot, TabIndex, TabNumber};
 use super::tab_menu::TabAction;
 use crate::files::FilesTab;
 use crate::strings;
+use crate::style;
 use crate::theme::TabStatus;
 use crate::widgets::connecting::{ConnectClock, ConnectingView, cancel_button};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReport};
@@ -255,14 +256,20 @@ impl SessionOverlay {
                     .view()
             }
             Self::Failed(report) => {
-                FailurePanel::new(report.clone(), Message::FailureDetail(tab, report.clone()))
-                    .open_settings(report.settings_row(), Message::OpenSettings)
-                    .action(
-                        strings::FAILURE_RETRY,
-                        failure_panel::RETRY_ID,
-                        Message::TabAction(tab, TabAction::Reconnect),
-                    )
-                    .view()
+                let panel =
+                    FailurePanel::new(report.clone(), Message::FailureDetail(tab, report.clone()))
+                        .open_settings(report.settings_row(), Message::OpenSettings)
+                        .action(
+                            strings::FAILURE_RETRY,
+                            failure_panel::RETRY_ID,
+                            Message::TabAction(tab, TabAction::Reconnect),
+                        )
+                        .view();
+                let scrim = container(space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(style::failure_scrim);
+                stack![scrim, panel].into()
             }
         }
     }
@@ -797,6 +804,26 @@ mod tests {
             assert_eq!(probe.focusable_count(), 1);
             assert!(probe.texts().contains(&strings::CONNECT_CANCEL.to_owned()));
         }
+    }
+
+    #[test]
+    fn a_press_beside_the_failure_panel_reaches_the_session_under_it() {
+        use iced::widget::mouse_area;
+        use iced::{Point, Size, mouse};
+
+        use crate::panels::focus_probe::Probe;
+        use crate::widgets::failure_panel::{FailureReason, FailureReport};
+
+        let overlay =
+            SessionOverlay::Failed(FailureReport::new(FailureReason::ConnectionLost, "down"));
+        let session = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+            .on_press(Message::PersistTick);
+        let view = stack![session, overlay.view(TabId::test(1), Instant::now())].into();
+        let mut probe = Probe::sized(view, Size::new(900.0, 600.0));
+
+        let corner = Point::new(5.0, 5.0);
+        let press = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        assert_eq!(probe.send_at(&[press], corner).len(), 1);
     }
 
     #[test]

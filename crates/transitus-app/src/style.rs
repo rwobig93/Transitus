@@ -271,6 +271,16 @@ pub fn script_hold_scrim(theme: &Theme) -> container::Style {
     }
 }
 
+/// The dimming over a session that has disconnected, behind its failure panel: dark enough to
+/// grey the stale output out while it stays legible. It is not interactive, so the output
+/// under it can still be selected and scrolled.
+pub fn failure_scrim(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: fill(Color::from_rgba(0.0, 0.0, 0.0, 0.5)),
+        ..container::Style::default()
+    }
+}
+
 /// A card for an error or refusal: the theme's danger color tinted into the fill, with the body
 /// text kept above the text floor on it, and a danger outline.
 pub fn card_danger(theme: &Theme) -> container::Style {

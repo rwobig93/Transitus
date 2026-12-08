@@ -35,6 +35,57 @@ fn phase_note(phase: &Option<ConnectPhase>) -> String {
     phase.map_or_else(String::new, |phase| format!(" ({})", phase.describe()))
 }
 
+/// The name RFC 4253 section 11.1 gives a disconnect reason code.
+fn disconnect_code_name(code: u32) -> Option<&'static str> {
+    Some(match code {
+        1 => "host not allowed to connect",
+        2 => "protocol error",
+        3 => "key exchange failed",
+        5 => "MAC error",
+        6 => "compression error",
+        7 => "service not available",
+        8 => "protocol version not supported",
+        9 => "host key not verifiable",
+        10 => "connection lost",
+        11 => "by application",
+        12 => "too many connections",
+        13 => "auth cancelled by user",
+        14 => "no more auth methods available",
+        15 => "illegal user name",
+        _ => return None,
+    })
+}
+
+/// Longest server message kept in the error text.
+const DISCONNECT_MESSAGE_CHARS: usize = 300;
+
+/// `the server closed the connection during sign-in: disconnect 2 (protocol error): <message>`;
+/// the code part is left out when the server sent none. The message is the server's own, so
+/// control characters are dropped and its length is capped.
+fn disconnect_text(phase: ConnectPhase, code: Option<u32>, description: &str) -> String {
+    let during = match phase {
+        ConnectPhase::SignIn => "sign-in",
+        ConnectPhase::Handshake | ConnectPhase::Tcp => "the handshake",
+    };
+    let message: String = description
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(DISCONNECT_MESSAGE_CHARS)
+        .collect();
+    let message = message.trim();
+    let code = code.map(|code| match disconnect_code_name(code) {
+        Some(name) => format!("disconnect {code} ({name})"),
+        None => format!("disconnect {code}"),
+    });
+    let tail = match (code, message.is_empty()) {
+        (Some(code), false) => format!(": {code}: {message}"),
+        (Some(code), true) => format!(": {code}"),
+        (None, false) => format!(": {message}"),
+        (None, true) => String::new(),
+    };
+    format!("the server closed the connection during {during}{tail}")
+}
+
 /// Why the host key or the key exchange was refused, and the setting behind it when a policy
 /// value refused it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,6 +189,14 @@ pub enum SshError {
     /// The server hung up or the link dropped during the handshake.
     #[error("ssh protocol error: {0}")]
     HandshakeClosed(russh::Error),
+    /// The server sent `SSH_MSG_DISCONNECT` while the connection was being opened. `phase` is
+    /// [`ConnectPhase::Handshake`] or [`ConnectPhase::SignIn`].
+    #[error("{}", disconnect_text(*.phase, *.code, .description))]
+    ServerDisconnected {
+        code: Option<u32>,
+        description: String,
+        phase: ConnectPhase,
+    },
     #[error(transparent)]
     Auth(#[from] AuthError),
     #[error("the connection is not authenticated")]
@@ -170,6 +229,7 @@ impl SshError {
             SshError::Timeout { phase, .. } => *phase != Some(ConnectPhase::SignIn),
             SshError::Io(err) => TransportError::io_retryable(err),
             SshError::HandshakeClosed(_) => true,
+            SshError::ServerDisconnected { phase, .. } => *phase != ConnectPhase::SignIn,
             SshError::InvalidTarget(_)
             | SshError::Knock(_)
             | SshError::HostKeyRejected(_)
@@ -210,6 +270,10 @@ impl SshError {
         }
         match self {
             SshError::Auth(_) => TransportError::Auth(text),
+            SshError::ServerDisconnected {
+                phase: ConnectPhase::SignIn,
+                ..
+            } => TransportError::Auth(text),
             SshError::HostKeyRejected(_) => TransportError::Untrusted(text),
             SshError::Io(err) => TransportError::Network {
                 text,
@@ -246,6 +310,7 @@ impl From<SshError> for TransportError {
             | SshError::KexRefused(_)
             | SshError::NoCommonAlgo { .. }
             | SshError::HandshakeClosed(_)
+            | SshError::ServerDisconnected { .. }
             | SshError::Auth(_)
             | SshError::NotAuthenticated
             | SshError::HandleShared => err.connect_failure(err.to_string(), None),
@@ -317,6 +382,46 @@ mod tests {
         for error in permanent {
             assert!(!error.retryable(), "{error}");
         }
+    }
+
+    #[test]
+    fn a_server_disconnect_names_the_phase_code_and_message() {
+        let sign_in = SshError::ServerDisconnected {
+            code: Some(2),
+            description: "Too many authentication failures".into(),
+            phase: ConnectPhase::SignIn,
+        };
+        assert_eq!(
+            sign_in.to_string(),
+            "the server closed the connection during sign-in: disconnect 2 (protocol error): \
+             Too many authentication failures"
+        );
+        assert!(!sign_in.retryable());
+        let transport = TransportError::from(sign_in);
+        assert_eq!(transport.kind(), ErrorKind::Auth);
+        assert!(!transport.retryable());
+
+        let handshake = SshError::ServerDisconnected {
+            code: Some(99),
+            description: "a\u{1b}[2Jb\n".into(),
+            phase: ConnectPhase::Handshake,
+        };
+        assert_eq!(
+            handshake.to_string(),
+            "the server closed the connection during the handshake: disconnect 99: a [2Jb"
+        );
+        assert!(handshake.retryable());
+        assert_eq!(TransportError::from(handshake).kind(), ErrorKind::Connect);
+
+        let bare = SshError::ServerDisconnected {
+            code: None,
+            description: String::new(),
+            phase: ConnectPhase::SignIn,
+        };
+        assert_eq!(
+            bare.to_string(),
+            "the server closed the connection during sign-in"
+        );
     }
 
     #[test]

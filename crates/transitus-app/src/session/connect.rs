@@ -495,7 +495,10 @@ impl SessionConnection {
             .and_then(|error| error.restriction)
             .map(FailureCause::BlockedBy);
         match reason {
-            DisconnectReason::AuthFailed { .. } => Some(FailureCause::SignInFailed),
+            DisconnectReason::AuthFailed { detail } => match of_text(detail) {
+                Some(cause @ FailureCause::SignInDisconnected(_)) => Some(cause),
+                _ => Some(FailureCause::SignInFailed),
+            },
             DisconnectReason::Untrusted { .. } => blocked.or(Some(FailureCause::HostKeyRejected)),
             // The setting that refused it decides, then the error's I/O kind; its text is read
             // only for an error with neither.

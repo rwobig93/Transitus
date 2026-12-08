@@ -20,7 +20,7 @@ pub use crate::handler::{
 };
 
 use crate::agent::{SshAgentClient, SystemAgent};
-use crate::auth::{AuthNegotiator, AuthRegistry, AuthSession, AuthSuccess};
+use crate::auth::{AuthError, AuthNegotiator, AuthRegistry, AuthSession, AuthSuccess};
 use crate::error::{ConnectPhase, Refusal, SshError};
 use crate::events::{self, NegotiatedAlgorithms, SshEvent};
 use crate::forward::ForwardRouter;
@@ -287,19 +287,25 @@ impl SshClient {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .take()
                 };
-                Err(
-                    match (take(&shared.kex_refusal), take(&shared.host_key_rejection)) {
-                        (Some(refusal), _) => SshError::KexRefused(refusal),
-                        (None, Some(refusal)) => SshError::HostKeyRejected(refusal),
-                        (None, None) if matches!(err, russh::Error::NoCommonAlgo { .. }) => {
-                            no_common_algorithm(err, &config.withheld)
+                let refusals = (take(&shared.kex_refusal), take(&shared.host_key_rejection));
+                Err(match refusals {
+                    (Some(refusal), _) => SshError::KexRefused(refusal),
+                    (None, Some(refusal)) => SshError::HostKeyRejected(refusal),
+                    (None, None) if matches!(err, russh::Error::NoCommonAlgo { .. }) => {
+                        no_common_algorithm(err, &config.withheld)
+                    }
+                    (None, None) if EndCause::of(&err).hung_up() => {
+                        match shared.server_disconnect().await {
+                            Some((code, description)) => SshError::ServerDisconnected {
+                                code,
+                                description,
+                                phase: ConnectPhase::Handshake,
+                            },
+                            None => SshError::HandshakeClosed(err),
                         }
-                        (None, None) if EndCause::of(&err).hung_up() => {
-                            SshError::HandshakeClosed(err)
-                        }
-                        (None, None) => SshError::Protocol(err),
-                    },
-                )
+                    }
+                    (None, None) => SshError::Protocol(err),
+                })
             }
         }
     }
@@ -341,7 +347,22 @@ impl SshClient {
                 SIGN_IN_TIMEOUT,
             ));
         };
-        let success = result?;
+        let success = match result {
+            Ok(success) => success,
+            // A server that ends the connection mid sign-in (too many failures, a ban) makes
+            // the next call fail with a bare channel error; its disconnect message says why.
+            Err(err @ (AuthError::Ssh(_) | AuthError::Disconnected)) => {
+                return Err(match self.shared.server_disconnect().await {
+                    Some((code, description)) => SshError::ServerDisconnected {
+                        code,
+                        description,
+                        phase: ConnectPhase::SignIn,
+                    },
+                    None => err.into(),
+                });
+            }
+            Err(err) => return Err(err.into()),
+        };
         self.authenticated = Some(success.clone());
         Ok(success)
     }

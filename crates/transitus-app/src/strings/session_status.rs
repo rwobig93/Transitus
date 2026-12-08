@@ -979,6 +979,15 @@ pub fn failure_cause(cause: &crate::session::failure_cause::FailureCause) -> Str
                 format!("The server ended the session: {reason}")
             }
         }
+        FailureCause::SignInDisconnected(reason) => {
+            let reason =
+                crate::session::status_bar::clean_remote_text(reason, FAILURE_SERVER_REASON_CHARS);
+            if reason.is_empty() {
+                "The server ended the connection while signing in".to_owned()
+            } else {
+                format!("The server ended the connection while signing in: {reason}")
+            }
+        }
         FailureCause::Unresponsive => {
             "The server stopped answering. Its network connection may have been lost".to_owned()
         }

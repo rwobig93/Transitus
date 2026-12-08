@@ -99,6 +99,8 @@ pub enum FailureCause {
     CertificateUntrusted,
     /// The server ended the session and said why (possibly nothing).
     ServerDisconnected(String),
+    /// The server ended the connection while signing in and said why (possibly nothing).
+    SignInDisconnected(String),
     /// An established connection stopped answering.
     Unresponsive,
     /// An established connection ended and nothing says how.
@@ -142,6 +144,8 @@ impl FailureCause {
             Some(Self::NameNotFound)
         } else if lower.contains("host key rejected") {
             Some(Self::HostKeyRejected)
+        } else if let Some(reason) = Self::sign_in_disconnect_in(text) {
+            Some(Self::SignInDisconnected(reason))
         } else if has(&SIGN_IN_WORDS) {
             Some(Self::SignInFailed)
         } else if says_timed_out(&lower) || lower.contains("did not answer in time") {
@@ -200,6 +204,23 @@ impl FailureCause {
                 EndCause::Other => Self::of_text(error),
             },
         }
+    }
+
+    /// The server's message in `...closed the connection during sign-in: disconnect 2 (protocol
+    /// error): <message>`, empty when the text carries none.
+    fn sign_in_disconnect_in(text: &str) -> Option<String> {
+        const MARKER: &str = "the server closed the connection during sign-in";
+        let start = text.find(MARKER)? + MARKER.len();
+        let rest = text[start..].strip_prefix(": ").unwrap_or_default();
+        let Some(coded) = rest.strip_prefix("disconnect ") else {
+            return Some(rest.to_owned());
+        };
+        let coded = coded.trim_start_matches(|c: char| c.is_ascii_digit());
+        let coded = match coded.strip_prefix(" (") {
+            Some(named) => named.split_once(')').map_or("", |(_, after)| after),
+            None => coded,
+        };
+        Some(coded.strip_prefix(": ").unwrap_or_default().to_owned())
     }
 
     /// The cause named by the `(os error N)` an I/O error's text ends with.
@@ -300,6 +321,25 @@ mod tests {
             (
                 "sign-in failed: 530 Login incorrect".into(),
                 FailureCause::SignInFailed,
+            ),
+            (
+                "connect failed: the server closed the connection during sign-in: disconnect 2 \
+                 (protocol error): Too many authentication failures"
+                    .into(),
+                FailureCause::SignInDisconnected("Too many authentication failures".into()),
+            ),
+            (
+                "the server closed the connection during sign-in: disconnect 99: bye (now)".into(),
+                FailureCause::SignInDisconnected("bye (now)".into()),
+            ),
+            (
+                "the server closed the connection during sign-in: disconnect 2 (protocol error)"
+                    .into(),
+                FailureCause::SignInDisconnected(String::new()),
+            ),
+            (
+                "the server closed the connection during sign-in".into(),
+                FailureCause::SignInDisconnected(String::new()),
             ),
             (
                 "connection lost: early eof".into(),
@@ -497,6 +537,7 @@ mod tests {
             FailureCause::HostKeyRejected,
             FailureCause::CertificateUntrusted,
             FailureCause::ServerDisconnected(String::new()),
+            FailureCause::SignInDisconnected(String::new()),
             FailureCause::Unresponsive,
             FailureCause::Lost,
             FailureCause::ProtocolError,
@@ -516,5 +557,10 @@ mod tests {
         let said = FailureCause::ServerDisconnected("bye\u{1b}[2J\nnow".into()).sentence();
         assert!(!said.chars().any(char::is_control), "{said:?}");
         assert!(said.contains("bye"), "{said:?}");
+
+        let said = FailureCause::SignInDisconnected("Too many\u{1b}[2J tries".into()).sentence();
+        assert!(!said.chars().any(char::is_control), "{said:?}");
+        assert!(said.contains("while signing in"), "{said:?}");
+        assert!(said.contains("Too many"), "{said:?}");
     }
 }

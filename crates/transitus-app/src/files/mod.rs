@@ -165,7 +165,9 @@ impl LinkFailure {
     fn reason_of(cause: &FailureCause) -> Option<FailureReason> {
         match cause {
             FailureCause::TimedOut => Some(FailureReason::TimedOut),
-            FailureCause::SignInFailed => Some(FailureReason::SignInFailed),
+            FailureCause::SignInFailed | FailureCause::SignInDisconnected(_) => {
+                Some(FailureReason::SignInFailed)
+            }
             FailureCause::HostKeyRejected | FailureCause::CertificateUntrusted => {
                 Some(FailureReason::Untrusted)
             }

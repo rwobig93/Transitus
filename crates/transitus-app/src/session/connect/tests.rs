@@ -233,6 +233,26 @@ fn a_summary_from_the_transport_leads_the_panel_and_the_error_stays_in_the_detai
 }
 
 #[test]
+fn a_server_that_hangs_up_during_sign_in_keeps_the_heading_and_shows_its_message_in_the_detail() {
+    let text = "connect failed: the server closed the connection during sign-in: disconnect 2 \
+                (protocol error): Too many authentication failures";
+    let mut c = SessionConnection::new();
+    c.set_connect_error(Some(ConnectError {
+        text: text.into(),
+        ..ConnectError::default()
+    }));
+    c.on_state(TransportState::Failed(ErrorKind::Auth));
+    let report = c.failure().expect("disconnected");
+    assert_eq!(report.reason, FailureReason::SignInFailed);
+    assert_eq!(
+        report.short,
+        "The server ended the connection while signing in: Too many authentication failures"
+    );
+    assert!(report.detail.contains("disconnect 2 (protocol error)"));
+    assert!(report.detail.contains("Too many authentication failures"));
+}
+
+#[test]
 fn a_connect_error_is_classified_by_its_io_kind_and_names_where_it_failed() {
     let failed = |error: ConnectError| {
         let mut c = SessionConnection::new();

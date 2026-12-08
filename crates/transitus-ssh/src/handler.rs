@@ -117,6 +117,9 @@ impl SessionEnd {
     }
 }
 
+/// How long a failed call waits for the session task to record the server's disconnect message.
+const DISCONNECT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
 type EndListener = Box<dyn Fn(&SessionEnd) + Send + Sync>;
 
 /// State shared between a [`ClientHandler`] (owned by the russh session task) and the
@@ -187,6 +190,30 @@ impl SessionShared {
             }
             None => listeners.push(listener),
         }
+    }
+
+    /// The reason code and message of the `SSH_MSG_DISCONNECT` the server sent, if it sent one.
+    pub fn peek_server_disconnect(&self) -> Option<(Option<u32>, String)> {
+        let from = |end: &SessionEnd| match end {
+            SessionEnd::Disconnected {
+                reason_code,
+                description,
+            } => Some((*reason_code, description.clone())),
+            SessionEnd::Failed { .. } => None,
+        };
+        let recorded = self.end_reason.lock_recover().as_ref().and_then(from);
+        recorded.or_else(|| self.ended.borrow().as_ref().and_then(from))
+    }
+
+    /// Like [`peek_server_disconnect`](Self::peek_server_disconnect), but gives the session task
+    /// a moment to record the message when a call on the connection failed before it did.
+    pub async fn server_disconnect(&self) -> Option<(Option<u32>, String)> {
+        if let Some(found) = self.peek_server_disconnect() {
+            return Some(found);
+        }
+        let mut ended = self.subscribe_end();
+        let _ = tokio::time::timeout(DISCONNECT_GRACE, ended.wait_for(Option::is_some)).await;
+        self.peek_server_disconnect()
     }
 
     fn record_end_reason(&self, end: SessionEnd) {
@@ -671,5 +698,36 @@ mod tests {
             }
         );
         assert_eq!(end.describe(), "disconnected: try later");
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_finds_the_servers_disconnect_message_once_it_is_recorded() {
+        let shared = Arc::new(SessionShared::new(
+            crate::events::channel(),
+            ResourceProbe::new(),
+            None,
+            None,
+        ));
+        assert_eq!(shared.peek_server_disconnect(), None);
+        let late = shared.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            late.record_end_reason(SessionEnd::Disconnected {
+                reason_code: Some(2),
+                description: "Too many authentication failures".into(),
+            });
+            late.finish();
+        });
+        assert_eq!(
+            shared.server_disconnect().await,
+            Some((Some(2), "Too many authentication failures".into()))
+        );
+
+        let failed = SessionShared::new(crate::events::channel(), ResourceProbe::new(), None, None);
+        failed.record_end_reason(SessionEnd::Failed {
+            cause: EndCause::Other,
+            error: "x".into(),
+        });
+        assert_eq!(failed.peek_server_disconnect(), None);
     }
 }

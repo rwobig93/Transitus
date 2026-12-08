@@ -1033,6 +1033,15 @@ mod tests {
     }
 
     #[test]
+    fn a_wildcard_entry_without_a_highlighted_match_never_connects() {
+        for input in ["dc1-*-leaf", "sw-?", "ssh>dc1-*", "dc1-*:22"] {
+            let mut bar = typed(input, Vec::new());
+            assert_eq!(bar.update(Message::Submit), Outcome::None, "{input}");
+            assert_eq!(bar.error(), Some(QuickConnectError::InvalidHost), "{input}");
+        }
+    }
+
+    #[test]
     fn typing_a_known_prefix_sets_the_picker_before_enter() {
         for (input, picker) in [
             ("rdp>", QuickProtocol::Rdp),

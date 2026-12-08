@@ -270,12 +270,15 @@ fn parse_target(protocol: QuickProtocol, input: &str) -> Result<QuickConnect, Qu
 }
 
 /// A host name or IPv4 address as typed: not empty, not too long, and free of whitespace,
-/// control characters and the separators of URLs and `user@host` entries.
+/// control characters, the separators of URLs and `user@host` entries and the `*` and `?` of
+/// search patterns.
 fn is_plain_host(host: &str) -> bool {
     !host.is_empty()
         && host.len() <= MAX_HOST_LEN
         && !host.chars().any(|c| {
-            c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@' | '[' | ']')
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '/' | '\\' | '@' | '[' | ']' | '*' | '?')
         })
 }
 

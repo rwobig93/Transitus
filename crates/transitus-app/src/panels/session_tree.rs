@@ -88,6 +88,7 @@
 //! are `CredentialRef`s into the vault) and are never read here.
 
 mod folder_state;
+mod glob;
 mod history;
 mod keys;
 mod menu;

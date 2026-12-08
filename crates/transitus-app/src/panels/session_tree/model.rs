@@ -39,6 +39,9 @@ use transitus_script::api::Event;
 use crate::dialogs::session_editor::SessionInfo;
 use crate::strings;
 
+use super::glob::Needle;
+use super::quick_connect::QuickProtocol;
+
 /// Counts the unit steps of indexing and filtering (comparisons, matches, node visits, parent
 /// hops) in test builds; compiles to nothing otherwise.
 mod work {
@@ -123,25 +126,41 @@ impl SessionEntry {
         }
     }
 
-    /// How well the session matches the lower-cased `needle`; `None` when it does not.
-    fn rank(&self, needle: &str) -> Option<MatchRank> {
+    /// How well the session matches `needle`; `None` when it does not. A pattern is tested
+    /// against the name, then the host, then the tags, and ranks as a whole-name match on the name.
+    fn rank(&self, needle: &Needle) -> Option<MatchRank> {
         work::step();
-        if self.name_lc == needle {
-            Some(MatchRank::Name)
-        } else if self.name_lc.starts_with(needle) {
-            Some(MatchRank::NamePrefix)
-        } else if self.name_lc.contains(needle) {
-            Some(MatchRank::InName)
-        } else if self.host_lc.contains(needle) {
-            Some(MatchRank::InHost)
-        } else if self.tags_lc.iter().any(|tag| tag.contains(needle)) {
-            Some(MatchRank::InTag)
-        } else {
-            None
+        match needle {
+            Needle::Plain(text) => {
+                if self.name_lc == *text {
+                    Some(MatchRank::Name)
+                } else if self.name_lc.starts_with(text.as_str()) {
+                    Some(MatchRank::NamePrefix)
+                } else if self.name_lc.contains(text.as_str()) {
+                    Some(MatchRank::InName)
+                } else if self.host_lc.contains(text.as_str()) {
+                    Some(MatchRank::InHost)
+                } else if self.tags_lc.iter().any(|tag| tag.contains(text.as_str())) {
+                    Some(MatchRank::InTag)
+                } else {
+                    None
+                }
+            }
+            Needle::Glob(_) => {
+                if needle.is_match(&self.name_lc) {
+                    Some(MatchRank::Name)
+                } else if needle.is_match(&self.host_lc) {
+                    Some(MatchRank::InHost)
+                } else if self.tags_lc.iter().any(|tag| needle.is_match(tag)) {
+                    Some(MatchRank::InTag)
+                } else {
+                    None
+                }
+            }
         }
     }
 
-    fn matches(&self, needle: &str) -> bool {
+    fn matches(&self, needle: &Needle) -> bool {
         self.rank(needle).is_some()
     }
 }
@@ -388,8 +407,8 @@ pub struct TreeModel {
     sessions: HashMap<SessionId, SessionEntry>,
     children: HashMap<Option<FolderId>, Children>,
     collapsed: HashSet<FolderId>,
-    /// The trimmed, lower-cased search text; empty means no filter.
-    needle: String,
+    /// The search text; empty means no filter.
+    needle: Needle,
 }
 
 impl TreeModel {
@@ -481,9 +500,14 @@ impl TreeModel {
     /// The sessions matching `text` (trimmed, case-insensitive, by the filter's rule), best
     /// first: the exact name, a name that starts with it, a name that contains it, then the
     /// host, then a tag; within each, by name and then id. At most `limit`. The folder name and the
-    /// protocol are shown, not matched.
+    /// protocol are shown, not matched; a leading `protocol>` is dropped from `text`, and `*` and
+    /// `?` make it a pattern for the whole field.
     pub fn ranked_sessions(&self, text: &str, limit: usize) -> Vec<ConnectMatch> {
-        let needle = text.trim().to_lowercase();
+        let text = match QuickProtocol::from_prefix(text) {
+            Some(_) => text.split_once('>').map_or(text, |(_, rest)| rest),
+            None => text,
+        };
+        let needle = Needle::parse(text);
         if needle.is_empty() {
             return Vec::new();
         }
@@ -664,9 +688,10 @@ impl TreeModel {
 
     /// Sets the search text. Matching is a case-insensitive substring test against a session's
     /// name, host (the device path for serial) and tags, and against a folder's name: a folder
-    /// that matches shows with everything below it.
+    /// that matches shows with everything below it. With `*` or `?` in the text it is a pattern
+    /// for the whole name, host or tag instead.
     pub fn set_filter(&mut self, text: &str) {
-        self.needle = text.trim().to_lowercase();
+        self.needle = Needle::parse(text);
     }
 
     pub fn is_filtering(&self) -> bool {
@@ -833,7 +858,7 @@ impl TreeModel {
         let named: HashSet<FolderId> = if filtering {
             self.folders
                 .iter()
-                .filter(|(_, entry)| entry.name_lc.contains(&self.needle))
+                .filter(|(_, entry)| self.needle.is_match(&entry.name_lc))
                 .map(|(id, _)| *id)
                 .collect()
         } else {
@@ -2205,6 +2230,48 @@ mod tests {
         assert_eq!(ranked("w", 1), [f.web.id]);
         assert!(ranked("  ", 20).is_empty());
         assert!(ranked("nothing", 20).is_empty());
+    }
+
+    #[test]
+    fn a_pattern_matches_the_whole_name_host_or_tag() {
+        let f = fixture();
+        let ranked = |text: &str| -> Vec<SessionId> {
+            f.model
+                .ranked_sessions(text, 20)
+                .into_iter()
+                .map(|info| info.id)
+                .collect()
+        };
+
+        assert_eq!(ranked("sw-*"), [f.sw1.id, f.sw2.id]);
+        assert_eq!(ranked("SW-?"), [f.sw1.id, f.sw2.id]);
+        assert_eq!(ranked("*-1"), [f.sw1.id]);
+        assert_eq!(ranked("w*"), [f.web.id], "anchored at the start");
+        assert_eq!(ranked("10.0.0.?"), [f.sw1.id, f.sw2.id], "the host");
+        assert_eq!(ranked("pro*"), [f.web.id], "a tag");
+        assert_eq!(
+            ranked("ssh>sw-*"),
+            [f.sw1.id, f.sw2.id],
+            "the prefix is dropped"
+        );
+        assert_eq!(ranked("ssh>sw-1"), [f.sw1.id], "also without a pattern");
+        assert!(ranked("*nothing*").is_empty());
+    }
+
+    #[test]
+    fn a_folder_pattern_shows_the_folder_with_its_children() {
+        let mut f = fixture();
+
+        f.model.set_filter("c*e");
+
+        assert_eq!(names(&f.model), ["Lab", "  core", "    sw-1", "    SW-2"]);
+
+        f.model.set_filter("edg");
+        assert_eq!(names(&f.model), ["Lab", "  Edge"]);
+        f.model.set_filter("edg*");
+        assert_eq!(names(&f.model), ["Lab", "  Edge"]);
+        f.model.set_filter("dg*");
+        assert!(names(&f.model).is_empty(), "anchored at the start");
     }
 
     #[test]

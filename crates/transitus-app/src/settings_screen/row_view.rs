@@ -85,12 +85,15 @@ impl SettingsModel {
                 .height(WindowGrid::ROW_HEIGHT)
                 .align_y(iced::Alignment::Center)
             };
-            let rows = fit.lines(&kinds).into_iter().map(|line| {
-                iced::widget::Row::with_children(line.into_iter().map(|kind| cell(kind).into()))
-                    .spacing(style::SPACE_MD)
-                    .into()
+            // One widget column per grid column, so Tab walks A-Z down each column as displayed.
+            let columns = fit.columns(&kinds).into_iter().map(|column| {
+                iced::widget::Column::with_children(
+                    column.into_iter().map(|kind| cell(kind).into()),
+                )
+                .spacing(WindowGrid::ROW_GAP)
+                .into()
             });
-            container(iced::widget::Column::with_children(rows).spacing(style::SPACE_SM))
+            container(iced::widget::Row::with_children(columns).spacing(WindowGrid::GAP))
                 .height(fit.height())
                 .into()
         })
@@ -604,8 +607,14 @@ impl WindowGrid {
         }
     }
 
-    /// `items` laid out column by column, so each column reads in order from top to bottom and
-    /// the last column is the short one. Each returned line is one row of the grid.
+    /// `items` split into columns that each read in order from top to bottom, the last one
+    /// being the short one.
+    fn columns<T: Copy>(&self, items: &[T]) -> Vec<Vec<T>> {
+        items.chunks(self.rows.max(1)).map(<[T]>::to_vec).collect()
+    }
+
+    /// The same layout as [`Self::columns`], one row of the grid per line.
+    #[cfg(test)]
     pub(super) fn lines<T: Copy>(&self, items: &[T]) -> Vec<Vec<T>> {
         (0..self.rows)
             .map(|row| {
@@ -713,6 +722,17 @@ mod tests {
         assert_eq!(lines(3), [vec![0, 3, 6], vec![1, 4], vec![2, 5]]);
         // The columns shorten from the right when the rows hold more than one item's worth.
         assert_eq!(lines(4), [vec![0, 2, 4, 6], vec![1, 3, 5]]);
+    }
+
+    #[test]
+    fn the_widget_columns_flatten_to_the_a_to_z_order() {
+        let kinds = ChildKind::sorted_by_label();
+        for columns in 1..=WindowGrid::MAX_COLUMNS {
+            let grid = WindowGrid::with_columns(columns, kinds.len());
+            let split = grid.columns(&kinds);
+            assert!(split.len() <= columns, "{columns}");
+            assert_eq!(split.concat(), kinds, "{columns}");
+        }
     }
 
     #[test]

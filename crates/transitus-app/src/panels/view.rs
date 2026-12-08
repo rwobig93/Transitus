@@ -1161,7 +1161,7 @@ mod tests {
     }
 
     #[test]
-    fn after_a_blur_no_bottom_tab_carries_its_bar_until_one_is_used() {
+    fn after_a_blur_the_active_bottom_tab_keeps_its_bar() {
         use crate::panels::BlurCause;
         use crate::widgets::selection_cue::Shape::Bar;
         use crate::widgets::selection_cue::probe::flags;
@@ -1175,10 +1175,7 @@ mod tests {
             assert!(lit(&panels), "baseline");
 
             let _ = panels.blur(cause, None);
-            assert!(!lit(&panels), "{cause:?}");
-
-            let _ = panels.update(Message::TabActivated(PanelId::new("cmd")));
-            assert!(lit(&panels), "{cause:?}: using a tab lights it");
+            assert!(lit(&panels), "{cause:?}: the active tab stays lit");
         }
     }
 

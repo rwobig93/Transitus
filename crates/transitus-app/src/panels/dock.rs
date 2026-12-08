@@ -23,8 +23,8 @@
 //!   opens it as the overlay; moving focus anywhere else closes it again. A drawer opened from
 //!   code has no focus and stays until it is dismissed or focus moves to another panel.
 //! - A *blur* ([`Dock::blur`]) dismisses visual focus: focus returns to the workspace, a hover
-//!   overlay closes (a click-opened one too when asked) and the open and active tabs are drawn
-//!   plain ([`SlotPlan::quiet`]) until a tab or an overlay panel is used again.
+//!   overlay closes (a click-opened one too when asked) and the open tab is drawn plain
+//!   ([`SlotPlan::quiet`]) until a tab or an overlay panel is used again. The active tab stays lit.
 //! - A slot the View preferences hide is inert: its plan is empty, nothing in it can be opened,
 //!   focused or dropped on, and the overlay or focus that sat in it goes. Its saved flags stay.
 //! - The slot sizes and the per-panel pin and collapse flags live in a [`PanelLayout`], the
@@ -98,16 +98,16 @@ pub struct SlotPlan {
     pub overlay: Option<PanelId>,
     /// The overlay panel fills the window area above the strip instead of using its own size.
     pub expanded: bool,
-    /// A blur held back the open and active looks of the tabs (see [`Dock::blur`]).
+    /// A blur held back the open look of the tabs (see [`Dock::blur`]).
     pub quiet: bool,
 }
 
 impl SlotPlan {
-    /// `tab` as it is drawn: open and active only while the plan is not [quiet](Self::quiet).
+    /// `tab` as it is drawn: open only while the plan is not [quiet](Self::quiet); the active
+    /// tab stays active.
     pub fn drawn(&self, tab: &Tab) -> Tab {
         Tab {
             open: tab.open && !self.quiet,
-            active: tab.active && !self.quiet,
             ..tab.clone()
         }
     }
@@ -721,8 +721,9 @@ impl Dock {
     }
 
     /// Dismisses visual focus. Focus returns to the workspace unless `keep_focus`, and the
-    /// overlay closes as `close` says. The open and active tabs are drawn plain until a tab or
-    /// an overlay panel is used again, so a drawer that stays open no longer stands out.
+    /// overlay closes as `close` says. The open tab is drawn plain until a tab or an overlay
+    /// panel is used again, so a drawer that stays open no longer stands out; the active tab
+    /// keeps its look.
     pub fn blur(&mut self, close: CloseOverlay, keep_focus: bool) {
         let closes = match close {
             CloseOverlay::Never => false,

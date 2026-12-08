@@ -65,8 +65,8 @@
 //!   with a bar, not only by its color. The drawer's height is resized like a slot and remembered.
 //! - A press on blank space inside a panel, or the main window losing focus to another
 //!   application, *blurs* the panels ([`Panels::blur`], [`BlurCause`]): highlights that only say
-//!   where the user was go (open and active tabs are drawn plain, each panel drops its own
-//!   through [`PanelHost::blur`]), a hover-opened overlay closes, and the empty click also
+//!   where the user was go (the open tab is drawn plain, the active one stays lit, each panel
+//!   drops its own through [`PanelHost::blur`]), a hover-opened overlay closes, and the empty click also
 //!   closes a click-opened overlay it did not land in. Losing window focus keeps a click-opened
 //!   drawer open and takes the keyboard from the panels.
 //! - Pin, collapse, slot visibility and sizes are saved to the config directory (see [`state`])
@@ -862,8 +862,8 @@ impl<M: Send + 'static> Panels<M> {
     /// ([`BlurCause::WindowUnfocus`]). Every panel hears [`PanelHost::blur`] first. Then, unless
     /// a drag or a menu holds the overlay open ([`PanelHost::keeps_open`]), an overlay the
     /// pointer opened closes, and an empty click outside the overlay closes one opened by a
-    /// click or from code too, the drawer included; the open and active tabs are drawn plain
-    /// whatever stays open. A window losing focus also takes the keyboard from a panel or a
+    /// click or from code too, the drawer included; the open tab is drawn plain whatever stays
+    /// open, the active one stays lit. A window losing focus also takes the keyboard from a panel or a
     /// quick action field, keeping their text; after an empty click the press itself focuses
     /// the panel it landed in.
     pub fn blur(&mut self, cause: BlurCause, inside: Option<&PanelId>) -> Task<M> {
@@ -2103,14 +2103,18 @@ mod tests {
 
     /// Whether the bottom strip draws `name`'s tab as the open or active one.
     fn drawn_lit(panels: &Panels<()>, name: &str) -> bool {
+        let drawn = drawn_tab(panels, name);
+        drawn.open || drawn.active
+    }
+
+    fn drawn_tab(panels: &Panels<()>, name: &str) -> super::dock::Tab {
         let plan = panels.dock().plan(Slot::Bottom);
         let tab = plan
             .tabs
             .iter()
             .find(|tab| tab.id == id(name))
             .expect("a tab");
-        let drawn = plan.drawn(tab);
-        drawn.open || drawn.active
+        plan.drawn(tab)
     }
 
     #[test]
@@ -2121,10 +2125,14 @@ mod tests {
         let _ = panels.update(Message::EmptyPressed(id("tree")));
 
         assert_eq!(panels.dock().drawer(), None);
-        assert!(!drawn_lit(&panels, "cmd"), "the active tab is drawn plain");
+        assert!(!drawn_tab(&panels, "cmd").open, "the open look is gone");
+        assert!(drawn_tab(&panels, "cmd").active, "the active tab stays lit");
 
         let _ = panels.update(Message::TabClicked(id("cmd")));
-        assert!(drawn_lit(&panels, "cmd"), "using the tab lights it again");
+        assert!(
+            drawn_tab(&panels, "cmd").open,
+            "using the tab opens it again"
+        );
     }
 
     #[test]
@@ -2151,7 +2159,8 @@ mod tests {
             None,
             "the drawer header is not focused"
         );
-        assert!(!drawn_lit(&panels, "cmd"), "its tab is drawn plain");
+        assert!(!drawn_tab(&panels, "cmd").open, "its tab is not drawn open");
+        assert!(drawn_tab(&panels, "cmd").active, "its tab stays active");
         assert!(!panels.holds_keyboard());
     }
 

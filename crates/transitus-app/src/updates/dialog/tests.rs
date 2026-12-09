@@ -390,6 +390,7 @@ fn the_install_steps_follow_the_install_type() {
             &[
                 "Transitus downloads and verifies the package",
                 "You install it with administrator rights using the command shown afterwards",
+                "Transitus closes once the install finishes, which ends open sessions",
             ],
         ),
         (

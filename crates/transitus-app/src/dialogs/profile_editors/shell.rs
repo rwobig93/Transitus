@@ -1310,7 +1310,8 @@ impl<E: ProfileEditor> Shell<E> {
         ]
         .spacing(12);
         let body = style::scroll_form(
-            container(current.editor.view().map(ShellMessage::Edit)).padding(iced::Padding::ZERO.left(8.0)),
+            container(current.editor.view().map(ShellMessage::Edit))
+                .padding(iced::Padding::ZERO.left(8.0)),
         )
         .width(Length::Fill);
         let mut content = column![]

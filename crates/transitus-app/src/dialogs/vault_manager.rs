@@ -2017,10 +2017,12 @@ impl VaultManager {
         }
         // A form can be taller than a window made small.
         let content: Element<'_, Message> = match &open.view {
-            View::Form(_) | View::ChangePassword(_) | View::Picker(_) => style::scroll_form(content)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
+            View::Form(_) | View::ChangePassword(_) | View::Picker(_) => {
+                style::scroll_form(content)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
             View::List
             | View::Delete(_)
             | View::TurnOff

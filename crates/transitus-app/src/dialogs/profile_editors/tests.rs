@@ -383,6 +383,10 @@ fn the_open_type_tab_has_a_marker_and_an_underline_the_others_lack() {
             // The built-in Network Gear profile.
             markers.push(false);
         }
+        if *ty == ProfileType::KeyMapping {
+            // The built-in Default and Network Gear profiles.
+            markers.extend([false, false]);
+        }
         if *ty == ProfileType::Protocols {
             // The built-in profile of the protocol shown first.
             markers.push(false);

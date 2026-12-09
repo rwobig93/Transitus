@@ -8,7 +8,7 @@
 //!   live, so the automation API works on the same code;
 //! - [`shell`] is the state and view shared by every type: the list, name, save, delete,
 //!   set-as-default and the unsaved-changes prompt, generic over [`shell::ProfileEditor`];
-//! - [`color`], [`highlight`], [`keepalive`], [`ssh_config`] and [`button_bar`] are the per-type
+//! - [`color`], [`highlight`], [`keepalive`], [`key_mapping`], [`ssh_config`] and [`button_bar`] are the per-type
 //!   editors; [`color_import`] reads scheme files for [`color`];
 //! - [`protocol`] is the Protocols tab: a protocol selector over one shell per protocol profile
 //!   kind, whose editor is the session editor's form in profile mode;
@@ -64,6 +64,7 @@ pub mod color_import;
 pub mod defaults;
 pub mod highlight;
 pub mod keepalive;
+pub mod key_mapping;
 pub mod kind;
 pub mod protocol;
 pub mod send_options;
@@ -304,6 +305,7 @@ profile_types! {
     Color => Pane<color::ColorEditor>,
     Highlight => Pane<highlight::HighlightEditor>,
     Keepalive => Pane<keepalive::KeepaliveEditor>,
+    KeyMapping => Pane<key_mapping::KeyMappingEditor>,
     SshConfig => Pane<ssh_config::SshConfigEditor>,
     ButtonBar => Pane<button_bar::ButtonBarEditor>,
     Protocols => protocol::ProtocolPane,

@@ -632,8 +632,8 @@ fn tab_reaches_the_terminal_choices_of_a_terminal_protocol_only() {
 
     assert_eq!(
         ssh,
-        rdp + 19,
-        "the Terminal section header, profiles x3, logging, the input options x3, the cursor blink, the text blink, the scrollback, the word delimiters, the script read box and the six typography controls come after the connect-through choice"
+        rdp + 20,
+        "the Terminal section header, profiles x4, logging, the input options x3, the cursor blink, the text blink, the scrollback, the word delimiters, the script read box and the six typography controls come after the connect-through choice"
     );
     assert_eq!(telnet, ssh + 1, "the terminal type in the Terminal section");
     assert_eq!(

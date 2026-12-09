@@ -68,6 +68,7 @@ pub enum FieldId {
     TerminalColor,
     TerminalHighlight,
     TerminalKeepalive,
+    TerminalKeyMapping,
     SessionLogging,
     TerminalCopyOnSelect,
     TerminalConfirmPaste,

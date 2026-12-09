@@ -171,6 +171,7 @@ impl SectionId {
             | FieldId::TabTitle
             | FieldId::TabTitleTemplate => Self::Appearance,
             FieldId::TerminalKeepalive
+            | FieldId::TerminalKeyMapping
             | FieldId::SessionLogging
             | FieldId::TerminalCursorBlink
             | FieldId::TerminalScrollback

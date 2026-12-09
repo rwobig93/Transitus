@@ -205,6 +205,7 @@ impl BulkForm {
                 | FieldId::TerminalColor
                 | FieldId::TerminalHighlight
                 | FieldId::TerminalKeepalive
+                | FieldId::TerminalKeyMapping
                 | FieldId::SessionLogging
                 | FieldId::TerminalCursorBlink
                 | FieldId::TerminalScrollback
@@ -261,6 +262,7 @@ impl BulkForm {
             FieldId::TerminalKeepalive => every(TerminalForm::has_keepalive),
             FieldId::TerminalColor
             | FieldId::TerminalHighlight
+            | FieldId::TerminalKeyMapping
             | FieldId::SessionLogging
             | FieldId::TerminalCursorBlink
             | FieldId::TerminalScrollback

@@ -19,6 +19,7 @@ use crate::dialogs::profile_editors::highlight::{CostWarning, StyleFlag};
 use crate::dialogs::profile_editors::keepalive::{
     PayloadKind as KeepalivePayload, Problem as KeepaliveProblem,
 };
+use crate::dialogs::profile_editors::key_mapping::ActionKind as KeyMappingAction;
 use crate::dialogs::profile_editors::kind::DeleteError;
 use crate::dialogs::profile_editors::protocol::RiskUnit;
 use crate::dialogs::profile_editors::shell::{MAX_NAME_CHARS, Notice, Problem};
@@ -801,6 +802,7 @@ pub const fn algorithm_list_error(kind: AlgorithmKind) -> &'static str {
 pub const EDITOR_LABEL_COLOR_PROFILE: &str = "Color profile";
 pub const EDITOR_LABEL_HIGHLIGHT_PROFILE: &str = "Highlight profile";
 pub const EDITOR_LABEL_KEEPALIVE_PROFILE: &str = "Keepalive profile";
+pub const EDITOR_LABEL_KEY_MAPPING_PROFILE: &str = "Key mapping";
 pub const EDITOR_LABEL_SESSION_LOGGING: &str = "Logging";
 pub const EDITOR_LABEL_CURSOR_BLINK: &str = "Cursor blinks";
 pub const EDITOR_NOTE_CURSOR_BLINK: &str = "A program in the terminal can still change this";
@@ -1172,6 +1174,23 @@ pub const KEEPALIVE_PAYLOAD: &str = "Payload";
 pub const KEEPALIVE_SEND_EVERY: &str = "Repeat every (seconds)";
 pub const KEEPALIVE_AFTER_IDLE: &str = "After idle (seconds)";
 
+pub const KEY_MAPPING_NEW_NAME: &str = "New key mapping profile";
+pub const KEY_MAPPING_NOTE: &str = "A bound key sends the text below instead of its usual encoding; a key with no row keeps it. Write the text in the send syntax, for example {key:ctrl-h} or {key:esc}b";
+pub const KEY_MAPPING_EMPTY: &str = "No keys are bound, so every key keeps its usual encoding";
+pub const KEY_MAPPING_CTRL: &str = "Ctrl";
+pub const KEY_MAPPING_ALT: &str = "Alt";
+pub const KEY_MAPPING_SHIFT: &str = "Shift";
+pub const KEY_MAPPING_PLACEHOLDER_SEND: &str = "Text to send, for example {key:ctrl-a}";
+pub const KEY_MAPPING_ADD: &str = "Add a binding";
+pub const KEY_MAPPING_REMOVE: &str = "Remove";
+
+pub const fn key_mapping_action_label(kind: KeyMappingAction) -> &'static str {
+    match kind {
+        KeyMappingAction::Send => "Send",
+        KeyMappingAction::Ignore => "Ignore",
+    }
+}
+
 pub const SSH_NEW_NAME: &str = "New SSH algorithm profile";
 pub const SSH_ORDER_NOTE: &str =
     "Algorithms are offered to the server in list order; the first one it supports is used";
@@ -1193,6 +1212,7 @@ pub const fn profile_type_label(ty: ProfileType) -> &'static str {
         ProfileType::Color => "Color",
         ProfileType::Highlight => "Highlight",
         ProfileType::Keepalive => "Keepalive",
+        ProfileType::KeyMapping => "Key mapping",
         ProfileType::SshConfig => "SSH algorithms",
         ProfileType::ButtonBar => "Button bar",
         ProfileType::Protocols => "Protocols",

@@ -25,7 +25,7 @@ use crate::widgets::list_editor::ListEdit;
 
 /// What every drawn row of the General tab of SSH sessions is, in tree order: the General,
 /// Connect through, Appearance and Terminal sections.
-const SSH_GENERAL: [FieldId; 23] = [
+const SSH_GENERAL: [FieldId; 24] = [
     FieldId::Description,
     FieldId::Accent,
     FieldId::Folder,
@@ -44,6 +44,7 @@ const SSH_GENERAL: [FieldId; 23] = [
     FieldId::TerminalBoldWeight,
     FieldId::TabTitle,
     FieldId::TerminalKeepalive,
+    FieldId::TerminalKeyMapping,
     FieldId::SessionLogging,
     FieldId::TerminalCursorBlink,
     FieldId::TerminalScrollback,
@@ -284,6 +285,7 @@ fn mixed_protocols_have_no_protocol_tab_and_draw_only_the_rows_all_of_them_have(
             FieldId::TerminalBoldWeight,
             FieldId::TabTitle,
             FieldId::TerminalKeepalive,
+            FieldId::TerminalKeyMapping,
             FieldId::SessionLogging,
             FieldId::TerminalCursorBlink,
             FieldId::TerminalScrollback,

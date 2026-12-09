@@ -12,8 +12,9 @@ use std::sync::{Arc, OnceLock};
 
 use transitus_core::model::{
     AlgorithmChoice, ColorProfileId, CredentialChoice, CredentialRef, FtpSecurity,
-    HighlightProfileId, KeepaliveProfileId, PortForwardSpec, ProfileChoice, ProfileProtocol,
-    ProxyChoice, Session, SessionLogging, SmartCardKey, Source, TabTitle, X11Settings,
+    HighlightProfileId, KeepaliveProfileId, KeyMappingProfileId, PortForwardSpec, ProfileChoice,
+    ProfileProtocol, ProxyChoice, Session, SessionLogging, SmartCardKey, Source, TabTitle,
+    X11Settings,
 };
 use transitus_core::profiles::protocol::{
     Effective, FieldSource, Parent, PolicyBaseline, ProtocolProfileSet, ResolveNotice,
@@ -130,6 +131,14 @@ impl Resolution {
         Some(self.inherited(
             &terminal.settings.highlight_profile,
             terminal.sources.highlight_profile,
+        ))
+    }
+
+    pub fn key_mapping(&self) -> Option<Inherited<ProfileChoice<KeyMappingProfileId>>> {
+        let terminal = self.effective.terminal.as_ref()?;
+        Some(self.inherited(
+            &terminal.settings.key_mapping_profile,
+            terminal.sources.key_mapping_profile,
         ))
     }
 
@@ -734,6 +743,7 @@ mod tests {
             TerminalEdit::ColorProfile(Some(ProfileChoice::Off)),
             TerminalEdit::HighlightProfile(Some(ProfileChoice::Off)),
             TerminalEdit::KeepaliveProfile(Some(ProfileChoice::Off)),
+            TerminalEdit::KeyMappingProfile(Some(ProfileChoice::Off)),
             TerminalEdit::Logging(SessionLogging::Off),
             TerminalEdit::CopyOnSelect(Some(true)),
             TerminalEdit::ConfirmMultilinePaste(Some(true)),
@@ -765,7 +775,7 @@ mod tests {
             .iter()
             .filter(|t| *t == strings::EDITOR_RESET_INHERITED)
             .count();
-        assert_eq!(resets, 21, "one per unit");
+        assert_eq!(resets, 22, "one per unit");
     }
 
     #[test]

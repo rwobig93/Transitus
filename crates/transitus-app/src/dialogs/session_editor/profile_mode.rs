@@ -432,6 +432,7 @@ impl SessionForm {
             let terminal = &mut carrier.terminal;
             terminal.color_profile = units.color_profile;
             terminal.highlight_profile = units.highlight_profile;
+            terminal.key_mapping_profile = units.key_mapping_profile;
             terminal.logging = units.logging;
             terminal.copy_on_select = units.copy_on_select;
             terminal.confirm_multiline_paste = units.confirm_multiline_paste;
@@ -480,6 +481,7 @@ impl SessionForm {
         if let Some(units) = profile.terminal_mut() {
             units.color_profile = terminal.color_profile;
             units.highlight_profile = terminal.highlight_profile;
+            units.key_mapping_profile = terminal.key_mapping_profile;
             units.logging = terminal.logging;
             units.copy_on_select = terminal.copy_on_select;
             if !self.paste_question_untouched() {

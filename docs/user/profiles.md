@@ -2,7 +2,7 @@
 
 Audience: users
 
-A profile is a named, reusable set of options. Transitus has six kinds: color, highlight, keepalive, SSH algorithms, button bar and protocol. You create them in the **Profiles** window. A protocol profile holds the defaults of everything a session of one protocol can leave unset, including which color, highlight, keepalive and SSH algorithm profile it uses. See [Protocol profiles](#protocol-profiles)
+A profile is a named, reusable set of options. Transitus has seven kinds: color, highlight, keepalive, key mapping, SSH algorithms, button bar and protocol. You create them in the **Profiles** window. A protocol profile holds the defaults of everything a session of one protocol can leave unset, including which color, highlight, keepalive, key mapping and SSH algorithm profile it uses. See [Protocol profiles](#protocol-profiles)
 
 ## What each profile does
 
@@ -11,6 +11,7 @@ A profile is a named, reusable set of options. Transitus has six kinds: color, h
 | Protocol | Yes, on the **Protocols** tab. See [Protocol profiles](#protocol-profiles) | Yes. A session takes every setting it does not set itself from its protocol profile, or from the default profile of its protocol when it names none |
 | SSH algorithms | Yes | Yes. A session picks one, or inherits the one its protocol profile sets, or uses the built-in **Modern** set |
 | Keepalive | Yes | Yes for SSH (also through a jump host) and Telnet. A session picks one, or inherits the one its protocol profile sets. Serial sessions have no keepalive |
+| Key mapping | Yes | Yes for terminal sessions (SSH, Telnet, Serial, local shell). A session picks one, or inherits the one its protocol profile sets, or uses the built-in **Default**, which changes no key. Built-in profiles are included and are read-only. See [Key mapping profiles](#key-mapping-profiles) |
 | Color | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or inherits the one its protocol profile sets, or follows the app theme. See [Color profiles](#color-profiles) |
 | Highlight | Yes | Yes for terminal sessions (SSH, Telnet, Serial). A session picks one, or inherits the one its protocol profile sets, or highlights nothing. Built-in profiles are included and are read-only. See [Highlighting](highlighting.md) |
 | Button bar | Yes | Yes. A saved session shows the bar you chose for it in the **Button bars** panel, or the default bar. See [Button bars](button-bars.md#which-bar-shows) |
@@ -182,6 +183,42 @@ SSH sessions use the protocol probe (`keepalive@openssh.com`) and the TCP probe.
 An SSH or Telnet session ends when the server leaves that many protocol probes in a row unanswered; any answer starts the count again. The count is the profile's **End the session after missed probes**. While that is empty the **Disconnect after missed keepalives** under [Network in Settings](settings.md#network) applies, 3 by default, and `0` in either place never ends the session. A profile saved by an earlier version without a count now follows Settings, so it ends the session after 3 missed probes where it used to wait for ever. The tab then says "The server stopped answering" and its details name the limit that was reached. Open sessions keep the limit they connected with. A file session (SFTP or SCP) ends only when its profile sets a count
 
 The custom keepalive is written to the session like typed input, only while you are not typing and the host is not sending. SSH sends it through the session channel. Telnet escapes it like typed input, so a carriage return is followed by a NUL unless the connection is in binary mode. A key name the app does not know sends nothing and leaves the connection open
+
+## Key mapping profiles
+
+A key mapping profile changes what some keys send to a terminal session. Network equipment often reads Emacs-style line editing, so Backspace, Home and the arrow keys with Ctrl do not do what they do in a shell until they are remapped. A key with no binding keeps its usual encoding, so an empty profile changes nothing
+
+Each binding has a key, optional Ctrl, Alt and Shift, and an action:
+
+| Action | What the terminal gets |
+| --- | --- |
+| Send | The text you write, in the send syntax of button bars: `{key:ctrl-h}` is Ctrl+H, `{key:esc}b` is Escape then `b`. Up to 64 bytes, and not empty |
+| Ignore | Nothing. The key does nothing |
+
+The keys are Backspace, Delete, Insert, Home, End, PageUp, PageDown, the four arrows and F1 to F24. A profile holds up to 128 bindings and binds each key and modifier combination once. The editor lists a problem as you type, and a profile with a problem cannot be saved
+
+Create profiles on the **Key mapping** tab of the **Profiles** window: **Add a binding** for each key, **Remove** to drop one. A session picks one in the **Key mapping** row of the **Terminal** group on its **General** tab, or inherits the one its protocol profile sets. **No profile** uses the usual encoding for every key. The row is offered for SSH, Telnet, Serial and local shell sessions. A session that is already open keeps its mapping until it connects again
+
+The **Key mapping** tab lists two built-in profiles, marked "(built-in)". They cannot be edited or deleted, and **Duplicate** copies one into a profile you can change
+
+- **Default** binds nothing. It is what every terminal protocol uses until you pick another
+- **Network Gear** is for Cisco IOS, IOS XE, NX-OS and Junos command lines. It binds only keys that mean the same on both families:
+
+| Key | Sends | Does |
+| --- | --- | --- |
+| Backspace | Ctrl+H | Delete the character before the cursor |
+| Delete | Ctrl+D | Delete the character under the cursor |
+| Home | Ctrl+A | Move to the start of the line |
+| End | Ctrl+E | Move to the end of the line |
+| Ctrl+Left | Esc, `b` | Move back one word |
+| Ctrl+Right | Esc, `f` | Move forward one word |
+| Ctrl+Up | Ctrl+P | Previous command in the history |
+| Ctrl+Down | Ctrl+N | Next command in the history |
+| Ctrl+Backspace | Ctrl+W | Delete the word before the cursor |
+| Ctrl+Delete | Esc, `d` | Delete the word after the cursor |
+| Ctrl+End | Ctrl+K | Delete from the cursor to the end of the line |
+
+Key mapping profiles are exported and imported with the other profiles, and scripts can read and write them, see [Scripting API](scripting-api.md)
 
 ## Color profiles
 

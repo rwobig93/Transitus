@@ -1,6 +1,6 @@
 //! The terminal rows of the General tab, for the protocols that have a terminal (SSH, Telnet,
 //! serial and local shells): the color and highlight profile in the Appearance section, and in the
-//! Terminal section the keepalive profile, whether the session is logged and how its terminal
+//! Terminal section the keepalive and key mapping profile, whether the session is logged and how its terminal
 //! takes input.
 //!
 //! [`TerminalForm`] is the draft of `Session::terminal`. Every choice but whether scripts may read
@@ -15,9 +15,9 @@
 use iced::Element;
 use iced::widget::column;
 use transitus_core::model::{
-    ColorProfileId, FontFamily, HighlightProfileId, InheritUnit, KeepaliveProfileId, ProfileChoice,
-    SCROLLBACK_MAX_LINES, Session, SessionLogging, TerminalGroupSettings, TerminalSettings,
-    WordDelimiters,
+    ColorProfileId, FontFamily, HighlightProfileId, InheritUnit, KeepaliveProfileId,
+    KeyMappingProfileId, ProfileChoice, SCROLLBACK_MAX_LINES, Session, SessionLogging,
+    TerminalGroupSettings, TerminalSettings, WordDelimiters,
 };
 use transitus_core::profiles::protocol::FieldSource;
 
@@ -38,6 +38,7 @@ pub enum TerminalEdit {
     ColorProfile(Option<ProfileChoice<ColorProfileId>>),
     HighlightProfile(Option<ProfileChoice<HighlightProfileId>>),
     KeepaliveProfile(Option<ProfileChoice<KeepaliveProfileId>>),
+    KeyMappingProfile(Option<ProfileChoice<KeyMappingProfileId>>),
     Logging(SessionLogging),
     CopyOnSelect(Option<bool>),
     ConfirmMultilinePaste(Option<bool>),
@@ -68,6 +69,7 @@ impl TerminalEdit {
             Self::ColorProfile(_) => FieldId::TerminalColor,
             Self::HighlightProfile(_) => FieldId::TerminalHighlight,
             Self::KeepaliveProfile(_) => FieldId::TerminalKeepalive,
+            Self::KeyMappingProfile(_) => FieldId::TerminalKeyMapping,
             Self::Logging(_) => FieldId::SessionLogging,
             Self::CopyOnSelect(_) => FieldId::TerminalCopyOnSelect,
             Self::ConfirmMultilinePaste(_) => FieldId::TerminalConfirmPaste,
@@ -212,6 +214,9 @@ impl TerminalForm {
             FieldId::TerminalKeepalive => {
                 TerminalEdit::KeepaliveProfile(settings.keepalive_profile)
             }
+            FieldId::TerminalKeyMapping => {
+                TerminalEdit::KeyMappingProfile(settings.key_mapping_profile)
+            }
             FieldId::SessionLogging => TerminalEdit::Logging(settings.logging),
             FieldId::TerminalCursorBlink => TerminalEdit::CursorBlink(settings.cursor_blink),
             FieldId::TerminalTextBlink => TerminalEdit::TextBlink(settings.text_blink),
@@ -244,6 +249,7 @@ impl TerminalForm {
             TerminalEdit::ColorProfile(id) => self.settings.color_profile = id,
             TerminalEdit::HighlightProfile(id) => self.settings.highlight_profile = id,
             TerminalEdit::KeepaliveProfile(id) => self.settings.keepalive_profile = id,
+            TerminalEdit::KeyMappingProfile(id) => self.settings.key_mapping_profile = id,
             TerminalEdit::Logging(logging) => self.settings.logging = logging,
             TerminalEdit::CopyOnSelect(on) => self.settings.copy_on_select = on,
             TerminalEdit::ConfirmMultilinePaste(on) => self.settings.confirm_multiline_paste = on,
@@ -276,6 +282,7 @@ impl TerminalForm {
             FieldId::TerminalColor => TerminalEdit::ColorProfile(None),
             FieldId::TerminalHighlight => TerminalEdit::HighlightProfile(None),
             FieldId::TerminalKeepalive => TerminalEdit::KeepaliveProfile(None),
+            FieldId::TerminalKeyMapping => TerminalEdit::KeyMappingProfile(None),
             FieldId::SessionLogging => TerminalEdit::Logging(SessionLogging::Inherit),
             FieldId::TerminalCopyOnSelect => TerminalEdit::CopyOnSelect(None),
             FieldId::TerminalConfirmPaste => TerminalEdit::ConfirmMultilinePaste(None),
@@ -343,6 +350,9 @@ impl TerminalForm {
         }
         if policy.allows(FieldId::TerminalKeepalive) {
             stored.keepalive_profile = self.settings.keepalive_profile;
+        }
+        if policy.allows(FieldId::TerminalKeyMapping) {
+            stored.key_mapping_profile = self.settings.key_mapping_profile;
         }
         if policy.allows(FieldId::SessionLogging) {
             stored.logging = self.settings.logging;
@@ -430,7 +440,7 @@ pub fn appearance_rows<'a>(
     .into()
 }
 
-/// The rows of the Terminal section: keepalive, logging and how the terminal takes input.
+/// The rows of the Terminal section: keepalive, key mapping, logging and how the terminal takes input.
 pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
     let terminal = &fields.form.general().terminal;
     let settings = terminal.settings();
@@ -448,6 +458,15 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             unit: settings.keepalive_profile,
             inherited: resolution.keepalive(),
             edit: TerminalEdit::KeepaliveProfile,
+        }
+        .view(fields),
+        ProfileRow {
+            field: FieldId::TerminalKeyMapping,
+            label: strings::EDITOR_LABEL_KEY_MAPPING_PROFILE,
+            profiles: &context.key_mapping_profiles,
+            unit: settings.key_mapping_profile,
+            inherited: resolution.key_mapping(),
+            edit: TerminalEdit::KeyMappingProfile,
         }
         .view(fields),
         logging_row(
@@ -783,6 +802,7 @@ mod tests {
             color_profile: Some(ProfileChoice::Use(ColorProfileId::random())),
             highlight_profile: Some(ProfileChoice::Use(HighlightProfileId::random())),
             keepalive_profile: Some(ProfileChoice::Use(KeepaliveProfileId::random())),
+            key_mapping_profile: Some(ProfileChoice::Use(KeyMappingProfileId::random())),
             logging: SessionLogging::On,
             cursor_blink: Some(false),
             scrollback_lines: Some(3000),
@@ -845,6 +865,7 @@ mod tests {
                 TerminalEdit::ColorProfile(None),
                 TerminalEdit::HighlightProfile(None),
                 TerminalEdit::KeepaliveProfile(None),
+                TerminalEdit::KeyMappingProfile(None),
                 TerminalEdit::Logging(SessionLogging::Inherit),
                 TerminalEdit::CursorBlink(None),
             ] {
@@ -856,6 +877,31 @@ mod tests {
             apply(&form, &mut stored);
 
             assert_eq!(stored.terminal, TerminalSettings::default());
+        }
+    }
+
+    #[test]
+    fn the_key_mapping_picker_stores_a_profile_off_or_nothing_and_resets_to_inherit() {
+        let chosen = ProfileChoice::Use(KeyMappingProfileId::random());
+        for protocol in terminal_protocols() {
+            let mut stored = session(protocol, TerminalSettings::default());
+            let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+            for choice in [Some(chosen), Some(ProfileChoice::Off)] {
+                form.edit(Edit::Terminal(TerminalEdit::KeyMappingProfile(choice)))
+                    .expect("editable");
+                apply(&form, &mut stored);
+                assert_eq!(stored.terminal.key_mapping_profile, choice);
+                let reopened = SessionForm::from_session(&stored, FieldPolicy::default());
+                assert_eq!(
+                    reopened.general().terminal.settings().key_mapping_profile,
+                    choice
+                );
+            }
+
+            form.edit(Edit::Inherit(FieldId::TerminalKeyMapping))
+                .expect("editable");
+            apply(&form, &mut stored);
+            assert_eq!(stored.terminal.key_mapping_profile, None);
         }
     }
 

@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 
 use transitus_core::model::{
     ColorProfile, ColorProfileId, Folder, FolderId, HighlightProfile, HighlightProfileId,
-    InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProfileProtocol, ProtocolProfileId,
-    ProxyChoice, ProxyRef, Session, SessionId, SshConfigProfile, SshConfigProfileId, Tags,
+    InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, KeyMappingProfile, KeyMappingProfileId,
+    ProfileProtocol, ProtocolProfileId, ProxyChoice, ProxyRef, Session, SessionId,
+    SshConfigProfile, SshConfigProfileId, Tags,
 };
 use transitus_core::profiles::{
     ConnectChange, ConnectLoop, PolicyBaseline, ProtocolProfileSet, SessionSnapshot,
@@ -237,6 +238,7 @@ pub struct EditorContext {
     pub color_profiles: Vec<ProfileInfo<ColorProfileId>>,
     pub highlight_profiles: Vec<ProfileInfo<HighlightProfileId>>,
     pub keepalive_profiles: Vec<ProfileInfo<KeepaliveProfileId>>,
+    pub key_mapping_profiles: Vec<ProfileInfo<KeyMappingProfileId>>,
     /// The vault's credentials (with their labels while the vault is unlocked), set by the
     /// caller; the vault is not read from here.
     pub credentials: Vec<CredentialName>,
@@ -515,6 +517,7 @@ impl EditorStore {
                             self.profile_infos::<ColorProfile>()?,
                             self.profile_infos::<HighlightProfile>()?,
                             self.profile_infos::<KeepaliveProfile>()?,
+                            self.profile_infos::<KeyMappingProfile>()?,
                         ))
                     })
                 });
@@ -535,7 +538,8 @@ impl EditorStore {
         let sessions = times.take(sessions)?;
         let (ssh_profiles, ssh_algorithms) = times.take(ssh)?;
         let (protocol_profiles, profile_tags, parents) = times.take(protocol_profiles);
-        let (color_profiles, highlight_profiles, keepalive_profiles) = times.take(terminal)?;
+        let (color_profiles, highlight_profiles, keepalive_profiles, key_mapping_profiles) =
+            times.take(terminal)?;
         let shell = times.take(shell);
         times.record("total", started.elapsed());
         tracing::debug!(phases = %times, "session editor data read");
@@ -556,6 +560,7 @@ impl EditorStore {
             color_profiles,
             highlight_profiles,
             keepalive_profiles,
+            key_mapping_profiles,
             credentials: Vec::new(),
             known_tags: Vec::new(),
             stored_tags: Vec::new(),

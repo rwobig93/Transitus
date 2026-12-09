@@ -239,7 +239,7 @@ The passphrase is the first line of standard input, without its line break, and 
 | Option | Default | What it does |
 | --- | --- | --- |
 | `--passphrase-stdin` | required | Reads the passphrase that encrypts the file |
-| `--category CATEGORY` | everything | Exports only this category; repeat it for more. One of `folders-and-sessions`, `color-profiles`, `highlight-profiles`, `keepalive-profiles`, `ssh-config-profiles`, `button-bars`, `protocol-profiles`, `broadcast-groups`, `bar-assignments`, `settings`. Items a chosen item uses come along, as in the window |
+| `--category CATEGORY` | everything | Exports only this category; repeat it for more. One of `folders-and-sessions`, `color-profiles`, `highlight-profiles`, `keepalive-profiles`, `key-mapping-profiles`, `ssh-config-profiles`, `button-bars`, `protocol-profiles`, `broadcast-groups`, `bar-assignments`, `settings`. Items a chosen item uses come along, as in the window |
 | `--force` | off | Replaces `FILE` when it exists; without it an existing file is an error and nothing is read or written |
 | `--with-credentials` | off | Also exports the credentials the exported items use, read from the vault with the [unattended unlock](#unattended-vault-unlock) of this account. Exit code `8` when the vault cannot be opened that way |
 | `--data-dir DIR` | your Transitus folders | Uses `DIR` as the data folder, with settings in `DIR/config`, laid out like a portable install. A folder that does not exist is refused, so a mistyped path never makes an empty backup |

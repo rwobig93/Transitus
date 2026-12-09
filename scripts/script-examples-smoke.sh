@@ -3,9 +3,10 @@
 # throwaway data directory, and checks what they left in the store: the folder `Imported`
 # holds core-sw1, core-sw2 and edge-rtr1 (examples/lua/data/hosts.csv), and edge-rtr1 uses the
 # session core-sw1 as its jump host. The keepalive examples leave exactly the profiles Keepalive
-# (Lua) and Other (JavaScript). It also checks that a missing or misfitting parameter ends a run
-# with a usage error naming it, and that a script with questions takes its defaults when nobody
-# can answer (pick-and-confirm.js). CI runs it in ci/script-examples.yml.
+# (Lua) and Other (JavaScript), beside the built-in Network Gear. It also checks that a missing
+# or misfitting parameter ends a run with a usage error naming it, and that a script with
+# questions takes its defaults when nobody can answer (pick-and-confirm.js). CI runs it in
+# ci/script-examples.yml.
 #
 # Usage: scripts/script-examples-smoke.sh
 #   TRANSITUS_CLI   a prebuilt transitus-cli binary; without it the script builds one with cargo
@@ -120,8 +121,8 @@ local counts = {}
 for _, profile in ipairs(profiles) do
 	counts[profile.name] = (counts[profile.name] or 0) + 1
 end
-assert(#profiles == 2 and counts.Keepalive == 1 and counts.Other == 1,
-	"keepalive profiles: " .. #profiles)
+assert(#profiles == 3 and counts.Keepalive == 1 and counts.Other == 1
+	and counts["Network Gear"] == 1, "keepalive profiles: " .. #profiles)
 print("profiles ok")
 LUA
 output="$(run "$work/check-profiles.lua")"

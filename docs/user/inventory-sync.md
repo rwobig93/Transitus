@@ -4,6 +4,8 @@ Audience: users
 
 Two built-in scripts read the devices of a NetBox or Nautobot server and keep a folder tree of SSH sessions in step with them: one session per device, in folders for its location and role. A run only reports what it would change until you turn on `apply`, and it never changes a folder or session it did not create. The parameters, folder tree and ownership rules are in [Inventory sync conventions](inventory-sync-reference.md); this page is how to run them
 
+To modify a script, choose **Copy to my library** in its **Properties** and edit the copy, see [The scripts](#the-scripts)
+
 ## Before you start
 
 - Transitus with the local automation API on (it is on by default; the scripts are Python, see [Scripting](scripting.md#languages)). A run is refused with exit code 6 when the API is off, and so is a `builtin:` run while **Settings > Automation > Allow running built-in scripts** is off

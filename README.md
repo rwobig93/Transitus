@@ -16,6 +16,7 @@ See the [screenshots](docs/user/screenshots.md) for the app running
 - **Read terminal output:** [scrollback](docs/user/terminal-behaviour.md#cursor-and-scrollback), logging and [highlight profiles](docs/user/highlighting.md)
 - **Keep secrets safe:** an encrypted [credential vault](docs/user/vault.md) and an [encrypted export file](docs/user/import-export.md)
 - **Automate:** [Lua, JavaScript and Python scripts](docs/user/scripting.md) and a [command-line client](docs/user/cli-and-scheduler.md) for cron and Task Scheduler
+- **Sync from your inventory:** built-in NetBox and Nautobot scripts turn your devices into folders and sessions, preview the changes before applying them, and can be copied and modified - see [Sync sessions from NetBox or Nautobot](docs/user/inventory-sync.md)
 - **Stay current:** signature-verified [updates](docs/user/updates.md)
 
 ## Install

@@ -127,7 +127,8 @@ impl SessionEntry {
     }
 
     /// How well the session matches `needle`; `None` when it does not. A pattern is tested
-    /// against the name, then the host, then the tags, and ranks as a whole-name match on the name.
+    /// against the name, then the host, then the tags; it ranks as `Name` when it fits the whole
+    /// name and as `InName` when it fits part of it.
     fn rank(&self, needle: &Needle) -> Option<MatchRank> {
         work::step();
         match needle {
@@ -147,8 +148,10 @@ impl SessionEntry {
                 }
             }
             Needle::Glob(_) => {
-                if needle.is_match(&self.name_lc) {
+                if needle.is_whole_match(&self.name_lc) {
                     Some(MatchRank::Name)
+                } else if needle.is_match(&self.name_lc) {
+                    Some(MatchRank::InName)
                 } else if needle.is_match(&self.host_lc) {
                     Some(MatchRank::InHost)
                 } else if self.tags_lc.iter().any(|tag| needle.is_match(tag)) {
@@ -2233,7 +2236,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pattern_matches_the_whole_name_host_or_tag() {
+    fn a_pattern_matches_part_of_the_name_host_or_tag() {
         let f = fixture();
         let ranked = |text: &str| -> Vec<SessionId> {
             f.model
@@ -2246,7 +2249,11 @@ mod tests {
         assert_eq!(ranked("sw-*"), [f.sw1.id, f.sw2.id]);
         assert_eq!(ranked("SW-?"), [f.sw1.id, f.sw2.id]);
         assert_eq!(ranked("*-1"), [f.sw1.id]);
-        assert_eq!(ranked("w*"), [f.web.id], "anchored at the start");
+        assert_eq!(
+            ranked("w*"),
+            [f.web.id, f.sw1.id, f.sw2.id],
+            "the whole-name match first, then the names that contain it"
+        );
         assert_eq!(ranked("10.0.0.?"), [f.sw1.id, f.sw2.id], "the host");
         assert_eq!(ranked("pro*"), [f.web.id], "a tag");
         assert_eq!(
@@ -2271,7 +2278,26 @@ mod tests {
         f.model.set_filter("edg*");
         assert_eq!(names(&f.model), ["Lab", "  Edge"]);
         f.model.set_filter("dg*");
-        assert!(names(&f.model).is_empty(), "anchored at the start");
+        assert_eq!(names(&f.model), ["Lab", "  Edge"], "contains, not anchored");
+    }
+
+    #[test]
+    fn a_pattern_finds_a_name_with_text_after_it() {
+        let lab = folder("Lab", None);
+        let leaf = session("dc1-f1-dc_leaf-01", lab.id, "10.1.1.1", &[]);
+        let other = session("dc2-f1-dc_spine-01", lab.id, "10.1.1.2", &[]);
+        let mut model = TreeModel::default();
+        model.replace_all([lab.clone()], [leaf.clone(), other]);
+
+        model.set_filter("dc1-*leaf");
+
+        assert_eq!(names(&model), ["Lab", "  dc1-f1-dc_leaf-01"]);
+        let ranked: Vec<SessionId> = model
+            .ranked_sessions("dc1-*leaf", 20)
+            .into_iter()
+            .map(|info| info.id)
+            .collect();
+        assert_eq!(ranked, [leaf.id]);
     }
 
     #[test]

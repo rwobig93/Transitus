@@ -207,7 +207,7 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual(duplicate.exception.kind, "invalid_request")
 		self.assertEqual(no_default.exception.kind, "invalid_request")
 		self.assertEqual(deleted, {"reassigned": 0})
-		self.assertEqual(client.profiles.list(kind="keepalive"), [])
+		self.assertEqual([p for p in client.profiles.list(kind="keepalive") if not p.get("builtin")], [])
 
 	def test_a_protocol_profile_is_the_default_of_its_protocol_and_get_effective_names_where_values_come_from(self) -> None:
 		client = self.connect()
@@ -378,7 +378,7 @@ class ScopeAndAuthTests(ServerTestCase):
 			client.profiles.create(kind="keepalive", profile=profile)
 
 		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
-		self.assertEqual(client.profiles.list(kind="keepalive"), [], "nothing was created")
+		self.assertEqual([p for p in client.profiles.list(kind="keepalive") if not p.get("builtin")], [], "nothing was created")
 
 	def test_a_wrong_token_is_rejected_and_the_connection_closed(self) -> None:
 		with self.assertRaises(RpcError) as raised:

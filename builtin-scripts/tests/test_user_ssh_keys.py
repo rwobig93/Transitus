@@ -417,14 +417,14 @@ class RemoveKeyTests(UsersCase):
 	def test_the_checklist_lists_fingerprints_with_line_numbers_and_the_confirm_is_a_danger_confirm(self) -> None:
 		host = self.host()
 		run = UsersRun(host)
-		run.ui.answer("checklist", ["0"]).answer("confirm", True).answer("text", "REMOVE MY OWN KEY alice")
+		run.ui.answer("checklist", ["0"]).answer("text", "REMOVE MY OWN KEY alice")
 		run.run("action=remove", "user=alice")
 		(select,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "checklist"]
 		self.assertEqual(
 			[option.label for option in select.options], [f"line 1: {ED1_DIGEST} ED25519 256 bits alice@laptop", f"line 2: {ED2_DIGEST} ED25519 256 bits alice@workstation"]
 		)
-		(confirm,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "confirm"]
-		self.assertTrue(confirm.danger)
+		(confirm,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "text"]
+		self.assertEqual(confirm.pattern, "^REMOVE MY OWN KEY alice$")
 		for body in (ED1.split(" ")[1], ED2.split(" ")[1]):
 			self.assertNotIn(body, "\n".join([run.text, *run.ui.texts()]))
 

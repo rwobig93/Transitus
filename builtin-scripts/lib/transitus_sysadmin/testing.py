@@ -25,12 +25,13 @@ from typing import Any, ClassVar, Self
 from transitus import RpcError, SecretHandle
 
 # Local packages
+from .batch import BatchRead
 from .command import ENV_PREFIX, SBIN_PATH_WORD, Command, PrivilegeMode
 from .errors import RefusedError
 from .facts import HostProbe, TabFacts
 from .formatting import Redactor, SizeParser
 from .protocols import DIALOG_LIMITS, RESULT_LIMITS, Choice, CommandResult, DialogLimits, ResultLimits, RunResult, SecretRef
-from .task import ExitCode, SysadminRunner, SysadminTask
+from .task import ConfirmPhrase, ExitCode, SysadminRunner, SysadminTask
 
 # endregion
 
@@ -134,6 +135,8 @@ class Event:
 	refresh: bool = False
 	dialog: str = ""
 	accepted: bool = False
+	# A text dialog whose field accepts only one exact phrase: the typed confirmation of a plan.
+	typed_confirm: bool = False
 
 
 class EventLog:
@@ -155,16 +158,17 @@ class EventLog:
 	def add_run(self, display: str, mutates: bool | None, refresh: bool) -> Event:
 		return self.__add(Event(len(self.__events), "run", display, mutates, refresh))
 
-	def add_prompt(self, dialog: str, text: str, accepted: bool) -> Event:
-		return self.__add(Event(len(self.__events), "prompt", text, dialog=dialog, accepted=accepted))
+	def add_prompt(self, dialog: str, text: str, accepted: bool, *, typed_confirm: bool = False) -> Event:
+		return self.__add(Event(len(self.__events), "prompt", text, dialog=dialog, accepted=accepted, typed_confirm=typed_confirm))
 
 	def add_interrupt(self) -> Event:
 		return self.__add(Event(len(self.__events), "interrupt"))
 
 	def assert_pure_before_confirm(self) -> None:
-		"""Before the first accepted confirm only read-only commands (and metadata refreshes) ran; without one, nothing else ran at all."""
+		"""Before the first accepted confirm (or typed confirmation) only read-only commands (and metadata refreshes) ran; without one,
+		nothing else ran at all."""
 		for event in self.__events:
-			if event.kind == "prompt" and event.dialog == "confirm" and event.accepted:
+			if event.kind == "prompt" and (event.dialog == "confirm" or event.typed_confirm) and event.accepted:
 				return
 			if event.kind == "run" and (event.mutates is None or (event.mutates and not event.refresh)):
 				kind = "an unclassified" if event.mutates is None else "a mutating"
@@ -312,13 +316,12 @@ class CommandTable:
 		return (
 			self.add_exact("sudo -n true", CommandResult(1, "sudo: a password is required"), mutates=False)
 			.add_exact(f"sudo -v -p {shlex.quote(SUDO_PROMPT_TEXT)}", CommandResult(0, ""), mutates=False, prompt=SUDO_PROMPT_TEXT)
-			.add_exact("sudo -n -v", CommandResult(0, ""), mutates=False)
 			.add_exact("sudo -k", CommandResult(0, ""), mutates=False)
 		)
 
 	def with_sudo_cached(self) -> Self:
 		"""`sudo` already works without a password."""
-		return self.add_exact("sudo -n true", CommandResult(0, ""), mutates=False).add_exact("sudo -n -v", CommandResult(0, ""), mutates=False)
+		return self.add_exact("sudo -n true", CommandResult(0, ""), mutates=False)
 
 	def answer(self, invocation: Invocation) -> Answer:
 		for entry in self.__entries:
@@ -458,8 +461,11 @@ class FakeTerminal:
 	def execute(self, display: str, line: str, *, mode: PrivilegeMode | None, mutates: bool | None, refresh: bool, secret_given: bool, secret_prompt: str | None) -> CommandResult:
 		self.vault.assert_absent(line, "a command line typed into the tab")
 		invocation = Invocation(display, tuple(shlex.split(display)), mode)
+		parts = BatchRead.split(invocation.words)
 		if display == HostProbe.command().display():
 			answer = Answer(CommandResult(0, self.probe.text()), mutates=False)
+		elif parts is not None:
+			answer = self.__batch(parts, mode)
 		else:
 			answer = self.table.answer(invocation)
 		if mutates is not None and answer.mutates is not None and mutates != answer.mutates:
@@ -480,6 +486,21 @@ class FakeTerminal:
 		self.interrupts += 1
 		self.log.add_interrupt()
 		return True
+
+	def __batch(self, parts: list[tuple[str, tuple[str, ...]]], mode: PrivilegeMode | None) -> Answer:
+		"""A `BatchRead` command answered part by part from the table, in the sectioned form the real batch script prints, so the
+		fixtures of single commands also answer a batch of them. A part that would wait for its timeout makes the whole batch wait."""
+		lines: list[str] = []
+		for name, words in parts:
+			display = shlex.join(words)
+			answer = self.table.answer(Invocation(display, words, mode))
+			if answer.mutates:
+				raise HarnessError(f"the table says `{display}` mutates, but it ran in a batched read")
+			if answer.result.timed_out or answer.prompt is not None:
+				return Answer(CommandResult(None, "", timed_out=True), mutates=False)
+			code = answer.result.exit_code if answer.result.exit_code is not None else 1
+			lines += [f"@@{name}", answer.result.output, f"@@={code}"]
+		return Answer(CommandResult(0, "\n".join([*lines, "@@end"]) + "\n"), mutates=False)
 
 
 class FakeRemote:
@@ -627,7 +648,8 @@ class FakeUi:
 		answer: str | None = self.__next(Prompt("text", text, title, pattern=pattern, default=default))
 		if answer is not None and pattern is not None and re.search(pattern, answer) is None:
 			raise InvalidAnswer(f"the dialog would refuse {answer!r} for the pattern {pattern!r}")
-		self.log.add_prompt("text", text, answer is not None)
+		typed_confirm = answer is not None and pattern == ConfirmPhrase.pattern(answer)
+		self.log.add_prompt("text", text, answer is not None, typed_confirm=typed_confirm)
 		return answer
 
 	def secret(self, text: str, *, title: str | None = None) -> SecretRef | None:

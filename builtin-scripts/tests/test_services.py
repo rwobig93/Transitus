@@ -521,18 +521,18 @@ class RestartTests(ServicesCase):
 		self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.OK, harness.output)
 		self.assertIn("services that depend on it: 0", harness.ui.texts("confirm")[0])
 
-	def test_a_network_unit_needs_its_own_confirmation(self) -> None:
+	def test_a_network_unit_warning_joins_the_plan_confirmation(self) -> None:
 		unit = "NetworkManager.service"
 		for second in (True, False):
 			with self.subTest(second=second):
 				host = ServicesHost()
 				rows = [f"{unit} loaded active running Network Manager"]
 				harness = self.prepare(overrides={**UnitAnswers.listing("--state=failed", rows), **UnitAnswers.of(unit)}, host=host)
-				harness.ui.answer("select", unit).answer("confirm", True, matching=PLAN_DIALOG).answer("confirm", second, matching=NETWORK_DIALOG)
-				self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.OK, harness.output)
+				harness.ui.answer("select", unit).answer("confirm", second, matching=NETWORK_DIALOG)
+				self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.OK if second else ExitCode.DECLINED, harness.output)
 				self.assertEqual(host.changes, [f"systemctl restart {unit}"] if second else [])
-				self.assertIn("own confirmation", harness.ui.texts("confirm")[0])
-				self.assertEqual(len(harness.log.prompts("confirm")), 2)
+				self.assertIn(PLAN_DIALOG, harness.ui.texts("confirm")[0])
+				self.assertEqual(len(harness.log.prompts("confirm")), 1)
 				harness.ui.assert_all_used()
 
 	def test_reload_of_a_unit_without_reload_support_or_a_stopped_unit_is_refused(self) -> None:

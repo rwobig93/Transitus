@@ -61,9 +61,9 @@ class Step(ABC):
 	commands that show what would change (run in the dry run); `apply` gives the commands that change the host (every one
 	`mutates`); `verify` checks the result afterwards.
 
-	Set `destructive` for changes that lose data (a typed confirmation of `confirm_phrase` is asked for),
-	`separate_confirm` for a step that needs its own yes (package installs), and `needs_root` False for a step whose
-	commands run as the login user."""
+	Set `destructive` for changes that lose data (the plan dialog asks for `confirm_phrase` to be typed),
+	`separate_confirm` for a step that needs its own yes (package installs; for the first pending step the question joins the
+	plan dialog), and `needs_root` False for a step whose commands run as the login user."""
 
 	title: str = ""
 	destructive: bool = False
@@ -154,15 +154,15 @@ class Plan:
 		return table.render()
 
 	def dialog_text(self) -> str:
-		"""The pending steps for the confirmation dialog (plain text, no column alignment)."""
+		"""The pending steps for the confirmation dialog: a heading line, one `N. ` line per step and one `Note: ` line per note. The undo
+		hints and the dry-run output stay in the run log."""
 		lines = ["Planned changes:"]
 		for number, planned in enumerate(self.pending, 1):
 			flag = " [destructive]" if planned.step.destructive else ""
 			after = f" -> {planned.expected}" if planned.expected else ""
-			lines.append(f"{number}. {planned.step.title}{after}{flag} (undo: {planned.step.undo_hint})")
+			lines.append(f"{number}. {planned.step.title}{after}{flag}")
 		lines += [f"Note: {note}" for note in self.__notes]
-		text = TerminalText.clean("\n".join(lines), DIALOG_LIMIT)
-		return text + "\n\nThe full plan and the dry-run output are in the run log."
+		return TerminalText.clean("\n".join(lines), DIALOG_LIMIT)
 
 
 # endregion

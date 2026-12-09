@@ -25,8 +25,9 @@ SUDO_PROMPT = "[transitus-sudo] password: "
 # Anchored at both ends: the echo of the command line also holds the prompt text, and only sudo's own line may match.
 SUDO_PROMPT_REGEX = r"^\[transitus-sudo\] password: $"
 SUDO_TIMEOUT_S = 45
-# A cached sudo timestamp is checked again (and extended) before a root command when it was last confirmed this long ago.
-REVALIDATE_AFTER_S = 60.0
+# sudo refreshes its timestamp whenever it runs a command, so the cache is checked again only before a root command that follows a gap
+# this long since the last root command that worked (5 minutes is the shortest common `timestamp_timeout`).
+REVALIDATE_AFTER_S = 300.0
 
 # endregion
 
@@ -82,22 +83,24 @@ class Privilege:
 		return self.__mode
 
 	def before_root_command(self, remote: "Remote", ui: "Ui") -> None:
-		"""Makes sure sudo still works before a root command; after a timestamp expiry the kept password is typed again,
-		without asking the user a second time."""
+		"""Makes sure sudo still works before a root command. Only after a gap of `REVALIDATE_AFTER_S` is it checked again, with one
+		`sudo -n true`; after a timestamp expiry the kept password is typed again, without asking the user a second time."""
 		if self.__mode is PrivilegeMode.NONE:
 			self.ensure(remote, ui)
 			return
 		if self.__mode is PrivilegeMode.ROOT or self.__clock() - self.__last_ok < REVALIDATE_AFTER_S:
 			return
-		if self.__run(remote, Command.argv("sudo", "-n", "-v", mutates=False, timeout_s=SUDO_TIMEOUT_S)):
-			self.__last_ok = self.__clock()
-			return
-		# `sudo -v` wants a password unless every sudoers entry is NOPASSWD (verifypw=all), so a host with a NOPASSWD drop-in next to a
-		# password rule fails it while `sudo -n true` still works.
+		# Not `sudo -n -v`: it wants a password unless every sudoers entry is NOPASSWD (verifypw=all), while `sudo -n true` also works on a
+		# host with a NOPASSWD drop-in next to a password rule and refreshes the timestamp all the same.
 		if self.__run(remote, Command.argv("sudo", "-n", "true", mutates=False, timeout_s=SUDO_TIMEOUT_S)):
 			self.__last_ok = self.__clock()
 			return
 		self.__authenticate(remote, ui)
+
+	def root_command_worked(self, started: float) -> None:
+		"""Records a root command that succeeded: sudo refreshed its timestamp when the command `started` (a reading of the run's clock)."""
+		if self.__mode is not PrivilegeMode.ROOT and started > self.__last_ok:
+			self.__last_ok = started
 
 	def release(self, remote: "Remote") -> bool:
 		"""Runs `sudo -k` when this run created sudo's cached credentials; True when they were dropped."""

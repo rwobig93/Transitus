@@ -60,7 +60,7 @@ class PrivilegeTests(unittest.TestCase):
 
 	def test_password_is_asked_once_and_typed_only_at_sudos_prompt(self) -> None:
 		clock = Clock()
-		remote = StubRemote([(r"^sudo -n true$", DENIED), (r"^sudo -v -p", OK), (r"^sudo -n -v$", DENIED), (r"^sudo -k$", OK)])
+		remote = StubRemote([(r"^sudo -n true$", DENIED), (r"^sudo -v -p", OK), (r"^sudo -k$", OK)])
 		ui = StubUi(secrets=[True])
 		privilege = Privilege(self.facts(), clock)
 		self.assertIs(privilege.ensure(remote, ui), PrivilegeMode.SUDO_PASSWORD)
@@ -82,19 +82,38 @@ class PrivilegeTests(unittest.TestCase):
 
 	def test_a_recent_check_is_not_repeated(self) -> None:
 		clock = Clock()
-		remote = StubRemote([(r"^sudo -n true$", OK), (r"^sudo -n -v$", OK)])
+		remote = StubRemote([(r"^sudo -n true$", OK)])
 		privilege = Privilege(self.facts(), clock)
 		privilege.ensure(remote, StubUi())
 		privilege.before_root_command(remote, StubUi())
 		self.assertEqual(len(remote.calls), 1)
 		clock.now += REVALIDATE_AFTER_S + 1
 		privilege.before_root_command(remote, StubUi())
-		self.assertEqual([call.command.display() for call in remote.calls], ["sudo -n true", "sudo -n -v"])
+		self.assertEqual([call.command.display() for call in remote.calls], ["sudo -n true", "sudo -n true"])
+
+	def test_the_gap_counts_from_the_last_root_command_that_worked(self) -> None:
+		clock = Clock()
+		remote = StubRemote([(r"^sudo -n true$", OK)])
+		privilege = Privilege(self.facts(), clock)
+		self.assertGreaterEqual(REVALIDATE_AFTER_S, 300)
+		privilege.ensure(remote, StubUi())
+		for _ in range(5):
+			clock.now += REVALIDATE_AFTER_S - 10
+			privilege.before_root_command(remote, StubUi())
+			privilege.root_command_worked(clock.now)
+		self.assertEqual(len(remote.calls), 1, "sudo refreshes its timestamp with every root command, so no check is due")
+		clock.now += REVALIDATE_AFTER_S
+		privilege.before_root_command(remote, StubUi())
+		self.assertEqual(len(remote.calls), 2)
+		privilege.root_command_worked(clock.now - REVALIDATE_AFTER_S)
+		clock.now += 1
+		privilege.before_root_command(remote, StubUi())
+		self.assertEqual(len(remote.calls), 2, "an older start never moves the last check back")
 
 	def test_an_expired_cache_asks_once_and_is_then_this_runs_to_drop(self) -> None:
 		clock = Clock()
 		answers = iter([OK, DENIED])
-		remote = StubRemote([(r"^sudo -n true$", lambda call: next(answers)), (r"^sudo -n -v$", DENIED), (r"^sudo -v -p", OK), (r"^sudo -k$", OK)])
+		remote = StubRemote([(r"^sudo -n true$", lambda call: next(answers)), (r"^sudo -v -p", OK), (r"^sudo -k$", OK)])
 		ui = StubUi(secrets=[True])
 		privilege = Privilege(self.facts(), clock)
 		privilege.ensure(remote, ui)
@@ -114,10 +133,20 @@ class PrivilegeTests(unittest.TestCase):
 		privilege.before_root_command(remote, ui)
 		self.assertIs(privilege.mode, PrivilegeMode.SUDO_CACHED)
 		self.assertEqual(ui.prompts, [])
-		self.assertEqual([call.command.display() for call in remote.calls], ["sudo -n true", "sudo -n -v", "sudo -n true"])
+		self.assertEqual([call.command.display() for call in remote.calls], ["sudo -n true", "sudo -n true"])
 		clock.now += 1
 		privilege.before_root_command(remote, ui)
-		self.assertEqual(len(remote.calls), 3)
+		self.assertEqual(len(remote.calls), 2)
+
+	def test_root_never_tracks_a_gap(self) -> None:
+		clock = Clock()
+		remote = StubRemote()
+		privilege = Privilege(self.facts(uid=0), clock)
+		privilege.ensure(remote, StubUi())
+		privilege.root_command_worked(clock.now)
+		clock.now += REVALIDATE_AFTER_S * 10
+		privilege.before_root_command(remote, StubUi())
+		self.assertEqual(remote.calls, [])
 
 	def test_declined_password_is_refused(self) -> None:
 		remote = StubRemote([(r"^sudo -n true$", DENIED)])

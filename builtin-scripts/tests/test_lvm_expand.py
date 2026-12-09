@@ -83,7 +83,6 @@ class Rig:
 
 	@staticmethod
 	def confirmed(harness: Harness, typed: str | None = "/dev/sda") -> Harness:
-		harness.ui.answer("confirm", True)
 		if typed is not None:
 			harness.ui.answer("text", typed)
 		return harness
@@ -288,7 +287,8 @@ class GrowTests(LvmExpandCase):
 		self.assertEqual(mutating(harness), [f"vgcfgbackup -f {BACKUP} rhel", f"lvextend -r -l +100%FREE {ROOT_LV}"])
 		self.assertIn(f"lvextend -t -l +100%FREE {ROOT_LV}", [event.text for event in harness.log.runs()])
 		self.assertEqual(sim.vg_free("rhel"), 0)
-		self.assertEqual(harness.log.prompts("text")[0].text.splitlines()[0], "Grow logical volume /dev/rhel/root and its filesystem")
+		(destructive,) = [line for line in harness.log.prompts("text")[0].text.splitlines() if line.endswith("[destructive]")]
+		self.assertIn(". Grow logical volume /dev/rhel/root and its filesystem -> ", destructive)
 
 	def test_a_whole_disk_physical_volume_has_no_partition_step(self) -> None:
 		sim = SimulatedLvmHost().add_disk("sdb", 20 * GIB)
@@ -660,7 +660,7 @@ class ConfirmationTests(LvmExpandCase):
 	def test_a_declined_confirm_applies_nothing(self) -> None:
 		rig = self.grown_rig()
 		harness = rig.session()
-		harness.ui.answer("confirm", False)
+		harness.ui.answer("text", None)
 		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
 		self.assertEqual(code, ExitCode.DECLINED)
 		self.assertEqual(mutating(harness), [])
@@ -687,7 +687,7 @@ class ConfirmationTests(LvmExpandCase):
 		Rig.confirmed(harness)
 		harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
 		confirm = harness.ui.prompts[0]
-		self.assertTrue(confirm.danger)
+		self.assertEqual((confirm.dialog, confirm.pattern), ("text", "^/dev/sda$"))
 		for text in ("/dev/sda2", "/dev/rhel/root", "xfs filesystem on /", "[destructive]", "30.0 GiB", "disk /dev/sda"):
 			self.assertIn(text, confirm.text)
 
@@ -746,7 +746,7 @@ class ResultTests(LvmExpandCase):
 		rig = Rig()
 		rig.sim.grow_disk("sda", 10 * GIB)
 		harness = rig.session()
-		harness.ui.answer("confirm", False)
+		harness.ui.answer("text", None)
 		harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.INFO)
@@ -838,7 +838,7 @@ class GrowpartMissingTests(LvmExpandCase):
 		FixtureSet.load(fixtures, "lvm-expand").install(harness.table)
 		return harness
 
-	def test_each_family_offers_its_install_as_a_separate_confirm_and_declining_changes_nothing(self) -> None:
+	def test_each_family_offers_its_install_in_the_plan_dialog_and_declining_changes_nothing(self) -> None:
 		for distro, fixtures, command, package in (
 			("rhel9", "rhel9", "dnf install -y cloud-utils-growpart", "cloud-utils-growpart"),
 			("fedora41", "rhel9", "dnf5 install -y cloud-utils-growpart", "cloud-utils-growpart"),
@@ -846,16 +846,16 @@ class GrowpartMissingTests(LvmExpandCase):
 		):
 			with self.subTest(distro=distro):
 				harness = self.fixture_session(distro, fixtures)
-				harness.ui.answer("confirm", True, False).answer("text", "/dev/sda")
+				harness.ui.answer("text", None)
 				code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
-				self.assertEqual(code, ExitCode.OK, log_text(harness))
+				self.assertEqual(code, ExitCode.DECLINED, log_text(harness))
 				self.assertEqual(mutating(harness), [])
 				harness.log.assert_nothing_applied_after_decline()
 				separate = harness.ui.prompts[-1].text
 				self.assertIn(command, separate)
 				self.assertIn(f"Install {package}", log_text(harness))
 				self.assertIn("declined", log_text(harness))
-				self.assertEqual(harness.ui.prompts[-1].dialog, "confirm")
+				self.assertEqual(harness.ui.prompts[-1].dialog, "text")
 
 	def test_the_install_is_applied_first_and_then_growpart_runs(self) -> None:
 		rig = Rig(distro="ubuntu2404")

@@ -379,11 +379,11 @@ class VolumeTests(DockerCase):
 
 	def test_the_plan_names_every_volume_that_would_go(self) -> None:
 		harness = self.named_run(None)
-		(confirm,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "confirm"]
+		(confirm,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "text"]
 		for name in (ANONYMOUS_ONE, "pgdata", "grafana-storage"):
 			self.assertIn(name, confirm.text)
 			self.assertIn(name, self.output(harness))
-		self.assertTrue(confirm.danger)
+		self.assertRegex(confirm.text, r"\n\nType DELETE \d+ VOLUMES to go ahead\.$")
 		self.assertIn("NAMED", self.output(harness))
 		self.assertEqual(self.script.ANONYMOUS_VOLUME.fullmatch("pgdata"), None)
 

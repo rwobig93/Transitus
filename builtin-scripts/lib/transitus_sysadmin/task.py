@@ -13,6 +13,7 @@ from enum import IntEnum, StrEnum
 from typing import TYPE_CHECKING, ClassVar, Protocol
 
 # Local packages
+from .batch import BatchRead
 from .command import Command, PrivilegeMode
 from .errors import ApiVersionError, CancelledError, RefusedError, StepFailedError, SysadminError, TimeLimitError
 from .facts import DistroFamily, HostFacts, HostProbe, TabFacts
@@ -21,7 +22,7 @@ from .output import tail
 from .params import Params, ParamSet, ParamSpec
 from .plan import Plan, PlannedStep, StepResult, StepStatus
 from .privilege import Privilege
-from .protocols import CommandResult, NullReporter, Remote, Reporter, ResultRow, ResultSection, ResultStatus, RunResult, SecretRef, Ui
+from .protocols import DIALOG_LIMITS, CommandResult, NullReporter, Remote, Reporter, ResultRow, ResultSection, ResultStatus, RunResult, SecretRef, Ui
 from .validators import TerminalText
 
 if TYPE_CHECKING:
@@ -96,6 +97,22 @@ class Outcome(StrEnum):
 # region Classes
 
 
+class ConfirmPhrase:
+	"""The typed confirmation of a destructive change: the dialog text that ends in what to type, and the field's pattern that accepts
+	only the phrase itself."""
+
+	@staticmethod
+	def pattern(phrase: str) -> str:
+		"""The anchored regex of `phrase`, escaped so it means the same to Python and to Transitus."""
+		return "^" + "".join("\\" + char if char in _REGEX_META else char for char in phrase) + "$"
+
+	@staticmethod
+	def dialog(parts: Sequence[str], phrase: str | None = None) -> str:
+		"""`parts` as paragraphs, cut to the dialog limit, then the line that names `phrase` (never cut)."""
+		tail = f"\n\nType {phrase} to go ahead." if phrase else ""
+		return TerminalText.clean("\n\n".join(parts), DIALOG_LIMITS.message - len(tail)) + tail
+
+
 class Binding(Protocol):
 	"""A connection to Transitus: the bound tab, the dialogs and the strings to keep out of the log."""
 
@@ -156,19 +173,22 @@ class GuardedRemote:
 				raise RefusedError(f"`{command.head}` needs root before the host was probed")
 			self.__privilege.before_root_command(self, self.__ui)
 			mode = self.__privilege.mode
-		remaining = int(self.__deadline - self.__clock())
+		started = self.__clock()
+		remaining = int(self.__deadline - started)
 		if remaining < MIN_COMMAND_S:
-			raise TimeLimitError(f"the run's time budget is used up before `{command.head}`")
+			raise TimeLimitError(f"the run's time budget is used up before `{self.__head(command)}`")
 		capped = remaining < command.timeout_s
 		sent = dataclasses.replace(command, timeout_s=remaining) if capped else command
 		result = self.__remote.run(sent, mode=mode, secret=secret, secret_prompt=secret_prompt)
+		if command.needs_root and result.ok and self.__privilege is not None:
+			self.__privilege.root_command_worked(started)
 		self.__say(f"{self.__verdict(result)} {'(root) ' if command.needs_root else ''}{self.__shown(command)}")
 		if result.timed_out:
 			self.__tainted = True
 			interrupted = self.__remote.interrupt()
 			budget = " (the rest of the run's time budget)" if capped else ""
 			sent_keys = "Ctrl-C was sent to the tab" if interrupted else "Ctrl-C could not be sent; press it in the tab"
-			raise TimeLimitError(f"`{command.head}` did not finish within {sent.timeout_s} s{budget}; {sent_keys}")
+			raise TimeLimitError(f"`{self.__head(command)}` did not finish within {sent.timeout_s} s{budget}; {sent_keys}")
 		return result
 
 	def interrupt(self) -> bool:
@@ -197,7 +217,11 @@ class GuardedRemote:
 
 	@staticmethod
 	def __shown(command: Command) -> str:
-		return TerminalText.clean(command.display(), LOG_COMMAND_CHARS)
+		return TerminalText.clean(BatchRead.describe(command) or command.display(), LOG_COMMAND_CHARS)
+
+	@staticmethod
+	def __head(command: Command) -> str:
+		return BatchRead.head_of(command) or command.head
 
 
 class TaskContext:
@@ -586,18 +610,26 @@ class SysadminRunner:
 			self.__say(f"Note: {note}")
 
 	def __confirmed(self, task: SysadminTask, plan: Plan, ctx: TaskContext) -> bool:
+		"""One dialog for the plan. The question of a first step with `separate_confirm` joins it, and so does the typed phrase of the first
+		destructive step (the dialog is then a text field); only a destructive step with another phrase asks its own short typed dialog."""
 		title = task.title or task.slug
-		if not ctx.ui.confirm(plan.dialog_text(), title=title, danger=plan.destructive):
-			return False
+		phrases: dict[str, Step] = {}
 		for planned in plan.pending:
 			if not planned.step.destructive:
 				continue
 			phrase = planned.step.confirm_phrase(ctx)
 			if not phrase or TerminalText.unsafe_char(phrase) is not None:
 				raise RefusedError(f"step `{planned.step.title}` is destructive but names nothing to type to confirm it")
-			question = f"{planned.step.title}\n\nThis cannot be undone ({planned.step.undo_hint}). Type {phrase} to go ahead."
-			answer = ctx.ui.text(question, title=title, pattern=f"^{self.__escape(phrase)}$")
-			if answer != phrase:
+			phrases.setdefault(phrase, planned.step)
+		parts = [plan.dialog_text()]
+		first = plan.pending[0].step if plan.pending else None
+		if first is not None and first.separate_confirm is not None:
+			parts.append(first.separate_confirm)
+		if not phrases:
+			return ctx.ui.confirm(ConfirmPhrase.dialog(parts), title=title, danger=plan.destructive)
+		for index, phrase in enumerate(phrases):
+			question = ConfirmPhrase.dialog(parts, phrase) if index == 0 else ConfirmPhrase.dialog([f"{phrases[phrase].title}:"], phrase)
+			if ctx.ui.text(question, title=title, pattern=ConfirmPhrase.pattern(phrase)) != phrase:
 				return False
 		return True
 
@@ -605,7 +637,8 @@ class SysadminRunner:
 		title = task.title or task.slug
 		for number, planned in enumerate(pending, 1):
 			step = planned.step
-			if step.separate_confirm is not None and not ctx.ui.confirm(step.separate_confirm, title=title):
+			# The first step's own question was part of the plan dialog.
+			if number > 1 and step.separate_confirm is not None and not ctx.ui.confirm(step.separate_confirm, title=title):
 				report.set_result(step, StepStatus.DECLINED, "declined")
 				report.mark_remaining(StepStatus.NOT_RUN)
 				report.outcome = f"stopped: `{step.title}` was declined"
@@ -683,10 +716,6 @@ class SysadminRunner:
 
 	def __text(self, error: BaseException) -> str:
 		return TerminalText.clean(self.__redactor.redact(str(error)), 1000)
-
-	@staticmethod
-	def __escape(text: str) -> str:
-		return "".join("\\" + char if char in _REGEX_META else char for char in text)
 
 	@staticmethod
 	def __print(text: str) -> None:

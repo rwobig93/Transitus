@@ -31,6 +31,7 @@ from transitus_sysadmin import (
 )
 from transitus_sysadmin.plan import PlannedStep
 from transitus_sysadmin.testing import FakeReporter, ResultReview
+from transitus_sysadmin.testing import Harness as FakeHarness
 
 from ._stubs import SENTINEL, SSH_TAB, Events, StubBinding, StubRemote, StubUi, probe_output
 
@@ -143,7 +144,7 @@ class Harness:
 		budget_s: float = 3300,
 	) -> None:
 		self.events = Events()
-		default_rules = [(r"^cat /etc/", OK), (r"^sh -c 'umask 077", OK), (r"^sudo -n true$", OK), (r"^sudo -n -v$", OK), (r"^sudo -k$", OK)]
+		default_rules = [(r"^cat /etc/", OK), (r"^sh -c 'umask 077", OK), (r"^sudo -n true$", OK), (r"^sudo -k$", OK)]
 		self.remote = StubRemote([*rules, *default_rules], probe=probe, tabs=tabs, events=self.events)
 		self.ui = StubUi(confirms=confirms, texts=texts, secrets=secrets, events=self.events)
 		self.binding = StubBinding(self.remote, self.ui)
@@ -162,7 +163,7 @@ class Harness:
 
 	def assert_pure_before_confirm(self, test: unittest.TestCase) -> None:
 		for kind, detail in self.events.entries:
-			if kind == "confirm" and detail:
+			if kind in ("confirm", "text") and detail:
 				return
 			if kind == "run":
 				test.assertFalse(detail.mutates, f"{detail.display()} ran before the plan was confirmed")
@@ -296,34 +297,93 @@ class RunnerTests(unittest.TestCase):
 				self.assertEqual(harness.remote.calls, [])
 				self.assertEqual([kind for kind, _ in harness.events.entries], ["tab"])
 
-	def test_destructive_steps_need_the_typed_phrase(self) -> None:
-		harness = Harness(confirms=[True], texts=["/dev/sdb"])
+	def test_the_plan_dialog_is_a_heading_numbered_steps_and_notes_without_undo_hints(self) -> None:
+		class NotedTask(SampleTask):
+			def build_plan(self, ctx: TaskContext) -> Plan:
+				return Plan(self.steps, notes=["Layers: disk /dev/sda > partition /dev/sda3"])
+
+		harness = Harness(confirms=[True])
+		self.assertEqual(harness.run(NotedTask([FileStep("a"), FileStep("b", satisfied=True), FileStep("c", destructive=False)])), ExitCode.OK)
+		(prompt,) = harness.ui.prompts
+		self.assertEqual(prompt[0], "confirm")
+		self.assertEqual(prompt[1], "Planned changes:\n1. write a -> /etc/a managed\n2. write c -> /etc/c managed\nNote: Layers: disk /dev/sda > partition /dev/sda3")
+		self.assertIn("not reversible", harness.text, "the undo hints stay in the run log table")
+
+	def test_a_destructive_step_asks_one_typed_dialog_that_holds_the_plan(self) -> None:
+		harness = Harness(texts=["/dev/sdb"])
 		step = FileStep("a", destructive=True, phrase="/dev/sdb")
 		self.assertEqual(harness.run(SampleTask([step])), ExitCode.OK)
 		self.assertTrue(step.applied)
-		kinds = [(kind, details) for kind, _, details in harness.ui.prompts]
-		self.assertTrue(kinds[0][1]["danger"])
-		self.assertEqual(kinds[1][1]["pattern"], r"^/dev/sdb$")
+		(prompt,) = harness.ui.prompts
+		kind, text, details = prompt
+		self.assertEqual(kind, "text")
+		self.assertEqual(details["pattern"], r"^/dev/sdb$")
+		self.assertEqual(text, "Planned changes:\n1. write a -> /etc/a managed [destructive]\n\nType /dev/sdb to go ahead.")
+		harness.assert_pure_before_confirm(self)
 
 	def test_phrase_metacharacters_are_escaped(self) -> None:
-		harness = Harness(confirms=[True], texts=["vg-0/lv.data"])
+		harness = Harness(texts=["vg-0/lv.data"])
 		self.assertEqual(harness.run(SampleTask([FileStep("a", destructive=True, phrase="vg-0/lv.data")])), ExitCode.OK)
-		self.assertEqual(harness.ui.prompts[1][2]["pattern"], r"^vg\-0/lv\.data$")
+		self.assertEqual(harness.ui.prompts[0][2]["pattern"], r"^vg\-0/lv\.data$")
 
 	def test_a_closed_typed_confirmation_applies_nothing(self) -> None:
-		harness = Harness(confirms=[True], texts=[None])
+		harness = Harness(texts=[None])
 		step = FileStep("a", destructive=True, phrase="/dev/sdb")
 		self.assertEqual(harness.run(SampleTask([step])), ExitCode.DECLINED)
 		self.assertEqual(harness.mutating(), [])
+
+	def test_a_second_destructive_phrase_asks_one_short_dialog_and_a_repeated_phrase_none(self) -> None:
+		harness = Harness(texts=["/dev/sdb", "/dev/sdc"])
+		steps = [FileStep("a", destructive=True, phrase="/dev/sdb"), FileStep("b", destructive=True, phrase="/dev/sdb"), FileStep("c", destructive=True, phrase="/dev/sdc")]
+		self.assertEqual(harness.run(SampleTask(steps)), ExitCode.OK)
+		self.assertEqual([kind for kind, _, _ in harness.ui.prompts], ["text", "text"])
+		self.assertEqual(harness.ui.prompts[1][1], "write c:\n\nType /dev/sdc to go ahead.")
+		self.assertTrue(all(step.applied for step in steps))
+		declined = Harness(texts=["/dev/sdb", None])
+		self.assertEqual(declined.run(SampleTask([FileStep("a", destructive=True, phrase="/dev/sdb"), FileStep("c", destructive=True, phrase="/dev/sdc")])), ExitCode.DECLINED)
+		self.assertEqual(declined.mutating(), [])
+
+	def test_a_long_plan_is_cut_but_keeps_the_phrase_to_type(self) -> None:
+		class LongTask(SampleTask):
+			def build_plan(self, ctx: TaskContext) -> Plan:
+				return Plan(self.steps, notes=["x" * 5000])
+
+		harness = Harness(texts=["/dev/sdb"])
+		self.assertEqual(harness.run(LongTask([FileStep("a", destructive=True, phrase="/dev/sdb")])), ExitCode.OK)
+		text = harness.ui.prompts[0][1]
+		self.assertLessEqual(len(text), 4000)
+		self.assertTrue(text.endswith("\n\nType /dev/sdb to go ahead."))
 
 	def test_the_exit_codes_are_stable_and_unknown_values_read_as_failed(self) -> None:
 		self.assertEqual([code.value for code in ExitCode], [0, 1, 2, 3])
 		self.assertIs(ExitCode(99), ExitCode.FAILED)
 
-	def test_a_destructive_step_without_a_phrase_is_refused(self) -> None:
-		harness = Harness(confirms=[True])
+	def test_a_destructive_step_without_a_phrase_is_refused_before_any_dialog(self) -> None:
+		harness = Harness()
 		self.assertEqual(harness.run(SampleTask([FileStep("a", destructive=True)])), ExitCode.REFUSED)
 		self.assertEqual(harness.mutating(), [])
+		self.assertEqual(harness.ui.prompts, [])
+
+	def test_the_first_steps_own_question_joins_the_plan_dialog(self) -> None:
+		harness = Harness(confirms=[True])
+		first, second = FileStep("a", separate="Install the lvm2 package?"), FileStep("b")
+		self.assertEqual(harness.run(SampleTask([first, second])), ExitCode.OK)
+		(prompt,) = harness.ui.prompts
+		self.assertEqual(prompt[0], "confirm")
+		self.assertTrue(prompt[1].endswith("\n\nInstall the lvm2 package?"))
+		self.assertTrue(first.applied and second.applied)
+		declined = Harness(confirms=[False])
+		step = FileStep("a", separate="Install the lvm2 package?")
+		self.assertEqual(declined.run(SampleTask([step])), ExitCode.DECLINED)
+		self.assertFalse(step.applied)
+
+	def test_a_first_step_question_and_a_phrase_share_one_typed_dialog(self) -> None:
+		harness = Harness(texts=["/dev/sdb"])
+		steps = [FileStep("a", separate="Install the lvm2 package?"), FileStep("b", destructive=True, phrase="/dev/sdb")]
+		self.assertEqual(harness.run(SampleTask(steps)), ExitCode.OK)
+		(prompt,) = harness.ui.prompts
+		self.assertEqual(prompt[0], "text")
+		self.assertTrue(prompt[1].endswith("\n\nInstall the lvm2 package?\n\nType /dev/sdb to go ahead."))
 
 	def test_a_declined_separate_confirm_stops_there(self) -> None:
 		harness = Harness(confirms=[True, False])
@@ -361,6 +421,13 @@ class RunnerTests(unittest.TestCase):
 		self.assertEqual([kind for kind, _, _ in harness.ui.prompts], ["confirm", "secret"])
 		for text in [harness.text, *harness.remote.lines()]:
 			self.assertNotIn(SENTINEL, text)
+
+	def test_root_commands_close_together_check_sudo_once(self) -> None:
+		harness = Harness(confirms=[True], clock=Clock(step=50.0))
+		self.assertEqual(harness.run(SampleTask([FileStep("a"), FileStep("b"), FileStep("c")])), ExitCode.OK)
+		displays = [call.command.display() for call in harness.remote.calls]
+		self.assertEqual(displays.count("sudo -n true"), 1)
+		self.assertNotIn("sudo -n -v", displays)
 
 	def test_root_is_asked_for_only_after_the_confirm(self) -> None:
 		harness = Harness([(r"^sudo -n true$", DENIED), (r"^sudo -v -p", OK)], confirms=[True], secrets=[True])
@@ -455,6 +522,26 @@ class RunnerTests(unittest.TestCase):
 		assert task.summarised is not None
 		self.assertEqual([result.status for result in task.summarised.results], [StepStatus.FAILED, StepStatus.NOT_RUN])
 		self.assertEqual(harness.remote.calls[-1].command.display(), "sudo -k")
+
+
+class TypedConfirmLogTests(unittest.TestCase):
+	def harness(self) -> FakeHarness:
+		harness = FakeHarness()
+		harness.table.with_sudo_cached().add(r"^cat /etc/", OK).add(r"^sh -c 'umask 077", OK, mutates=True)
+		return harness
+
+	def test_an_accepted_typed_confirmation_counts_as_the_confirm(self) -> None:
+		harness = self.harness()
+		harness.ui.answer("text", "/dev/sdb")
+		self.assertEqual(harness.run(SampleTask([FileStep("a", destructive=True, phrase="/dev/sdb")])), ExitCode.OK)
+		harness.log.assert_pure_before_confirm()
+		self.assertEqual([event.typed_confirm for event in harness.log.prompts()], [True])
+
+	def test_a_closed_typed_confirmation_is_a_decline(self) -> None:
+		harness = self.harness()
+		harness.ui.answer("text", None)
+		self.assertEqual(harness.run(SampleTask([FileStep("a", destructive=True, phrase="/dev/sdb")])), ExitCode.DECLINED)
+		harness.log.assert_nothing_applied_after_decline()
 
 
 class ReportingTask(SampleTask):

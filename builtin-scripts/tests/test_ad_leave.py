@@ -48,7 +48,7 @@ class LeaveCase(unittest.TestCase):
 		self, host: SimulatedAdHost, *argv: str, typed: str | None = DOMAIN, restore: bool = True, remove_secret: str | None = None, domain: bool = True
 	) -> tuple[AdRun, ExitCode]:
 		run = AdRun(host)
-		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", True).answer("text", typed)
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("text", typed)
 		if remove_secret is not None:
 			run.ui.answer("secret", remove_secret, matching=REMOVE_DIALOG)
 		if restore:
@@ -103,12 +103,12 @@ class LeaveFlowTests(LeaveCase):
 	def test_a_declined_plan_applies_nothing(self) -> None:
 		host = self.joined("ubuntu2404")
 		run = AdRun(host)
-		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", False)
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("text", None)
 		self.assertEqual(run.run(LEAVE.AdLeaveTask(), BASE), ExitCode.DECLINED)
 		run.log.assert_pure_before_confirm()
 		run.log.assert_nothing_applied_after_decline()
 		self.assertEqual(run.changes(), [])
-		self.assertEqual(run.log.prompts("text"), [])
+		self.assertEqual(run.log.prompts("confirm"), [])
 
 	def test_dry_run_only_changes_nothing(self) -> None:
 		host = self.joined("sles15")
@@ -171,7 +171,7 @@ class DomainChoiceTests(LeaveCase):
 	def test_several_joined_domains_ask_which_one_and_only_that_one_is_left(self) -> None:
 		host = SimulatedAdHost.with_realms(2)
 		run = AdRun(host)
-		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("select", DOMAIN, matching="Which domain").answer("confirm", True).answer("text", DOMAIN)
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("select", DOMAIN, matching="Which domain").answer("text", DOMAIN)
 		self.assertEqual(run.run(LEAVE.AdLeaveTask()), ExitCode.OK, run.text)
 		(asked,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "select"]
 		self.assertEqual([option.value for option in asked.options], [DOMAIN, OTHER_DOMAIN])
@@ -298,7 +298,7 @@ class ResultTests(LeaveCase):
 
 	def test_a_declined_plan_reports_information_and_no_leave(self) -> None:
 		run = AdRun(self.joined("ubuntu2404"))
-		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", False)
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("text", None)
 		run.run(LEAVE.AdLeaveTask(), BASE)
 		self.assertEqual(run.result.status, ResultStatus.INFO)
 		self.assertNotIn("Removed", run.rows())

@@ -96,7 +96,6 @@ class Rig:
 	def confirmed(harness: Harness, disk: str | None = DISK, typed: str | None = DISK) -> Harness:
 		if disk is not None:
 			harness.ui.answer("select", disk, matching=WHICH_DISK)
-		harness.ui.answer("confirm", True)
 		if typed is not None:
 			harness.ui.answer("text", typed)
 		return harness
@@ -549,24 +548,24 @@ class ConfirmationTests(LvmAddDiskCase):
 		self.assertFalse(rig.host.backups)
 		self.assertEqual(rig.sim.vg_free("rhel"), 0)
 
-	def test_the_confirmation_dialog_is_dangerous_and_names_the_disk_group_and_volume(self) -> None:
+	def test_the_confirmation_dialog_asks_for_the_disk_and_names_the_disk_group_and_volume(self) -> None:
 		rig = Rig()
 		_, harness = rig.run()
-		(dialog,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "confirm"]
-		self.assertTrue(dialog.danger)
+		(dialog,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "text"]
+		self.assertEqual(dialog.pattern, "^/dev/sdb$")
 		for text in (DISK, "volume group rhel", ROOT_LV, "[destructive]"):
 			self.assertIn(text, dialog.text)
 
 	def test_a_declined_confirm_applies_nothing(self) -> None:
 		rig = Rig()
 		harness = rig.session()
-		harness.ui.answer("select", DISK).answer("confirm", False)
+		harness.ui.answer("select", DISK).answer("text", None)
 		code = harness.run(LvmAddDiskTask(lambda: FIXED_NOW), [])
 		self.assertEqual(code, ExitCode.DECLINED)
 		self.assertEqual(mutating(harness), [])
 		harness.log.assert_nothing_applied_after_decline()
 		self.assertIn("Outcome: declined", log_text(harness))
-		self.assertEqual(harness.log.prompts("text"), [])
+		self.assertEqual(harness.log.prompts("confirm"), [])
 
 	def test_the_typed_path_must_be_exact(self) -> None:
 		pattern = "^/dev/sdb$"
@@ -631,7 +630,7 @@ class ResultTests(LvmAddDiskCase):
 
 	def test_a_declined_run_reports_the_current_size_and_no_size_after(self) -> None:
 		harness = Rig().session()
-		harness.ui.answer("select", DISK).answer("confirm", False)
+		harness.ui.answer("select", DISK).answer("text", None)
 		harness.run(LvmAddDiskTask(lambda: FIXED_NOW), [])
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.INFO)

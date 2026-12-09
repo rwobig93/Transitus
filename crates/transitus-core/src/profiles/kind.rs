@@ -6,12 +6,13 @@
 use std::fmt::Debug;
 
 use super::defaults::{BarDefaults, DefaultFor, InProtocolProfiles};
-use super::usage::{BarUsage, ProtocolReferences, ReferencedUsage, Usage};
-use super::{builtin, builtin_keepalive};
+use super::usage::{BarUsage, ProtocolReferences, ReferencedUsage, SessionUsage, Usage};
+use super::{builtin, builtin_keepalive, builtin_key_mapping};
 use crate::model::{
     AlgorithmChoice, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, HighlightProfile,
-    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProfileProtocol,
-    ProtocolProfile, Rgb, Session, SshConfigProfile, SshConfigProfileId,
+    HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, KeyMappingProfile,
+    KeyMappingProfileId, ProfileChoice, ProfileProtocol, ProtocolProfile, Rgb, Session,
+    SshConfigProfile, SshConfigProfileId,
 };
 use crate::settings::ProvidedProfiles;
 use crate::storage::StoredEntity;
@@ -289,6 +290,52 @@ impl ProfileKind for KeepaliveProfile {
         let changed = session.terminal.keepalive_profile != to;
         session.terminal.keepalive_profile = to;
         changed
+    }
+}
+
+/// No session or protocol profile field points at a key mapping yet, so nothing uses one; the
+/// built-in `Default` and `Network Gear` mappings are read-only and can be duplicated.
+impl ProfileKind for KeyMappingProfile {
+    type Defaults = InProtocolProfiles;
+    type Usage = SessionUsage<Self>;
+
+    const DUPLICABLE: bool = true;
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    fn blank(name: String) -> Self {
+        Self {
+            id: KeyMappingProfileId::random(),
+            name,
+            bindings: Vec::new(),
+            schema_version: Self::SCHEMA_VERSION,
+        }
+    }
+
+    fn duplicate(&self, name: String) -> Self {
+        Self {
+            id: KeyMappingProfileId::random(),
+            name,
+            ..self.clone()
+        }
+    }
+
+    fn builtins() -> Vec<Self> {
+        builtin_key_mapping::all().to_vec()
+    }
+
+    fn builtin(id: Self::Id) -> Option<Self> {
+        builtin_key_mapping::get(id).cloned()
+    }
+
+    fn is_builtin(id: Self::Id) -> bool {
+        builtin_key_mapping::is_builtin(id)
     }
 }
 

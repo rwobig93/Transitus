@@ -6,9 +6,9 @@ use super::*;
 use crate::button_bar::BarAssignments;
 use crate::model::{
     ButtonBar, ButtonBarId, ColorProfile, FolderId, HighlightProfile, HighlightProfileId,
-    KeepaliveProfile, ProfileChoice, ProfileProtocol, ProtocolConfig, Session, SessionId,
-    SshAuthMethod, SshConfigProfile, SshConfigProfileId, SshProtocolProfile, SshSessionConfig,
-    TelnetSessionConfig, TerminalSettings,
+    KeepaliveProfile, KeyMappingProfile, ProfileChoice, ProfileProtocol, ProtocolConfig, Session,
+    SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId, SshProtocolProfile,
+    SshSessionConfig, TelnetSessionConfig, TerminalSettings,
 };
 use crate::storage::{SingletonStore, TypedStore};
 
@@ -807,6 +807,43 @@ fn a_raw_save_of_a_builtin_is_refused_and_a_stray_file_with_its_id_changes_nothi
     builtin_cannot_be_shadowed(&common());
     builtin_cannot_be_shadowed(&SshProtocolProfile::builtin_profile());
     builtin_cannot_be_shadowed(&KeepaliveProfile::builtins().remove(0));
+    for builtin in KeyMappingProfile::builtins() {
+        builtin_cannot_be_shadowed(&builtin);
+    }
+}
+
+#[test]
+fn key_mappings_list_both_builtins_refuse_their_save_and_store_a_copy() {
+    let data = Data::new();
+    let profiles = data.profiles::<KeyMappingProfile>();
+    let builtins = KeyMappingProfile::builtins();
+    assert_eq!(builtins.len(), 2);
+
+    for builtin in &builtins {
+        assert_eq!(
+            profiles
+                .store
+                .save_validated(builtin, &validate::KeyMappingValidator),
+            Err(SaveError::BuiltIn)
+        );
+    }
+
+    let gear = builtins
+        .iter()
+        .find(|profile| profile.name == "Network Gear")
+        .expect("network gear");
+    let copy = gear.duplicate("My gear".to_owned());
+    assert_ne!(copy.id, gear.id);
+    assert_eq!(copy.bindings, gear.bindings);
+    profiles
+        .store
+        .save_validated(&copy, &validate::KeyMappingValidator)
+        .expect("a copy is a user profile");
+
+    let entries = profiles.store.list().expect("list");
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.iter().filter(|entry| entry.builtin).count(), 2);
+    assert_eq!(profiles.store.load(copy.id).expect("load"), copy);
 }
 
 #[test]

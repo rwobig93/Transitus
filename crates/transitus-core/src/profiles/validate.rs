@@ -1,11 +1,12 @@
 //! The checks of what a profile holds that need nothing but the core model: the keepalive limits
 //! the keepalive editor shows as the user types and the automation API applies to a whole
-//! profile ([`KeepaliveValidator`]).
+//! profile ([`KeepaliveValidator`]), and the key mapping limits ([`KeyMappingValidator`]).
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use super::store::ProfileValidator;
-use crate::model::{KeepaliveProfile, KeepaliveSequence};
+use crate::model::{KeepaliveProfile, KeepaliveSequence, KeyAction, KeyMappingProfile};
 
 /// The shortest interval a probe may have.
 pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -115,6 +116,108 @@ impl ProfileValidator<KeepaliveProfile> for KeepaliveValidator {
         } else {
             Err(problems)
         }
+    }
+}
+
+/// The most bindings a key mapping profile may hold.
+pub const MAX_BINDINGS: usize = 128;
+/// The most bytes one binding may send.
+pub const MAX_SEND_BYTES: usize = 64;
+
+/// The limits of a [`KeyMappingProfile`]: bounded size, no chord bound twice and every send
+/// spec readable, non-empty and short.
+pub struct KeyMappingValidator;
+
+impl ProfileValidator<KeyMappingProfile> for KeyMappingValidator {
+    fn validate(&self, profile: &KeyMappingProfile) -> Result<(), Vec<String>> {
+        let mut problems = Vec::new();
+        if profile.bindings.len() > MAX_BINDINGS {
+            problems.push(format!("a key mapping has at most {MAX_BINDINGS} bindings"));
+        }
+        let mut seen = HashSet::new();
+        for binding in &profile.bindings {
+            let chord = binding.chord;
+            if !seen.insert(chord) {
+                problems.push(format!("{chord} is bound more than once"));
+            }
+            if let KeyAction::Send(_) = &binding.action {
+                match binding.action.bytes() {
+                    Err(err) => problems.push(format!("{chord}: {err}")),
+                    Ok(Some(bytes)) if bytes.is_empty() => {
+                        problems.push(format!("{chord} sends nothing (use Ignore instead)"));
+                    }
+                    Ok(Some(bytes)) if bytes.len() > MAX_SEND_BYTES => {
+                        problems.push(format!("{chord} sends more than {MAX_SEND_BYTES} bytes"))
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems)
+        }
+    }
+}
+
+#[cfg(test)]
+mod key_mapping_tests {
+    use super::*;
+    use crate::model::{ChordKey, KeyBinding, KeyChord};
+    use crate::profiles::ProfileKind;
+
+    fn with(bindings: Vec<KeyBinding>) -> KeyMappingProfile {
+        KeyMappingProfile {
+            bindings,
+            ..KeyMappingProfile::blank("k".to_owned())
+        }
+    }
+
+    fn send(spec: &str) -> KeyBinding {
+        KeyBinding::send(KeyChord::plain(ChordKey::Home), spec)
+    }
+
+    #[test]
+    fn a_profile_within_the_limits_is_accepted() {
+        assert_eq!(KeyMappingValidator.validate(&with(vec![])), Ok(()));
+        assert_eq!(
+            KeyMappingValidator.validate(&with(vec![send("{key:ctrl-a}")])),
+            Ok(())
+        );
+        let ignore = KeyBinding {
+            action: KeyAction::Ignore,
+            ..send("")
+        };
+        assert_eq!(KeyMappingValidator.validate(&with(vec![ignore])), Ok(()));
+    }
+
+    #[test]
+    fn unreadable_empty_and_long_sends_are_refused() {
+        for spec in ["{key:nope}", "{", "", &"x".repeat(MAX_SEND_BYTES + 1)] {
+            let problems = KeyMappingValidator
+                .validate(&with(vec![send(spec)]))
+                .expect_err(spec);
+            assert_eq!(problems.len(), 1, "{spec:?}");
+        }
+        let longest = "x".repeat(MAX_SEND_BYTES);
+        assert_eq!(
+            KeyMappingValidator.validate(&with(vec![send(&longest)])),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_chord_bound_twice_and_too_many_bindings_are_refused() {
+        let twice = with(vec![send("a"), send("b")]);
+        assert_eq!(KeyMappingValidator.validate(&twice).unwrap_err().len(), 1);
+
+        let over = vec![send("a"); MAX_BINDINGS + 1];
+        let problems = KeyMappingValidator.validate(&with(over)).unwrap_err();
+        assert!(
+            problems.iter().any(|p| p.contains("at most")),
+            "{problems:?}"
+        );
     }
 }
 

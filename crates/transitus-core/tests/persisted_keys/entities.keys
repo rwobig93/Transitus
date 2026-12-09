@@ -75,6 +75,14 @@ profiles/keepalive: tcp_keepalive
 profiles/keepalive: tcp_keepalive.nanos
 profiles/keepalive: tcp_keepalive.secs
 profiles/keepalive@1
+profiles/key-mapping: bindings
+profiles/key-mapping: bindings[].action
+profiles/key-mapping: bindings[].action.send
+profiles/key-mapping: bindings[].chord
+profiles/key-mapping: id
+profiles/key-mapping: name
+profiles/key-mapping: schema_version
+profiles/key-mapping@1
 profiles/protocol/ftp: cleartext
 profiles/protocol/ftp: cleartext.allow_cleartext_credential
 profiles/protocol/ftp: connect

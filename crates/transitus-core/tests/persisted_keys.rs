@@ -15,9 +15,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 use transitus_core::model::{
-    BroadcastGroup, BroadcastGroupId, ButtonBar, ColorProfile, ColorProfileId, CustomKeepalive,
-    Folder, FolderId, FtpProtocolProfile, HighlightColor, HighlightProfile, HighlightProfileId,
-    HighlightRule, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence,
+    BroadcastGroup, BroadcastGroupId, ButtonBar, ChordKey, ColorProfile, ColorProfileId,
+    CustomKeepalive, Folder, FolderId, FtpProtocolProfile, HighlightColor, HighlightProfile,
+    HighlightProfileId, HighlightRule, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence,
+    KeyAction, KeyBinding, KeyChord, KeyMappingProfile, KeyMappingProfileId,
     LocalShellProtocolProfile, RdpProtocolProfile, Rgb, ScpProtocolProfile, SerialProtocolProfile,
     Session, SessionId, SftpProtocolProfile, SshConfigProfile, SshConfigProfileId,
     SshProtocolProfile, TelnetProtocolProfile, TextStyle, VncProtocolProfile,
@@ -207,6 +208,30 @@ fn the_stored_entity_keys_are_frozen() {
                 idle_threshold: Duration::from_secs(1),
             }),
             schema_version: KeepaliveProfile::SCHEMA_VERSION,
+        }],
+        &mut keys,
+    );
+    entity_keys(
+        &[&KeyMappingProfile {
+            id: KeyMappingProfileId::random(),
+            name: "m".into(),
+            bindings: vec![KeyBinding::send(
+                KeyChord::plain(ChordKey::Home),
+                "{key:ctrl-a}",
+            )],
+            schema_version: KeyMappingProfile::SCHEMA_VERSION,
+        }],
+        &mut keys,
+    );
+    entity_keys(
+        &[&KeyMappingProfile {
+            id: KeyMappingProfileId::random(),
+            name: "m".into(),
+            bindings: vec![KeyBinding {
+                chord: KeyChord::plain(ChordKey::End),
+                action: KeyAction::Ignore,
+            }],
+            schema_version: KeyMappingProfile::SCHEMA_VERSION,
         }],
         &mut keys,
     );

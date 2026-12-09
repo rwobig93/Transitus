@@ -510,7 +510,7 @@ fn typed_step<T: Versioned + 'static>(
 use crate::model::{
     BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, Folder,
     FolderId, FtpProtocolProfile, HighlightProfile, HighlightProfileId, KeepaliveProfile,
-    KeepaliveProfileId, LocalShellProtocolProfile, ProtocolProfileId, RdpProtocolProfile,
+    KeepaliveProfileId, KeyMappingProfile, KeyMappingProfileId, LocalShellProtocolProfile, ProtocolProfileId, RdpProtocolProfile,
     ScpProtocolProfile, SerialProtocolProfile, Session, SessionId, SftpProtocolProfile,
     SshConfigProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile,
     VncProtocolProfile,
@@ -537,6 +537,11 @@ impl_stored_entity!(
     migrator = Migrator::new().register(1, Ok)
 );
 impl_stored_entity!(KeepaliveProfile, KeepaliveProfileId, "profiles/keepalive");
+impl_stored_entity!(
+    KeyMappingProfile,
+    KeyMappingProfileId,
+    "profiles/key-mapping"
+);
 impl_stored_entity!(SshConfigProfile, SshConfigProfileId, "profiles/ssh-config");
 impl_stored_entity!(ButtonBar, ButtonBarId, "button-bars");
 impl_stored_entity!(BroadcastGroup, BroadcastGroupId, "broadcast-groups");

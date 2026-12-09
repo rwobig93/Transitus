@@ -15,6 +15,7 @@
 //!   editors dialog and the automation API both work on.
 
 pub mod builtin;
+pub mod builtin_key_mapping;
 pub mod builtin_keepalive;
 pub mod defaults;
 pub mod kind;
@@ -41,8 +42,8 @@ pub use store::{
 };
 pub use usage::{BarUsage, ProtocolReferences, ReferencedUsage, Referrer, SessionUsage, Usage};
 pub use validate::{
-    KeepaliveValidator, MAX_INTERVAL, MAX_KEY_CHARS, MAX_KEYS, MAX_PAYLOAD_BYTES, MAX_PROBES,
-    MIN_INTERVAL, valid_key,
+    KeepaliveValidator, KeyMappingValidator, MAX_BINDINGS, MAX_INTERVAL, MAX_KEY_CHARS, MAX_KEYS,
+    MAX_PAYLOAD_BYTES, MAX_PROBES, MAX_SEND_BYTES, MIN_INTERVAL, valid_key,
 };
 
 /// Rotating backups kept per profile, the same as the other stores.

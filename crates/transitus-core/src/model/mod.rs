@@ -13,6 +13,7 @@ mod credential_source;
 mod highlight_profile;
 mod inherit;
 mod keepalive_profile;
+mod key_mapping_profile;
 mod port_knock;
 mod protocol_profile;
 mod protocol_settings;
@@ -48,6 +49,9 @@ pub use inherit::{
 };
 pub use keepalive_profile::{
     CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence, KeyNameError,
+};
+pub use key_mapping_profile::{
+    ChordError, ChordKey, KeyAction, KeyBinding, KeyChord, KeyMappingProfile, KeyMappingProfileId,
 };
 pub use port_knock::{
     KNOCK_TCP_WAIT, KnockError, KnockProtocol, KnockSequence, KnockStep, MAX_KNOCK_DELAY_MS,

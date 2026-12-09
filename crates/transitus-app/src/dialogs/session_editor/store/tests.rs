@@ -262,7 +262,17 @@ fn the_terminal_profiles_reach_the_context() {
         HighlightProfile::builtins().len(),
         "only the built-ins"
     );
-    assert_eq!(context.keepalive_profiles[0].id, keepalive.id);
+    assert_eq!(
+        context.keepalive_profiles.len(),
+        1 + KeepaliveProfile::builtins().len(),
+        "the stored profile and the built-ins"
+    );
+    assert!(
+        context
+            .keepalive_profiles
+            .iter()
+            .any(|profile| profile.id == keepalive.id)
+    );
 }
 
 /// What each protocol's profile store lists, with `provided`, in the picker's order.

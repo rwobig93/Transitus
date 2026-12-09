@@ -33,6 +33,10 @@ macro_rules! provided_profiles {
         /// policy file table, with the protocol slug in `protocol`.
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
         #[serde(tag = "protocol")]
+        #[allow(
+            clippy::large_enum_variant,
+            reason = "a handful loaded once from policy; boxing would only complicate serde and matching"
+        )]
         pub enum ProvidedProfile {
             $(#[serde(rename = $slug)] $variant($ty),)*
         }

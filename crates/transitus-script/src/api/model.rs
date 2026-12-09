@@ -226,6 +226,10 @@ impl ProfileKind {
 /// set by the API when a profile is written: whatever a caller sends for them is ignored.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one value per API call; boxing would change the generated schema and typings"
+)]
 pub enum Profile {
     Color(domain::ColorProfile),
     Highlight(domain::HighlightProfile),

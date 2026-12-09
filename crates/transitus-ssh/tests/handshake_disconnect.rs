@@ -30,7 +30,9 @@ fn disconnect_packet(code: u32, description: &str) -> Vec<u8> {
     if padding < 4 {
         padding += 8;
     }
-    let mut packet = ((payload.len() + padding + 1) as u32).to_be_bytes().to_vec();
+    let mut packet = ((payload.len() + padding + 1) as u32)
+        .to_be_bytes()
+        .to_vec();
     packet.push(padding as u8);
     packet.extend(payload);
     packet.extend(std::iter::repeat_n(0u8, padding));
@@ -46,7 +48,10 @@ async fn exchange_versions(server: &mut DuplexStream) {
         line.push(byte[0]);
     }
     assert!(line.starts_with(b"SSH-2.0-"), "{line:?}");
-    server.write_all(b"SSH-2.0-fixture\r\n").await.expect("version");
+    server
+        .write_all(b"SSH-2.0-fixture\r\n")
+        .await
+        .expect("version");
 }
 
 async fn connect(client_end: DuplexStream) -> Result<SshClient, SshError> {

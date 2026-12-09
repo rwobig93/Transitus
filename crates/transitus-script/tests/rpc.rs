@@ -527,7 +527,13 @@ async fn a_profile_is_created_read_and_deleted_over_rpc_with_a_profiles_write_to
         .await;
 
     assert_eq!(read, created);
-    assert_eq!(listed, json!([{ "id": created["id"], "name": "Idle" }]));
+    assert_eq!(
+        listed,
+        json!([
+            { "id": created["id"], "name": "Idle" },
+            { "builtin": true, "id": "1a2f48e5-2b4f-52fe-bc66-b30acfdf46ea", "name": "Network Gear" },
+        ])
+    );
     assert_eq!(deleted, json!({ "reassigned": 0 }));
     assert_eq!(code(gone), RpcErrorCode::NotFound);
 }

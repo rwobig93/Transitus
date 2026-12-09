@@ -6,7 +6,7 @@
 //! bounded size) are the core validator's, which the automation API applies to the same
 //! profiles, and are listed as the user edits. Built-ins are shown read-only.
 
-use iced::widget::{Column, column, row, text};
+use iced::widget::{Column, column, row, space, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::{ChordKey, KeyAction, KeyBinding, KeyChord, KeyMappingProfile};
 use transitus_core::profiles::{KeyMappingValidator, ProfileValidator};
@@ -188,7 +188,7 @@ impl KeyMappingEditor {
                     .on_input(move |text| Edit::Text(index, text))
                     .width(Length::Fill),
             ),
-            ActionKind::Ignore => line.push(text("").width(Length::Fill)),
+            ActionKind::Ignore => line.push(space::horizontal()),
         };
         line.push(
             ButtonKind::Danger

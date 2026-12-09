@@ -132,7 +132,7 @@ pub use self::profile_mode::{FormTask, ProfileForm, ProfileUnits};
 pub use self::protocol_tabs::ProtocolKind;
 pub use self::proxy_hop::{JumpKind, ProxyDraft, ProxyEdit};
 pub use self::script_params::{OfferedScript, ScriptOffer};
-pub use self::sections::SectionId;
+pub use self::sections::{SectionId, SectionSettings};
 pub use self::ssh_forwarding::{
     ForwardKind, ForwardProblem, ForwardRow, RowEdit, forward_row_view,
 };

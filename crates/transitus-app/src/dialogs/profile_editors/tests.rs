@@ -379,6 +379,10 @@ fn the_open_type_tab_has_a_marker_and_an_underline_the_others_lack() {
                     .map(|_| false),
             );
         }
+        if *ty == ProfileType::Keepalive {
+            // The built-in Network Gear profile.
+            markers.push(false);
+        }
         if *ty == ProfileType::Protocols {
             // The built-in profile of the protocol shown first.
             markers.push(false);

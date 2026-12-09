@@ -119,12 +119,14 @@ impl DerefMut for EditorState {
 impl EditorState {
     pub fn new(mut form: SessionForm, context: EditorContext) -> Self {
         form.set_parents(Self::parents_of(&context));
+        let mut chrome = EditorChrome::new();
+        chrome.apply_section_settings(form.policy().sections());
         let target = (form.mode() == EditorMode::Session).then(|| ScopeTarget::Session(form.id()));
         let mut state = Self {
             notes: text_editor::Content::with_text(&form.general().notes),
             form,
             context,
-            chrome: EditorChrome::new(),
+            chrome,
             confirm_cleartext: false,
             pending_protocol: None,
             loop_fix: None,
@@ -1454,6 +1456,7 @@ mod section_tests {
     use super::*;
     use crate::dialogs::session_editor::form::FieldPolicy;
     use crate::dialogs::session_editor::sections::SectionId;
+    use crate::dialogs::session_editor::sections::SectionSettings;
 
     fn state() -> EditorState {
         EditorState::new(
@@ -1483,11 +1486,47 @@ mod section_tests {
     }
 
     #[test]
+    fn searching_leaves_the_open_set_alone_so_clearing_restores_the_view() {
+        let mut state = state();
+        state.open_section(SectionId::Notes);
+        let before = state.open_sections().clone();
+
+        state.set_search("note".to_owned());
+        assert!(state.search().is_active());
+        assert_eq!(state.open_sections(), &before);
+        state.clear_search();
+        assert!(!state.search().is_active());
+        assert_eq!(state.open_sections(), &before);
+    }
+
+    #[test]
+    fn the_policy_settings_reach_the_editor_when_it_opens() {
+        let policy = FieldPolicy::default().with_sections(SectionSettings {
+            collapse: false,
+            expand_on_search: false,
+        });
+        let state = EditorState::new(
+            SessionForm::new_session(None, policy),
+            EditorContext::default(),
+        );
+
+        assert_eq!(state.open_sections().len(), SectionId::ALL.len());
+        assert!(!state.expand_on_search());
+        assert!(self::state().expand_on_search());
+    }
+
+    #[test]
     fn the_initial_set_follows_collapse_by_default() {
         let mut collapsed = state();
-        collapsed.set_collapse_sections(true);
+        collapsed.apply_section_settings(SectionSettings {
+            collapse: true,
+            ..SectionSettings::default()
+        });
         let mut open = state();
-        open.set_collapse_sections(false);
+        open.apply_section_settings(SectionSettings {
+            collapse: false,
+            ..SectionSettings::default()
+        });
 
         assert_eq!(
             collapsed.open_sections(),

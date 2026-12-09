@@ -9,6 +9,24 @@ use super::protocol_tabs::ProtocolKind;
 use super::state::Tab;
 use crate::strings;
 
+/// The settings that decide how an editor's sections open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectionSettings {
+    /// Start with only General open; otherwise every section is open.
+    pub collapse: bool,
+    /// A search opens the sections that have a hit.
+    pub expand_on_search: bool,
+}
+
+impl Default for SectionSettings {
+    fn default() -> Self {
+        Self {
+            collapse: true,
+            expand_on_search: true,
+        }
+    }
+}
+
 /// One collapsible section of a tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SectionId {
@@ -220,6 +238,7 @@ impl SectionId {
 /// The sections of an editor for a session of `kind`, in the order they are shown: the General
 /// tab's, then those of the protocol's tab, then Tags. A section none of whose rows apply (the
 /// notes of a bulk edit, the scripts while none are offered) is left out of the view.
+#[cfg(test)]
 pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
     use SectionId::*;
     match kind {

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::Message;
-use super::sections::SectionId;
+use super::sections::{SectionId, SectionSettings};
 use super::state::{CancelOutcome, Tab};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::{Popup, PopupButton};
@@ -65,9 +65,10 @@ impl EditorChrome {
         self.search.clear();
     }
 
-    /// Opens only General when `collapse_by_default`, else every section.
-    pub fn set_collapse_sections(&mut self, collapse_by_default: bool) {
-        self.open_sections = SectionId::initially_open(collapse_by_default);
+    /// Opens the sections as `settings` say and keeps its search behaviour.
+    pub fn apply_section_settings(&mut self, settings: SectionSettings) {
+        self.open_sections = SectionId::initially_open(settings.collapse);
+        self.expand_on_search = settings.expand_on_search;
     }
 
     pub fn open_sections(&self) -> &HashSet<SectionId> {
@@ -84,10 +85,6 @@ impl EditorChrome {
 
     pub fn expand_on_search(&self) -> bool {
         self.expand_on_search
-    }
-
-    pub fn set_expand_on_search(&mut self, expand: bool) {
-        self.expand_on_search = expand;
     }
 
     pub fn toggle_section(&mut self, id: SectionId) {

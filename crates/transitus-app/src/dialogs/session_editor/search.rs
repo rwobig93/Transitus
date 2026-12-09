@@ -9,12 +9,16 @@
 
 use std::cell::Cell;
 
-use iced::Element;
+use iced::widget::{container, row};
+use iced::{Element, Length};
 
 use super::Message;
 use super::state::Tab;
 use crate::strings;
+use crate::style;
 use crate::widgets::field_filter::{FieldFilter, search_bar};
+use crate::widgets::icon::Icon;
+use crate::widgets::ui::ButtonKind;
 
 /// The rows of one tab, filtered by a query, and how many of them matched.
 pub struct Hits {
@@ -124,16 +128,37 @@ pub fn tab_items(tabs: Vec<Tab>, counts: Option<&TabCounts>) -> Vec<(Tab, String
         .collect()
 }
 
-/// The search box above the tab strip.
+/// The search box above the tab strip, with the buttons that collapse and expand every section.
 pub fn bar<'a>(filter: &FieldFilter, id: iced::widget::Id) -> Element<'a, Message> {
-    search_bar(
-        strings::EDITOR_SEARCH_PLACEHOLDER,
-        filter.query(),
-        id,
-        strings::EDITOR_SEARCH_CLEAR,
-        Message::FieldSearch,
-        Message::FieldSearchCleared,
-    )
+    let button = |icon, name, message| {
+        ButtonKind::Secondary
+            .icon(icon, name, Some(message))
+            .padding([3.0, 6.0])
+    };
+    row![
+        container(search_bar(
+            strings::EDITOR_SEARCH_PLACEHOLDER,
+            filter.query(),
+            id,
+            strings::EDITOR_SEARCH_CLEAR,
+            Message::FieldSearch,
+            Message::FieldSearchCleared,
+        ))
+        .width(Length::Fill),
+        button(
+            Icon::ChevronsUp,
+            strings::EDITOR_COLLAPSE_SECTIONS,
+            Message::CollapseAll
+        ),
+        button(
+            Icon::ChevronsDown,
+            strings::EDITOR_EXPAND_SECTIONS,
+            Message::ExpandAll
+        ),
+    ]
+    .spacing(style::SPACE_XS)
+    .align_y(iced::Alignment::Center)
+    .into()
 }
 
 #[cfg(test)]
@@ -292,5 +317,32 @@ mod tests {
         let counted = tab_items(tabs, Some(&counts));
         assert_eq!(counted[0].1, "General (1)");
         assert_eq!(counted[1].1, "Tags (0)");
+    }
+
+    #[test]
+    fn the_bar_has_a_collapse_all_and_an_expand_all_button_beside_the_search_box() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let names: Vec<(String, String)> = collect::<ControlName, Message>(bar(
+            &FieldFilter::default(),
+            iced::widget::Id::new("s"),
+        ))
+        .into_iter()
+        .map(|name| (name.glyph, name.name))
+        .collect();
+        assert_eq!(
+            names,
+            [
+                (
+                    Icon::ChevronsUp.glyph().to_string(),
+                    strings::EDITOR_COLLAPSE_SECTIONS.to_owned()
+                ),
+                (
+                    Icon::ChevronsDown.glyph().to_string(),
+                    strings::EDITOR_EXPAND_SECTIONS.to_owned()
+                ),
+            ]
+        );
     }
 }

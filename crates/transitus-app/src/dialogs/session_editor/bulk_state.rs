@@ -50,10 +50,12 @@ impl DerefMut for BulkState {
 
 impl BulkState {
     pub fn new(form: BulkForm, context: EditorContext) -> Self {
+        let mut chrome = EditorChrome::new();
+        chrome.apply_section_settings(form.policy().sections());
         Self {
             form,
             context,
-            chrome: EditorChrome::new(),
+            chrome,
             failed: Vec::new(),
         }
     }

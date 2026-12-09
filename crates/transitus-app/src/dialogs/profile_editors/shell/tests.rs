@@ -124,12 +124,13 @@ fn the_open_profile_has_a_marker_in_the_list_and_a_new_one_has_none() {
     f.create("A");
     f.create("B");
     let expected: Vec<bool> = f.shell.entries().iter().map(|e| e.name == "B").collect();
-    assert_eq!(expected.len(), 2);
+    // The built-in Network Gear profile is listed too, unselected.
+    assert_eq!(expected.len(), 3);
 
     assert_eq!(flags(f.shell.list_view(), Shape::Marker), expected);
 
     f.send(ShellMessage::New);
-    assert_eq!(flags(f.shell.list_view(), Shape::Marker), [false, false]);
+    assert_eq!(flags(f.shell.list_view(), Shape::Marker), [false; 3]);
 }
 
 #[test]
@@ -175,9 +176,10 @@ fn renaming_saves_the_new_name_under_the_same_id() {
     assert!(f.shell.is_dirty(), "a changed name is an unsaved change");
     f.send(ShellMessage::Save);
 
-    let names: Vec<&str> = f.shell.entries().iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, ["Lab"]);
-    assert_eq!(f.shell.entries()[0].id, id);
+    let own: Vec<_> = f.shell.entries().iter().filter(|e| !e.builtin).collect();
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].name, "Lab");
+    assert_eq!(own[0].id, id);
 }
 
 #[test]
@@ -198,7 +200,7 @@ fn bad_names_are_refused_and_nothing_is_written() {
     f.send(ShellMessage::Save);
     assert_eq!(f.shell.problems(), [Problem::NameTaken]);
 
-    assert_eq!(f.shell.entries().len(), 1);
+    assert_eq!(f.shell.entries().iter().filter(|e| !e.builtin).count(), 1);
     assert!(f.shell.is_new());
 }
 
@@ -214,7 +216,7 @@ fn an_editor_problem_blocks_the_save_and_is_shown() {
         f.shell.problems(),
         [Problem::Editor("99 is not allowed".to_owned())]
     );
-    assert!(f.shell.entries().is_empty());
+    assert!(f.shell.entries().iter().all(|e| e.builtin));
 }
 
 #[test]
@@ -230,12 +232,12 @@ fn the_kinds_validator_blocks_the_save_and_nothing_is_written() {
         [Problem::Editor("98 is refused by the store".to_owned())]
     );
     assert!(f.shell.is_new());
-    assert!(f.shell.entries().is_empty());
+    assert!(f.shell.entries().iter().all(|e| e.builtin));
 
     f.send(ShellMessage::Edit(Some(3)));
     f.send(ShellMessage::Save);
     assert!(f.shell.problems().is_empty());
-    assert_eq!(f.shell.entries().len(), 1);
+    assert_eq!(f.shell.entries().iter().filter(|e| !e.builtin).count(), 1);
 }
 
 #[test]
@@ -454,7 +456,7 @@ fn deleting_the_default_clears_it() {
     assert!(f.shell.delete_question().is_some());
     f.send(ShellMessage::ConfirmDelete);
 
-    assert!(f.shell.entries().is_empty());
+    assert!(f.shell.entries().iter().all(|e| e.builtin));
     assert_eq!(f.shell.default_id(), None);
     assert_eq!(f.shell.notice(), Some(&Notice::Deleted));
     assert!(f.shell.name().is_none());
@@ -481,7 +483,14 @@ fn a_type_without_a_default_of_its_own_offers_none_and_its_sessions_inherit() {
     fn labels<T>(choices: Vec<Choice<T>>) -> Vec<String> {
         choices.into_iter().map(|choice| choice.label).collect()
     }
-    assert_eq!(labels(f.shell.replacements(id)), [strings::EDITOR_INHERIT]);
+    // The built-in Network Gear profile is a valid replacement.
+    assert_eq!(
+        labels(f.shell.replacements(id)),
+        [
+            strings::EDITOR_INHERIT.to_owned(),
+            strings::profile_builtin_name("Network Gear")
+        ]
+    );
     let bars = BarFixture::new();
     assert_eq!(
         labels(bars.shell.replacements(ButtonBarId::random())),

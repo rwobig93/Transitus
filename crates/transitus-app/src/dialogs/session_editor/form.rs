@@ -28,6 +28,7 @@ use super::inherit::{ParentProfiles, Resolution};
 use super::port_knock::KnockProblem;
 use super::protocol_tabs::{DriveProblem, ProtocolEdit, ProtocolForms, ProtocolKind, blank_config};
 use super::proxy_hop::{JumpKind, ProxyEdit};
+use super::sections::SectionSettings;
 use super::ssh_forwarding::RowError;
 use super::store::References;
 use super::tab_title::TabTitleEdit;
@@ -227,6 +228,8 @@ pub struct FieldPolicy {
     scrollback_cap: Option<u32>,
     /// Every row is shown for information and none can be edited (a built-in profile).
     frozen: bool,
+    /// How the editor's sections open.
+    sections: SectionSettings,
 }
 
 impl FieldPolicy {
@@ -247,6 +250,18 @@ impl FieldPolicy {
     /// The admin-managed defaults.
     pub fn baseline(&self) -> &PolicyBaseline {
         &self.baseline
+    }
+
+    /// This policy with the settings that decide how the editor's sections open.
+    #[must_use]
+    pub fn with_sections(mut self, sections: SectionSettings) -> Self {
+        self.sections = sections;
+        self
+    }
+
+    /// How the editor's sections open.
+    pub fn sections(&self) -> SectionSettings {
+        self.sections
     }
 
     /// This policy with the administrator's cap on terminal history lines.
@@ -306,6 +321,7 @@ impl FieldPolicy {
             baseline: PolicyBaseline::default(),
             scrollback_cap: None,
             frozen: false,
+            sections: SectionSettings::default(),
         }
     }
 
@@ -318,6 +334,7 @@ impl FieldPolicy {
             baseline: PolicyBaseline::default(),
             scrollback_cap: None,
             frozen: false,
+            sections: SectionSettings::default(),
         }
     }
 
@@ -541,6 +558,10 @@ pub struct SessionForm {
 
 impl SessionForm {
     /// A form for a new session, in `folder` when given.
+    pub fn policy(&self) -> &FieldPolicy {
+        &self.policy
+    }
+
     pub fn new_session(folder: Option<FolderId>, policy: FieldPolicy) -> Self {
         Self::build(
             SessionId::random(),

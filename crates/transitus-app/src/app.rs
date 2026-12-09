@@ -2484,6 +2484,10 @@ impl App {
         FieldPolicy::from_settings(locked, SessionLogPolicy::from_settings(effective, locked))
             .with_baseline(PolicyBaseline::from_settings(effective, locked))
             .with_scrollback_cap(effective.terminal_scrollback_cap)
+            .with_sections(session_editor::SectionSettings {
+                collapse: effective.editor_collapse_sections,
+                expand_on_search: effective.editor_expand_on_search,
+            })
     }
 
     /// Gives every open session editor and the open profile editors the vault's credentials

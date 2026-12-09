@@ -78,6 +78,10 @@ impl BulkResult {
 }
 
 impl BulkForm {
+    pub fn policy(&self) -> &FieldPolicy {
+        &self.policy
+    }
+
     pub fn from_sessions(sessions: &[Session], policy: FieldPolicy) -> Self {
         let kinds = kinds_of(sessions);
         let mut scratch = SessionForm::new_session(None, policy.clone());

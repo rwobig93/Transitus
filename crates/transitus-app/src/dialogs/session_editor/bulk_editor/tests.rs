@@ -471,11 +471,11 @@ fn enter_saves_and_tab_reaches_every_drawn_control() {
     assert!(resets > 0, "the unit rows offer a reset to inherited");
     let mut ui = Ui::new(editors.view(window));
 
-    // A control for each row and for each reset to inherited, the search box, the three
+    // A control for each row and for each reset to inherited, the search box and its Collapse all and Expand all buttons, the three
     // tabs, the headers of the General, Connect through, Appearance and Terminal sections,
     // "Manage credentials...", Cancel and Save.
     let controls = ui.focusables().len();
-    assert_eq!(controls, rows.len() + resets + 7 + 4);
+    assert_eq!(controls, rows.len() + resets + 9 + 4);
     for position in 0..controls {
         ui.tab();
         assert_eq!(ui.focused_position(), Some(position));
@@ -494,8 +494,8 @@ fn the_first_focus_goes_to_the_selected_tab() {
 
     assert_eq!(
         ui.focused_position(),
-        Some(1),
-        "the tab strip follows the search box above it"
+        Some(3),
+        "the tab strip follows the search box and its two buttons above it"
     );
 }
 
@@ -1204,4 +1204,28 @@ fn the_vault_is_read_with_the_load_and_not_when_the_window_opens() {
     assert_eq!(names.len(), 1);
     assert_eq!(names[0].label(), Some("prod"));
     drop(store);
+}
+
+#[test]
+fn collapse_all_and_expand_all_close_and_open_every_section_and_the_settings_set_the_start() {
+    let (lab, sessions) = two_ssh();
+    let (_dir, mut editors, window) = opened(&[lab], &sessions);
+    assert_eq!(
+        state(&editors, window).open_sections().len(),
+        SectionId::ALL.len()
+    );
+
+    let _ = editors.update(window, Message::CollapseAll);
+    assert!(state(&editors, window).open_sections().is_empty());
+
+    let policy = FieldPolicy::default().with_sections(super::super::SectionSettings {
+        collapse: true,
+        expand_on_search: false,
+    });
+    let bulk = BulkState::new(
+        BulkForm::from_sessions(&sessions, policy),
+        super::super::store::EditorContext::default(),
+    );
+    assert_eq!(bulk.open_sections().len(), 1);
+    assert!(!bulk.expand_on_search());
 }

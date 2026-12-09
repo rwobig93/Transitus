@@ -362,7 +362,6 @@ fn message(edit: KnockEdit) -> Message {
 pub fn view<'a>(fields: &FieldView<'_>, form: &KnockForm) -> Element<'a, Message> {
     // The steps draw their own errors beside the step they belong to.
     let quiet = fields.without_errors();
-    let mark = fields.mark();
     let inherited = UnitRows::new(fields).inherited(
         fields.form.resolution().effective().ssh.as_ref(),
         SshConnectionSettings::builtin,
@@ -447,7 +446,7 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &KnockForm) -> Element<'a, Message
     {
         content = content.push(note(strings::EDITOR_KNOCK_NOT_SENT_VIA_HOP));
     }
-    fields.headed(mark, strings::EDITOR_GROUP_KNOCK, content.into())
+    content.into()
 }
 
 /// The inherited sequence, one line a step, read-only.

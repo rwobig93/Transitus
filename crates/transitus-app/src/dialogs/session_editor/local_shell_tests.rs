@@ -174,7 +174,7 @@ fn the_general_tab_of_a_local_shell_shows_target_and_shell_instead_of_the_networ
         strings::EDITOR_LOCAL_TARGET,
         strings::EDITOR_LABEL_SHELL,
         "pwsh",
-        strings::EDITOR_GROUP_TERMINAL,
+        strings::EDITOR_SECTION_TERMINAL,
         strings::EDITOR_GROUP_TAB_TITLE,
     ] {
         assert!(shown.contains(&visible.to_owned()), "{visible}: {shown:?}");
@@ -182,7 +182,7 @@ fn the_general_tab_of_a_local_shell_shows_target_and_shell_instead_of_the_networ
 }
 
 #[test]
-fn the_general_tab_groups_are_section_titles() {
+fn the_general_tab_has_sections_with_the_tab_text_as_a_group() {
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::ui::Part;
 
@@ -192,15 +192,19 @@ fn the_general_tab_groups_are_section_titles() {
 
     let parts = collect::<Part, _>(general_view(&form, &shell_context()));
 
-    for group in [
-        strings::EDITOR_GROUP_TERMINAL,
-        strings::EDITOR_GROUP_TAB_TITLE,
+    for section in [
+        strings::EDITOR_SECTION_GENERAL,
+        strings::EDITOR_SECTION_APPEARANCE,
+        strings::EDITOR_SECTION_TERMINAL,
     ] {
         assert!(
-            parts.contains(&Part::SectionTitle(group.to_owned())),
-            "{group}: {parts:?}"
+            parts.contains(&Part::Collapsible(section.to_owned(), true)),
+            "{section}: {parts:?}"
         );
     }
+    assert!(parts.contains(&Part::SectionTitle(
+        strings::EDITOR_GROUP_TAB_TITLE.to_owned()
+    )));
 }
 
 #[test]

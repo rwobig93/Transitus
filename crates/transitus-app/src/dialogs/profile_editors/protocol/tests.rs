@@ -97,6 +97,11 @@ impl Fixture {
         self.form::<K>(session_editor::Message::Edit(edit));
     }
 
+    /// Expands every section of the open form, so each of its rows is drawn.
+    fn expand<K: Kind>(&mut self) {
+        self.form::<K>(session_editor::Message::ExpandAll);
+    }
+
     fn shell<K: Kind>(&self) -> &Shell<Editor<K>> {
         K::shell(self.pane.pane()).expect("the kind's shell is shown")
     }
@@ -1123,6 +1128,7 @@ fn blink_and_scrollback_round_trip<K: Kind>() {
     let mut f = fixture_in(f.dir, FieldPolicy::default());
     f.send(ProtocolMessage::Protocol(K::PROTOCOL));
     f.to::<K>(ShellMessage::Select(id));
+    f.expand::<K>();
 
     let shown = texts(f.pane.view());
     for label in TERMINAL_ROWS {
@@ -1190,6 +1196,7 @@ fn typography_round_trip<K: Kind>() {
     let mut f = fixture_in(f.dir, FieldPolicy::default());
     f.send(ProtocolMessage::Protocol(K::PROTOCOL));
     f.to::<K>(ShellMessage::Select(id));
+    f.expand::<K>();
 
     let shown = texts(f.pane.view());
     for label in [
@@ -1258,6 +1265,7 @@ fn a_profile_with_no_typography_names_settings_as_the_inherited_source() {
     let mut f = fixture_in(tempfile::tempdir().expect("tempdir"), policy);
     f.send(ProtocolMessage::Protocol(SshProtocolProfile::PROTOCOL));
     f.to::<SshProtocolProfile>(ShellMessage::New);
+    f.expand::<SshProtocolProfile>();
 
     let shown = texts(f.pane.view());
 
@@ -1276,6 +1284,7 @@ fn the_other_protocol_profile_editors_have_no_typography_rows() {
         let mut f = fixture();
         f.send(ProtocolMessage::Protocol(K::PROTOCOL));
         f.to::<K>(ShellMessage::New);
+        f.expand::<K>();
         texts(f.pane.view())
     }
     for shown in [
@@ -1326,6 +1335,7 @@ fn the_local_shell_pane_lists_the_built_in_saves_its_terminal_group_and_has_no_h
         f.dir.path().join("profiles/protocol/local-shell").is_dir(),
         "the profile is stored under the local shell directory"
     );
+    f.expand::<LocalShellProtocolProfile>();
     let shown = texts(f.pane.view());
     for hidden in [
         strings::EDITOR_LABEL_PORT,
@@ -1364,6 +1374,7 @@ fn the_other_protocol_profile_editors_have_no_blink_or_scrollback_row() {
         let mut f = fixture();
         f.send(ProtocolMessage::Protocol(K::PROTOCOL));
         f.to::<K>(ShellMessage::New);
+        f.expand::<K>();
         texts(f.pane.view())
     }
     let shown = [
@@ -1517,6 +1528,7 @@ fn scrollback_cap_round_trip<K: Kind>() {
     let mut f = fixture_in(f.dir, policy);
     f.send(ProtocolMessage::Protocol(K::PROTOCOL));
     f.to::<K>(ShellMessage::Select(id));
+    f.expand::<K>();
     assert!(texts(f.pane.view()).contains(&strings::editor_scrollback_cap(10_000)));
 
     f.edit::<K>(Edit::Terminal(TerminalEdit::Scrollback("15000".to_owned())));

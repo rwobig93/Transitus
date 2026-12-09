@@ -1,9 +1,12 @@
-//! The collapsible sections of the editor's tabs: which exist, what they are called and which
-//! a protocol's tab holds. The open ones are view state of the editor ([`super::state`]).
+//! The collapsible sections of the editor's tabs: which exist, what they are called, which a
+//! protocol's tabs hold and which section draws each field's row. The open ones are view state
+//! of the editor ([`super::chrome`]).
 
 use std::collections::HashSet;
 
+use super::form::FieldId;
 use super::protocol_tabs::ProtocolKind;
+use super::state::Tab;
 use crate::strings;
 
 /// One collapsible section of a tab.
@@ -103,10 +106,120 @@ impl SectionId {
             Self::ALL.into_iter().collect()
         }
     }
+
+    /// The tab the section is on for a session of `kind`.
+    pub fn tab(self, kind: ProtocolKind) -> Tab {
+        match self {
+            Self::General
+            | Self::Jump
+            | Self::Appearance
+            | Self::Terminal
+            | Self::Notes
+            | Self::Scripts => Tab::General,
+            Self::Tags => Tab::Tags,
+            _ => Tab::protocol(kind).unwrap_or(Tab::General),
+        }
+    }
+
+    /// The section that draws the row of `field`, whatever the protocol: a protocol has the
+    /// field only when its registry ([`sections`]) lists that section.
+    pub const fn of_field(field: FieldId) -> Self {
+        match field {
+            FieldId::Name
+            | FieldId::Description
+            | FieldId::Accent
+            | FieldId::Folder
+            | FieldId::Protocol
+            | FieldId::ProtocolProfile
+            | FieldId::Host
+            | FieldId::Port
+            | FieldId::Credential
+            | FieldId::CleartextCredential => Self::General,
+            FieldId::Jump
+            | FieldId::JumpSession
+            | FieldId::ProxyHost
+            | FieldId::ProxyPort
+            | FieldId::ProxyUser
+            | FieldId::ProxyCredential
+            | FieldId::ProxyVersion => Self::Jump,
+            FieldId::TerminalColor
+            | FieldId::TerminalHighlight
+            | FieldId::TerminalFontFamily
+            | FieldId::TerminalFontSize
+            | FieldId::TerminalLineHeight
+            | FieldId::TerminalLetterSpacing
+            | FieldId::TerminalBoldIsBright
+            | FieldId::TerminalBoldWeight
+            | FieldId::TabTitle
+            | FieldId::TabTitleTemplate => Self::Appearance,
+            FieldId::TerminalKeepalive
+            | FieldId::SessionLogging
+            | FieldId::TerminalCursorBlink
+            | FieldId::TerminalScrollback
+            | FieldId::TerminalTextBlink
+            | FieldId::TerminalCopyOnSelect
+            | FieldId::TerminalConfirmPaste
+            | FieldId::TerminalAlternateScroll
+            | FieldId::TerminalWordDelimiters
+            | FieldId::TerminalScriptsRead
+            | FieldId::TelnetTerminalType => Self::Terminal,
+            FieldId::Notes => Self::Notes,
+            FieldId::Tags => Self::Tags,
+            FieldId::ConnectTimeout | FieldId::ConnectAttempts => Self::Attempts,
+            FieldId::SshUsername | FieldId::SshAuthMethod | FieldId::SshSmartCardKey => {
+                Self::Authentication
+            }
+            FieldId::SshProfile | FieldId::SshAlgorithms => Self::Algorithms,
+            FieldId::SshDelegation => Self::Kerberos,
+            FieldId::SshPortKnock => Self::PortKnocking,
+            FieldId::Forwarding
+            | FieldId::ForwardBinds
+            | FieldId::AgentForwarding
+            | FieldId::X11 => Self::Forwarding,
+            FieldId::SshTransferMode => Self::FileTransfer,
+            FieldId::SerialDevice
+            | FieldId::SerialBaudRate
+            | FieldId::SerialDataBits
+            | FieldId::SerialParity
+            | FieldId::SerialStopBits
+            | FieldId::SerialFlowControl => Self::Port,
+            FieldId::VncSecurity
+            | FieldId::VncUsername
+            | FieldId::VncPlaintext
+            | FieldId::RdpNla => Self::Security,
+            FieldId::VncViewOnly | FieldId::VncScale | FieldId::RdpScale | FieldId::RdpMonitors => {
+                Self::Display
+            }
+            FieldId::VncClipboard => Self::Clipboard,
+            FieldId::VncActionBar | FieldId::RdpActionBar | FieldId::RdpActionBarPosition => {
+                Self::ActionBar
+            }
+            FieldId::RdpClipboard
+            | FieldId::RdpDrive
+            | FieldId::RdpDriveReadOnly
+            | FieldId::RdpAudioOutput => Self::Redirection,
+            FieldId::RdpSmartCard
+            | FieldId::RdpSmartCardSignIn
+            | FieldId::RdpWebAuthn
+            | FieldId::RdpWebAuthnPrompt => Self::SmartCard,
+            FieldId::RdpH264 | FieldId::RdpGraphicsPipeline => Self::Performance,
+            FieldId::RdpGateway
+            | FieldId::RdpGatewayHost
+            | FieldId::RdpGatewayPort
+            | FieldId::RdpGatewaySignIn
+            | FieldId::RdpGatewayUsage
+            | FieldId::RdpGatewayTransport
+            | FieldId::RdpGatewayVault => Self::Gateway,
+            FieldId::FtpSecurity | FieldId::FtpUsername | FieldId::FtpPassive => {
+                Self::SecurityTransfer
+            }
+        }
+    }
 }
 
 /// The sections of an editor for a session of `kind`, in the order they are shown: the General
-/// tab's, then those of the protocol's tab, then Tags.
+/// tab's, then those of the protocol's tab, then Tags. A section none of whose rows apply (the
+/// notes of a bulk edit, the scripts while none are offered) is left out of the view.
 pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
     use SectionId::*;
     match kind {
@@ -114,6 +227,7 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             General,
             Jump,
             Appearance,
+            Terminal,
             Notes,
             Scripts,
             Attempts,
@@ -123,7 +237,6 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             PortKnocking,
             Forwarding,
             FileTransfer,
-            Terminal,
             Tags,
         ],
         ProtocolKind::Sftp | ProtocolKind::Scp => &[
@@ -137,8 +250,6 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             Algorithms,
             Kerberos,
             PortKnocking,
-            Forwarding,
-            FileTransfer,
             Tags,
         ],
         ProtocolKind::Rdp => &[
@@ -162,9 +273,9 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             ActionBar, Tags,
         ],
         ProtocolKind::Telnet => &[
-            General, Jump, Appearance, Notes, Scripts, Attempts, Terminal, Tags,
+            General, Jump, Appearance, Terminal, Notes, Scripts, Attempts, Tags,
         ],
-        ProtocolKind::Serial => &[General, Jump, Appearance, Notes, Scripts, Port, Tags],
+        ProtocolKind::Serial => &[General, Appearance, Terminal, Notes, Scripts, Port, Tags],
         ProtocolKind::Ftp => &[
             General,
             Jump,
@@ -175,7 +286,7 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             SecurityTransfer,
             Tags,
         ],
-        ProtocolKind::LocalShell => &[General, Appearance, Notes, Scripts, Tags],
+        ProtocolKind::LocalShell => &[General, Appearance, Terminal, Notes, Scripts, Tags],
     }
 }
 
@@ -216,3 +327,6 @@ mod tests {
         assert_eq!(SectionId::initially_open(false).len(), SectionId::ALL.len());
     }
 }
+
+#[cfg(test)]
+mod layout_tests;

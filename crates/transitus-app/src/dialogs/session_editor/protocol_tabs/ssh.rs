@@ -267,8 +267,8 @@ pub(super) fn credential_decides_auth(fields: &FieldView<'_>) -> bool {
     !fields.is_bulk() && fields.form.general().credential.is_some()
 }
 
-/// The SSH tab; without `terminal` (SFTP and SCP sessions) only the connection rows, no
-/// transfer mode or forwarding.
+/// The sections of the SSH tab; without `terminal` (SFTP and SCP sessions) only those of the
+/// connection, no Forwarding or File transfer.
 pub(super) fn ssh_view<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
@@ -303,32 +303,42 @@ pub(super) fn ssh_view<'a>(
     } else {
         InlineAlgorithms::default()
     };
-    let auth_row = ssh_auth_row(fields, form);
-    let transfer_row = ssh_transfer_row(fields, form);
-
-    let mut content = column![
-        rows.text(
-            FieldId::SshUsername,
-            strings::EDITOR_LABEL_SSH_USERNAME,
-            strings::EDITOR_PLACEHOLDER_SSH_USERNAME,
-            &form.username,
-            &username,
-            strings::EDITOR_INHERIT_NONE,
-            |name| ProtocolEdit::Ssh(SshEdit::Username(name)),
-        ),
-        auth_row,
-        fields.row(
-            FieldId::SshProfile,
-            strings::EDITOR_LABEL_SSH_PROFILE,
-            shown_profile,
-            move || fields.choice(
-                FieldId::SshProfile,
-                profiles,
-                Some(&current_profile),
-                move |profile| ssh(SshEdit::Profile(profile))
+    let authentication = fields.section(SectionId::Authentication, || {
+        column![
+            rows.text(
+                FieldId::SshUsername,
+                strings::EDITOR_LABEL_SSH_USERNAME,
+                strings::EDITOR_PLACEHOLDER_SSH_USERNAME,
+                &form.username,
+                &username,
+                strings::EDITOR_INHERIT_NONE,
+                |name| ProtocolEdit::Ssh(SshEdit::Username(name)),
             ),
-        ),
-        ssh_algorithms::view(fields, &form.algorithms, start),
+            ssh_auth_row(fields, form),
+            ssh_smartcard::view(fields, &form.smartcard_key, &context.smartcard_keys),
+        ]
+        .spacing(ROW_GAP)
+        .into()
+    });
+    let algorithms = fields.section(SectionId::Algorithms, || {
+        column![
+            fields.row(
+                FieldId::SshProfile,
+                strings::EDITOR_LABEL_SSH_PROFILE,
+                shown_profile,
+                move || fields.choice(
+                    FieldId::SshProfile,
+                    profiles,
+                    Some(&current_profile),
+                    move |profile| ssh(SshEdit::Profile(profile))
+                ),
+            ),
+            ssh_algorithms::view(fields, &form.algorithms, start),
+        ]
+        .spacing(ROW_GAP)
+        .into()
+    });
+    let kerberos = fields.section(SectionId::Kerberos, || {
         rows.flag(
             FieldId::SshDelegation,
             strings::EDITOR_SSH_DELEGATION_CHECK,
@@ -337,17 +347,18 @@ pub(super) fn ssh_view<'a>(
             &delegation,
             strings::on_off_label,
             |on| ProtocolEdit::Ssh(SshEdit::Delegate(on)),
-        ),
-        ssh_smartcard::view(fields, &form.smartcard_key, &context.smartcard_keys),
-        port_knock::view(fields, &form.knock),
-    ]
-    .spacing(ROW_GAP);
+        )
+    });
+    let knocking = fields.section(SectionId::PortKnocking, || {
+        port_knock::view(fields, &form.knock)
+    });
+    let mut content = column![authentication, algorithms, kerberos, knocking].spacing(ROW_GAP);
     if terminal {
-        content = content.push(transfer_row).push(ssh_forwarding::view(
-            fields,
-            context,
-            &form.forwarding,
-        ));
+        content = content
+            .push(fields.section(SectionId::Forwarding, || {
+                ssh_forwarding::view(fields, context, &form.forwarding)
+            }))
+            .push(fields.section(SectionId::FileTransfer, || ssh_transfer_row(fields, form)));
     }
     content.into()
 }

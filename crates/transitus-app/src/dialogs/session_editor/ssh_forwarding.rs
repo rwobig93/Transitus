@@ -567,7 +567,6 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     // The forwards draw their own errors beside the row they belong to.
     let quiet = fields.without_errors();
-    let mark = fields.mark();
     let resolution = fields.form.resolution();
     let builtin = SshExtrasSettings::builtin();
 
@@ -582,7 +581,7 @@ pub fn view<'a>(
         |on| ProtocolEdit::Ssh(SshEdit::Forwarding(ForwardingEdit::Agent(on))),
     );
 
-    let rows = column![
+    column![
         forwards_row(
             fields,
             &quiet,
@@ -598,8 +597,8 @@ pub fn view<'a>(
             inherited_or(resolution.x11(), builtin.x11),
         ),
     ]
-    .spacing(ROW_GAP);
-    fields.headed(mark, strings::EDITOR_GROUP_FORWARDING, rows.into())
+    .spacing(ROW_GAP)
+    .into()
 }
 
 /// The port forwards: while inherited, the inherited list read-only with "Override"; once the

@@ -104,20 +104,32 @@ impl FtpForm {
     }
 }
 
+/// Whether the FTP session connects without TLS, by its own security or the one it inherits.
+pub(super) fn ftp_is_plain(fields: &FieldView<'_>, form: &FtpForm) -> bool {
+    let security = UnitRows::new(fields).inherited(
+        fields.form.resolution().effective().ftp.as_ref(),
+        FtpSettings::builtin,
+        |s| &s.security,
+        |r| r.security,
+    );
+    !form.security.shown(&security.value).is_tls()
+}
+
+/// The FTP tab's own section.
 pub(super) fn ftp_view<'a>(fields: &FieldView<'_>, form: &FtpForm) -> Element<'a, Message> {
+    fields.section(SectionId::SecurityTransfer, || ftp_rows(fields, form))
+}
+
+fn ftp_rows<'a>(fields: &FieldView<'_>, form: &FtpForm) -> Element<'a, Message> {
     let rows = UnitRows::new(fields);
     let effective = fields.form.resolution().effective();
     let group = effective.ftp.as_ref();
     let security = rows.inherited(group, FtpSettings::builtin, |s| &s.security, |r| r.security);
     let passive = rows.inherited(group, FtpSettings::builtin, |s| &s.passive, |r| r.passive);
     let username = login_name(&rows, fields);
-    let shown_security = *form.security.shown(&security.value);
 
-    let mut content = column![].spacing(ROW_GAP);
-    if !shown_security.is_tls() && !fields.is_searching() {
-        content = content.push(text(strings::EDITOR_FTP_PLAIN_WARNING).style(text::warning));
-    }
-    content
+    column![]
+        .spacing(ROW_GAP)
         .push(rows.pick(
             FieldId::FtpSecurity,
             strings::EDITOR_LABEL_FTP_SECURITY,

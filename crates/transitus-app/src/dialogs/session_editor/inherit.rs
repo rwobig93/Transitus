@@ -333,9 +333,10 @@ mod tests {
     use iced::advanced::widget::{Id, Operation};
     use iced::{Element, Rectangle};
     use transitus_core::model::{
-        ConnectAttemptsOverrides, ConnectAttemptsSettings, FolderId, FontFamily, ProtocolProfileId,
-        RdpProtocolProfile, SerialProtocolProfile, SessionId, SshProtocolProfile, TabTitleMode,
-        TelnetProtocolProfile, TerminalOverrides, TerminalSettings, WordDelimiters,
+        ConnectAttemptsOverrides, ConnectAttemptsSettings, FolderId, FontFamily,
+        KeyMappingProfileId, ProtocolProfileId, RdpProtocolProfile, SerialProtocolProfile,
+        SessionId, SshProtocolProfile, TabTitleMode, TelnetProtocolProfile, TerminalOverrides,
+        TerminalSettings, WordDelimiters,
     };
     use transitus_core::profiles::{ProfileStore, Profiles};
 
@@ -494,6 +495,7 @@ mod tests {
             color_profile: Some(ProfileChoice::Off),
             highlight_profile: Some(ProfileChoice::Use(HighlightProfileId::random())),
             keepalive_profile: Some(ProfileChoice::Use(KeepaliveProfileId::random())),
+            key_mapping_profile: Some(ProfileChoice::Use(KeyMappingProfileId::random())),
             logging: SessionLogging::On,
             copy_on_select: Some(true),
             confirm_multiline_paste: Some(false),
@@ -1033,7 +1035,9 @@ mod tests {
         let profile = SshProtocolProfile::empty("Lab".to_owned());
         let form = SessionForm::for_profile(&profile, FieldPolicy::default());
 
-        let shown = texts(ProfileForm::new(&profile, FieldPolicy::default(), context).view());
+        let mut profile_form = ProfileForm::new(&profile, FieldPolicy::default(), context);
+        let _ = profile_form.update(Message::ExpandAll);
+        let shown = texts(profile_form.view());
 
         for label in [
             strings::EDITOR_LABEL_PORT,

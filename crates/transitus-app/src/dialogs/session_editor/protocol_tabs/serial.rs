@@ -143,7 +143,12 @@ impl SerialForm {
     }
 }
 
+/// The serial tab's own section: the device and its line settings.
 pub(super) fn serial_view<'a>(fields: &FieldView<'_>, form: &SerialForm) -> Element<'a, Message> {
+    fields.section(SectionId::Port, || serial_rows(fields, form))
+}
+
+fn serial_rows<'a>(fields: &FieldView<'_>, form: &SerialForm) -> Element<'a, Message> {
     let device = form.device.clone();
     let serial = |edit: SerialEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Serial(edit)));
     let rows = UnitRows::new(fields);

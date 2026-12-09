@@ -29,7 +29,7 @@ use crate::style;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::named_button::with_reason;
-use crate::widgets::ui::{ButtonKind, SectionHeader};
+use crate::widgets::ui::ButtonKind;
 
 /// A script whose parameters the section can set defaults for.
 #[derive(Clone, Debug)]
@@ -222,11 +222,7 @@ impl ScriptParams {
             ScopeTarget::Session(_) => strings::EDITOR_SCRIPT_PARAMS_SESSION_NOTE,
             ScopeTarget::Profile(_) => strings::EDITOR_SCRIPT_PARAMS_PROFILE_NOTE,
         };
-        let mut body = column![
-            SectionHeader::new(strings::EDITOR_SCRIPT_PARAMS),
-            note(explained),
-        ]
-        .spacing(style::SPACE_SM);
+        let mut body = column![note(explained)].spacing(style::SPACE_SM);
         for row in self.rows.iter().filter(|row| row.listed) {
             body = body.push(Self::card(row, credentials));
         }

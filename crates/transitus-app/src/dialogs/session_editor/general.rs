@@ -1,5 +1,6 @@
-//! The General tab: name, folder, protocol, host, port, vault credential, jump host and, for
-//! protocols with a terminal, the terminal profiles and logging ([`super::terminal`]).
+//! The General tab, in sections: name, folder, protocol, host, port and vault credential; the jump
+//! host; the appearance (terminal profiles, typography, tab text); for protocols with a terminal,
+//! its behaviour ([`super::terminal`]); and the notes.
 //!
 //! [`GeneralForm`] is the draft (plain data, no iced): it validates itself and writes itself
 //! into a stored [`Session`]; [`view`] is the thin iced rendering.
@@ -44,8 +45,9 @@ use super::fields::{Choice, FieldView, ROW_GAP, UnitState, choice_list, framed, 
 use super::form::{Edit, EditorMode, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::inherit::{Inherited, profile_protocol};
 use super::profiles::{DefaultEntry, options_with};
-use super::protocol_tabs::ProtocolKind;
+use super::protocol_tabs::{ProtocolKind, telnet_terminal_row};
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
+use super::sections::SectionId;
 use super::store::{EditorContext, References, SessionInfo};
 use super::tab_title::{self, TabTitleForm};
 use super::tags_tab::TagRules;
@@ -852,8 +854,9 @@ pub(super) fn protocol_choices(
         .collect()
 }
 
-/// The General tab; `ids` are the editor's focus ids (the name field, "Manage credentials...").
-/// `notes` is the content of the notes box, which a bulk edit does not have.
+/// The sections of the General tab; `ids` are the editor's focus ids (the name field, "Manage
+/// credentials..."). `notes` is the content of the notes box, which a bulk edit and a profile do
+/// not have.
 pub fn view<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
@@ -861,14 +864,61 @@ pub fn view<'a>(
     ids: &EditorIds,
     notes: Option<&'a text_editor::Content>,
 ) -> Element<'a, Message> {
-    let name_id = ids.name.clone();
-    let form = fields.form;
-    let general = form.general();
+    let general = fields.form.general();
     // In a bulk edit, only when every selected session has a host.
     let is_network = general.protocol.is_network()
         && fields
             .bulk
             .is_none_or(|bulk| bulk.applies_to_all(FieldId::Host));
+    let terminal =
+        TerminalForm::applies_to(general.protocol) && fields.applies(FieldId::TerminalColor);
+
+    let mut content = column![fields.section(SectionId::General, || {
+        general_rows(fields, context, ids, is_network)
+    })]
+    .spacing(ROW_GAP);
+    if is_network {
+        content = content.push(fields.section(SectionId::Jump, || {
+            connect_through(fields, context, jump_filter)
+        }));
+    }
+    content = content.push(fields.section(SectionId::Appearance, || {
+        let mut rows = column![].spacing(ROW_GAP);
+        if terminal {
+            rows = rows
+                .push(terminal::appearance_rows(fields, context))
+                .push(terminal_typography::view(fields, context));
+        }
+        rows.push(tab_title::view(fields)).into()
+    }));
+    if terminal {
+        content = content.push(fields.section(SectionId::Terminal, || {
+            let rows = column![terminal::view(fields, context)].spacing(ROW_GAP);
+            let telnet = &fields.form.protocols().telnet;
+            rows.extend(
+                (general.protocol == ProtocolKind::Telnet)
+                    .then(|| telnet_terminal_row(fields, telnet)),
+            )
+            .into()
+        }));
+    }
+    if let Some(notes) = notes.filter(|_| fields.applies(FieldId::Notes)) {
+        content = content.push(fields.section(SectionId::Notes, || notes_row(fields, ids, notes)));
+    }
+    content.into()
+}
+
+/// The rows of the General section: what the session is, where it connects and with which
+/// credential.
+fn general_rows<'a>(
+    fields: &FieldView<'_>,
+    context: &EditorContext,
+    ids: &EditorIds,
+    is_network: bool,
+) -> Element<'a, Message> {
+    let name_id = ids.name.clone();
+    let form = fields.form;
+    let general = form.general();
 
     let name = general.name.clone();
     // A bulk edit has no name: names are unique.
@@ -941,18 +991,6 @@ pub fn view<'a>(
     if general.protocol.has_credential() {
         content = content.extend(credential_section(fields, context, ids));
     }
-
-    if is_network {
-        content = content.push(connect_through(fields, context, jump_filter));
-    }
-
-    if TerminalForm::applies_to(general.protocol) && fields.applies(FieldId::TerminalColor) {
-        content = content
-            .push(terminal::view(fields, context))
-            .push(terminal_typography::view(fields, context));
-    }
-    content = content.push(tab_title::view(fields));
-    content = content.extend(notes.map(|notes| notes_row(fields, ids, notes)));
 
     content.into()
 }

@@ -1,4 +1,4 @@
-//! The VNC tab: its draft, edits and view.
+//! The VNC tab: its draft, edits and sections.
 
 use iced::widget::column;
 
@@ -160,66 +160,77 @@ pub(super) fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a
     );
     let username = login_name(&rows, fields);
 
-    column![
-        protocol_warning(fields, strings::EDITOR_VNC_WARNING),
-        rows.pick(
-            FieldId::VncSecurity,
-            strings::EDITOR_LABEL_VNC_SECURITY,
-            &[],
-            &form.security,
-            &security,
-            [
-                VncSecurityPreference::Auto,
-                VncSecurityPreference::VeNCrypt,
-                VncSecurityPreference::Ra2,
-                VncSecurityPreference::Ard,
-                VncSecurityPreference::MsLogonIi,
-                VncSecurityPreference::VncAuth,
-                VncSecurityPreference::Tight,
-                VncSecurityPreference::None,
-            ],
-            |value| strings::vnc_security_label(*value).to_owned(),
-            |value| ProtocolEdit::Vnc(VncEdit::Security(value)),
-        ),
-        rows.text(
-            FieldId::VncUsername,
-            strings::EDITOR_LABEL_VNC_USERNAME,
-            strings::EDITOR_PLACEHOLDER_VNC_USERNAME,
-            &form.username,
-            &username,
-            strings::EDITOR_INHERIT_NONE,
-            |value| ProtocolEdit::Vnc(VncEdit::Username(value)),
-        ),
-        rows.pick(
-            FieldId::VncPlaintext,
-            strings::EDITOR_LABEL_VNC_PLAINTEXT,
-            &[],
-            &form.allow_plaintext_credentials,
-            &plaintext,
-            [false, true],
-            |value| strings::vnc_allow_label(*value).to_owned(),
-            |value| ProtocolEdit::Vnc(VncEdit::Plaintext(value)),
-        ),
-        rows.pick(
-            FieldId::VncViewOnly,
-            strings::EDITOR_LABEL_VNC_VIEW_ONLY,
-            &[],
-            &form.view_only,
-            &view_only,
-            [false, true],
-            |value| strings::vnc_yes_no(*value).to_owned(),
-            |value| ProtocolEdit::Vnc(VncEdit::ViewOnly(value)),
-        ),
-        rows.pick(
-            FieldId::VncScale,
-            strings::EDITOR_LABEL_VNC_SCALE,
-            &[],
-            &form.scale,
-            &scale,
-            [VncScaleMode::Smart, VncScaleMode::Fit, VncScaleMode::Actual],
-            |value| strings::vnc_scale_label(*value).to_owned(),
-            |value| ProtocolEdit::Vnc(VncEdit::Scale(value)),
-        ),
+    let security_section = fields.section(SectionId::Security, || {
+        column![
+            rows.pick(
+                FieldId::VncSecurity,
+                strings::EDITOR_LABEL_VNC_SECURITY,
+                &[],
+                &form.security,
+                &security,
+                [
+                    VncSecurityPreference::Auto,
+                    VncSecurityPreference::VeNCrypt,
+                    VncSecurityPreference::Ra2,
+                    VncSecurityPreference::Ard,
+                    VncSecurityPreference::MsLogonIi,
+                    VncSecurityPreference::VncAuth,
+                    VncSecurityPreference::Tight,
+                    VncSecurityPreference::None,
+                ],
+                |value| strings::vnc_security_label(*value).to_owned(),
+                |value| ProtocolEdit::Vnc(VncEdit::Security(value)),
+            ),
+            rows.text(
+                FieldId::VncUsername,
+                strings::EDITOR_LABEL_VNC_USERNAME,
+                strings::EDITOR_PLACEHOLDER_VNC_USERNAME,
+                &form.username,
+                &username,
+                strings::EDITOR_INHERIT_NONE,
+                |value| ProtocolEdit::Vnc(VncEdit::Username(value)),
+            ),
+            rows.pick(
+                FieldId::VncPlaintext,
+                strings::EDITOR_LABEL_VNC_PLAINTEXT,
+                &[],
+                &form.allow_plaintext_credentials,
+                &plaintext,
+                [false, true],
+                |value| strings::vnc_allow_label(*value).to_owned(),
+                |value| ProtocolEdit::Vnc(VncEdit::Plaintext(value)),
+            ),
+        ]
+        .spacing(ROW_GAP)
+        .into()
+    });
+    let display_section = fields.section(SectionId::Display, || {
+        column![
+            rows.pick(
+                FieldId::VncViewOnly,
+                strings::EDITOR_LABEL_VNC_VIEW_ONLY,
+                &[],
+                &form.view_only,
+                &view_only,
+                [false, true],
+                |value| strings::vnc_yes_no(*value).to_owned(),
+                |value| ProtocolEdit::Vnc(VncEdit::ViewOnly(value)),
+            ),
+            rows.pick(
+                FieldId::VncScale,
+                strings::EDITOR_LABEL_VNC_SCALE,
+                &[],
+                &form.scale,
+                &scale,
+                [VncScaleMode::Smart, VncScaleMode::Fit, VncScaleMode::Actual],
+                |value| strings::vnc_scale_label(*value).to_owned(),
+                |value| ProtocolEdit::Vnc(VncEdit::Scale(value)),
+            ),
+        ]
+        .spacing(ROW_GAP)
+        .into()
+    });
+    let clipboard_section = fields.section(SectionId::Clipboard, || {
         rows.pick(
             FieldId::VncClipboard,
             strings::EDITOR_LABEL_VNC_CLIPBOARD,
@@ -234,10 +245,18 @@ pub(super) fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a
             ],
             |value| strings::vnc_clipboard_label(*value).to_owned(),
             |value| ProtocolEdit::Vnc(VncEdit::Clipboard(value)),
-        ),
+        )
+    });
+    let action_bar_section = fields.section(SectionId::ActionBar, || {
         action_bar_row(fields, FieldId::VncActionBar, &form.action_bar, |on| {
             ProtocolEdit::Vnc(VncEdit::ActionBar(on))
-        }),
+        })
+    });
+    column![
+        security_section,
+        display_section,
+        clipboard_section,
+        action_bar_section
     ]
     .spacing(ROW_GAP)
     .into()

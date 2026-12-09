@@ -1,6 +1,7 @@
-//! The Terminal group of the General tab: the color, highlight and keepalive profile of a
-//! session, whether it is logged and how its terminal takes input, for the protocols that have a
-//! terminal (SSH, Telnet and serial).
+//! The terminal rows of the General tab, for the protocols that have a terminal (SSH, Telnet,
+//! serial and local shells): the color and highlight profile in the Appearance section, and in the
+//! Terminal section the keepalive profile, whether the session is logged and how its terminal
+//! takes input.
 //!
 //! [`TerminalForm`] is the draft of `Session::terminal`. Every choice but whether scripts may read
 //! the tab (the session's own, never inherited) is an inheritable unit: a unit that is not set
@@ -398,17 +399,14 @@ fn logging_options() -> Vec<Choice<SessionLogging>> {
         .to_vec()
 }
 
-pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
-    let terminal = &fields.form.general().terminal;
-    let settings = terminal.settings();
-    let scrollback = terminal.scrollback();
+/// The color and highlight profile rows of the Appearance section.
+pub fn appearance_rows<'a>(
+    fields: &FieldView<'_>,
+    context: &EditorContext,
+) -> Element<'a, Message> {
+    let settings = fields.form.general().terminal.settings();
     let resolution = fields.form.resolution();
-    let units = UnitRows::new(fields);
-    let group = resolution.effective().terminal.as_ref();
-    let builtin = TerminalGroupSettings::builtin();
-    let logging = settings.logging;
-    let mark = fields.mark();
-    let rows = column![
+    column![
         ProfileRow {
             field: FieldId::TerminalColor,
             label: strings::EDITOR_LABEL_COLOR_PROFILE,
@@ -427,6 +425,22 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             edit: TerminalEdit::HighlightProfile,
         }
         .view(fields),
+    ]
+    .spacing(ROW_GAP)
+    .into()
+}
+
+/// The rows of the Terminal section: keepalive, logging and how the terminal takes input.
+pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
+    let terminal = &fields.form.general().terminal;
+    let settings = terminal.settings();
+    let scrollback = terminal.scrollback();
+    let resolution = fields.form.resolution();
+    let units = UnitRows::new(fields);
+    let group = resolution.effective().terminal.as_ref();
+    let builtin = TerminalGroupSettings::builtin();
+    let logging = settings.logging;
+    column![
         ProfileRow {
             field: FieldId::TerminalKeepalive,
             label: strings::EDITOR_LABEL_KEEPALIVE_PROFILE,
@@ -521,8 +535,8 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         ),
         scripts_read_row(fields, !settings.scripts_read_blocked),
     ]
-    .spacing(ROW_GAP);
-    fields.headed(mark, strings::EDITOR_GROUP_TERMINAL, rows.into())
+    .spacing(ROW_GAP)
+    .into()
 }
 
 /// `inherited`, or `value` from the built-in baseline for a protocol that does not resolve the

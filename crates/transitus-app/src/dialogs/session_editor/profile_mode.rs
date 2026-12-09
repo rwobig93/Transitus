@@ -35,7 +35,7 @@ use super::ssh_smartcard::{KeyLister, KeyListing};
 use super::state::EditorState;
 use super::store::{EditorContext, EditorError};
 use super::{
-    EditorIds, Message, ReaderSource, cleartext_question_in, editor_counts, editor_tab,
+    EditorIds, Message, ReaderSource, cleartext_question_in, editor_counts, editor_tab, sectioned,
     show_first_match,
 };
 use crate::dialogs::ModalKeys;
@@ -89,9 +89,11 @@ impl ProfileForm {
         self.state.take_scripts_of(&mut other.state);
     }
 
-    /// Shows what `other` showed: its tab and jump host filter.
+    /// Shows what `other` showed: its tab, open sections, jump host filter and search.
     pub fn keep_view_of(&mut self, other: &Self) {
         self.state.select_tab(other.state.tab());
+        self.state
+            .set_open_sections(other.state.open_sections().clone());
         self.state
             .set_jump_filter(other.state.jump_filter().to_owned());
         self.state
@@ -225,7 +227,10 @@ impl ProfileForm {
         );
         let errors = state.form().validate(state.context());
         let hits = Hits::of(state.search());
-        let fields = FieldView::new(state.form(), &errors).searching(hits.as_ref());
+        let fields = sectioned(
+            FieldView::new(state.form(), &errors).searching(hits.as_ref()),
+            state,
+        );
         let content = editor_tab(state, &fields, &self.ids, state.tab(), None);
         let view = column![
             search::bar(state.search(), self.ids.search.clone()),

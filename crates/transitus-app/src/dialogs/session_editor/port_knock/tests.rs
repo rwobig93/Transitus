@@ -448,7 +448,7 @@ fn a_session_with_a_sequence_saves_it_unchanged_through_every_ssh_family_form() 
 }
 
 #[test]
-fn the_ssh_tab_groups_are_section_titles() {
+fn the_ssh_tab_has_forwarding_and_port_knocking_sections() {
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::ui::Part;
 
@@ -459,11 +459,11 @@ fn the_ssh_tab_groups_are_section_titles() {
     let parts = collect::<Part, _>(tab_view(&form, &context, &[]));
 
     for group in [
-        strings::EDITOR_GROUP_FORWARDING,
-        strings::EDITOR_GROUP_KNOCK,
+        strings::EDITOR_SECTION_FORWARDING,
+        strings::EDITOR_SECTION_PORT_KNOCKING,
     ] {
         assert!(
-            parts.contains(&Part::SectionTitle(group.to_owned())),
+            parts.contains(&Part::Collapsible(group.to_owned(), true)),
             "{group}: {parts:?}"
         );
     }
@@ -492,7 +492,7 @@ fn the_group_shows_the_inherited_sequence_read_only_with_its_source() {
     assert!(
         shown
             .texts
-            .contains(&strings::EDITOR_GROUP_KNOCK.to_owned())
+            .contains(&strings::EDITOR_SECTION_PORT_KNOCKING.to_owned())
     );
     assert!(
         shown
@@ -777,7 +777,7 @@ fn only_the_ssh_sftp_and_scp_profile_editors_show_the_group() {
         let shown = tab(&form, &EditorContext::default(), &[]);
         shown
             .texts
-            .contains(&strings::EDITOR_GROUP_KNOCK.to_owned())
+            .contains(&strings::EDITOR_SECTION_PORT_KNOCKING.to_owned())
     }
     assert!(shows(&SshProtocolProfile::empty("a".into())));
     assert!(shows(&SftpProtocolProfile::empty("a".into())));

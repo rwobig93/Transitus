@@ -157,6 +157,10 @@ impl UnitState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unchanged(pub FieldId);
 
+/// Reported by the block of every field row: which field it edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldRow(pub FieldId);
+
 /// Fields that are edited as a whole (a list, a display choice): a bulk row shows
 /// `<unchanged>` and a Change button for them until the user starts editing, because their
 /// control cannot show a missing value.
@@ -675,7 +679,7 @@ impl<'f> FieldView<'f> {
                     .style(text::danger),
             );
         }
-        let block = framed(cell);
+        let block = annotate(framed(cell), FieldRow(field));
         if self.unchanged(field) {
             annotate(block, Unchanged(field))
         } else {

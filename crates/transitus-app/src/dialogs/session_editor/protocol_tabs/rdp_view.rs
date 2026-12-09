@@ -21,10 +21,11 @@ pub(super) fn rdp_view<'a>(
     let rows = UnitRows::new(fields);
     let effective = fields.form.resolution().effective();
     let group = effective.rdp.as_ref();
-    let security = rows.inherited(group, RdpSettings::builtin, |s| &s.security, |r| r.security);
+    let inherited_security =
+        rows.inherited(group, RdpSettings::builtin, |s| &s.security, |r| r.security);
     let inherited_nla = Inherited {
-        value: security.value == RdpSecurity::Nla,
-        source: security.source,
+        value: inherited_security.value == RdpSecurity::Nla,
+        source: inherited_security.source,
     };
     let scale = rows.inherited(group, RdpSettings::builtin, |s| &s.scale, |r| r.scale);
     let inherited_scale = Inherited {
@@ -36,68 +37,101 @@ pub(super) fn rdp_view<'a>(
         source: scale.source,
     };
     let nla = *form.nla.shown(&inherited_nla.value);
-    let mut content = column![rows.flag(
-        FieldId::RdpNla,
-        strings::EDITOR_RDP_NLA,
-        &[],
-        &form.nla,
-        &inherited_nla,
-        nla_label,
-        |on| ProtocolEdit::Rdp(RdpEdit::Nla(on)),
-    )]
-    .spacing(ROW_GAP);
-    // The notices belong to the NLA row and go with it.
-    if fields.row_shown() {
-        if fields.form.field_state(FieldId::RdpNla) == RowState::AdminLocked {
-            let notice = if nla {
-                strings::EDITOR_RDP_NLA_REQUIRED
-            } else {
-                strings::EDITOR_RDP_NLA_STORED_OFF
-            };
-            content = content.push(framed(text(notice).style(text::danger)));
-        } else if !nla && !fields.unchanged(FieldId::RdpNla) {
-            content = content.push(framed(
-                text(strings::EDITOR_RDP_NLA_OFF).style(text::danger),
-            ));
+    let security = fields.section(SectionId::Security, || {
+        let mut content = column![rows.flag(
+            FieldId::RdpNla,
+            strings::EDITOR_RDP_NLA,
+            &[],
+            &form.nla,
+            &inherited_nla,
+            nla_label,
+            |on| ProtocolEdit::Rdp(RdpEdit::Nla(on)),
+        )]
+        .spacing(ROW_GAP);
+        // The notices belong to the NLA row and go with it.
+        if fields.row_shown() {
+            if fields.form.field_state(FieldId::RdpNla) == RowState::AdminLocked {
+                let notice = if nla {
+                    strings::EDITOR_RDP_NLA_REQUIRED
+                } else {
+                    strings::EDITOR_RDP_NLA_STORED_OFF
+                };
+                content = content.push(framed(text(notice).style(text::danger)));
+            } else if !nla && !fields.unchanged(FieldId::RdpNla) {
+                content = content.push(framed(
+                    text(strings::EDITOR_RDP_NLA_OFF).style(text::danger),
+                ));
+            }
         }
-    }
-    content
-        .push(rows.text(
-            FieldId::RdpScale,
-            strings::EDITOR_RDP_SCALE,
-            strings::EDITOR_RDP_SCALE_PLACEHOLDER,
-            &form.scale,
-            &inherited_scale,
-            strings::EDITOR_INHERIT_FOLLOW_SCREEN,
-            |value| ProtocolEdit::Rdp(RdpEdit::Scale(value)),
-        ))
-        .push(rdp_gateway_rows(fields, form, context))
-        .push(rdp_monitor_rows(
-            fields,
-            form,
-            &context.monitors,
-            context.listing_hosts,
-        ))
-        .push(rdp_channel_rows(fields, form))
-        .push(rdp_smartcard_rows(
-            fields,
-            form,
-            &context.smartcard_readers,
-            context.listing_hosts,
-        ))
-        .push(rdp_smartcard_sign_in_rows(fields, form))
-        .push(rdp_webauthn_rows(fields, form))
-        .push(rdp_audio_row(fields, form))
-        .push(rdp_h264_row(fields, form))
-        .push(rdp_graphics_pipeline_row(fields, form))
-        .push(action_bar_row(
-            fields,
-            FieldId::RdpActionBar,
-            &form.action_bar,
-            |on| ProtocolEdit::Rdp(RdpEdit::ActionBar(on)),
-        ))
-        .push(rdp_bar_position_row(fields, form))
+        content.into()
+    });
+    let display = fields.section(SectionId::Display, || {
+        column![
+            rows.text(
+                FieldId::RdpScale,
+                strings::EDITOR_RDP_SCALE,
+                strings::EDITOR_RDP_SCALE_PLACEHOLDER,
+                &form.scale,
+                &inherited_scale,
+                strings::EDITOR_INHERIT_FOLLOW_SCREEN,
+                |value| ProtocolEdit::Rdp(RdpEdit::Scale(value)),
+            ),
+            rdp_monitor_rows(fields, form, &context.monitors, context.listing_hosts),
+        ]
+        .spacing(ROW_GAP)
         .into()
+    });
+    let redirection = fields.section(SectionId::Redirection, || {
+        column![rdp_channel_rows(fields, form), rdp_audio_row(fields, form)]
+            .spacing(ROW_GAP)
+            .into()
+    });
+    let smartcard = fields.section(SectionId::SmartCard, || {
+        column![
+            rdp_smartcard_rows(
+                fields,
+                form,
+                &context.smartcard_readers,
+                context.listing_hosts,
+            ),
+            rdp_smartcard_sign_in_rows(fields, form),
+            rdp_webauthn_rows(fields, form),
+        ]
+        .spacing(ROW_GAP)
+        .into()
+    });
+    let performance = fields.section(SectionId::Performance, || {
+        column![
+            rdp_h264_row(fields, form),
+            rdp_graphics_pipeline_row(fields, form)
+        ]
+        .spacing(ROW_GAP)
+        .into()
+    });
+    let action_bar = fields.section(SectionId::ActionBar, || {
+        column![
+            action_bar_row(fields, FieldId::RdpActionBar, &form.action_bar, |on| {
+                ProtocolEdit::Rdp(RdpEdit::ActionBar(on))
+            }),
+            rdp_bar_position_row(fields, form),
+        ]
+        .spacing(ROW_GAP)
+        .into()
+    });
+    let gateway = fields.section(SectionId::Gateway, || {
+        rdp_gateway_rows(fields, form, context)
+    });
+    column![
+        security,
+        display,
+        redirection,
+        smartcard,
+        performance,
+        action_bar,
+        gateway
+    ]
+    .spacing(ROW_GAP)
+    .into()
 }
 
 pub(super) const fn usage_label(usage: RdpGatewayUsage) -> &'static str {
@@ -144,8 +178,7 @@ pub(super) fn rdp_gateway_rows<'a>(
             label: value.label().to_owned(),
         })
         .collect();
-    let mark = fields.mark();
-    let mut group = column![fields.unit_row(
+    let group = column![fields.unit_row(
         FieldId::RdpGateway,
         strings::EDITOR_RDP_GATEWAY,
         &state,
@@ -156,10 +189,9 @@ pub(super) fn rdp_gateway_rows<'a>(
     )]
     .spacing(ROW_GAP);
     if !gateway.is_custom() || !fields.applies(FieldId::RdpGateway) {
-        return fields.headed(mark, strings::EDITOR_GROUP_RDP_GATEWAY, group.into());
+        return group.into();
     }
-    group = rdp_gateway_custom_rows(fields, gateway, context, group);
-    fields.headed(mark, strings::EDITOR_GROUP_RDP_GATEWAY, group.into())
+    rdp_gateway_custom_rows(fields, gateway, context, group).into()
 }
 
 /// The rows that belong to a custom gateway, added below its pick.

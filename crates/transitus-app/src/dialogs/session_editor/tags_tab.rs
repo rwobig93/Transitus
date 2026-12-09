@@ -9,9 +9,10 @@ use transitus_core::model::{TagError, Tags};
 
 use super::Message;
 use super::bulk::BulkForm;
-use super::fields::{FieldView, ROW_GAP, framed, note};
-use super::form::{Edit, EditorMode, SessionForm};
+use super::fields::{FieldRow, FieldView, ROW_GAP, framed, note};
+use super::form::{Edit, EditorMode, FieldId, SessionForm};
 use crate::strings;
+use crate::widgets::annotated::annotate;
 use crate::widgets::list_editor::{EntryRules, ListEdit, ListLabels};
 use crate::widgets::ui::SectionHeader;
 
@@ -70,12 +71,15 @@ pub fn view<'a>(
     };
     column![
         note(explained),
-        framed(form.general().tags.view_matching(
-            TAG_LABELS,
-            |edit| Message::Edit(Edit::Tags(edit)),
-            |tag| fields.admits_any(&[tag]),
-            known,
-        )),
+        annotate(
+            framed(form.general().tags.view_matching(
+                TAG_LABELS,
+                |edit| Message::Edit(Edit::Tags(edit)),
+                |tag| fields.admits_any(&[tag]),
+                known,
+            )),
+            FieldRow(FieldId::Tags),
+        ),
     ]
     .spacing(ROW_GAP)
     .into()

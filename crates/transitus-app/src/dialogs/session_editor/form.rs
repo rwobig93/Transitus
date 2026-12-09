@@ -105,7 +105,7 @@ pub enum FieldId {
     ConnectTimeout,
     /// The total connect attempts (every protocol that dials out).
     ConnectAttempts,
-    // Telnet tab
+    // Telnet: drawn with the terminal rows of the General tab
     TelnetTerminalType,
     // Serial tab
     SerialDevice,
@@ -163,52 +163,6 @@ pub enum FieldId {
 }
 
 impl FieldId {
-    /// Whether the field is on the General tab (the tags have their own tab, the others are on
-    /// the protocol's tab).
-    pub const fn on_general_tab(self) -> bool {
-        matches!(
-            self,
-            Self::Name
-                | Self::Description
-                | Self::Accent
-                | Self::Notes
-                | Self::Folder
-                | Self::Protocol
-                | Self::ProtocolProfile
-                | Self::Host
-                | Self::Port
-                | Self::Credential
-                | Self::CleartextCredential
-                | Self::Jump
-                | Self::JumpSession
-                | Self::ProxyHost
-                | Self::ProxyPort
-                | Self::ProxyUser
-                | Self::ProxyCredential
-                | Self::ProxyVersion
-                | Self::TerminalColor
-                | Self::TerminalHighlight
-                | Self::TerminalKeepalive
-                | Self::SessionLogging
-                | Self::TerminalCopyOnSelect
-                | Self::TerminalConfirmPaste
-                | Self::TerminalAlternateScroll
-                | Self::TerminalWordDelimiters
-                | Self::TerminalCursorBlink
-                | Self::TerminalScrollback
-                | Self::TerminalTextBlink
-                | Self::TerminalFontFamily
-                | Self::TerminalFontSize
-                | Self::TerminalLineHeight
-                | Self::TerminalLetterSpacing
-                | Self::TerminalBoldIsBright
-                | Self::TerminalBoldWeight
-                | Self::TerminalScriptsRead
-                | Self::TabTitle
-                | Self::TabTitleTemplate
-        )
-    }
-
     /// The field whose lock covers this one: the fields below the "connect through" choice are
     /// locked with it.
     const fn lock_owner(self) -> Self {

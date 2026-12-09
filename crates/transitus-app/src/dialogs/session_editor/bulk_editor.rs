@@ -41,8 +41,8 @@ use super::state::{CancelOutcome, SaveOutcome, Tab};
 use super::store::{EditorError, EditorStore, SessionInfo};
 use super::windows::{EditorWindows, WindowEditor};
 use super::{
-    Credentials, EditorIds, FieldPolicy, HostProbe, Message, PADDING, Updated, general,
-    protocol_tabs, tags_tab,
+    Credentials, EditorIds, FieldPolicy, HostProbe, Message, PADDING, SectionId, Updated, general,
+    protocol_tabs, sectioned, tags_tab,
 };
 use crate::dialogs::popup;
 use crate::dialogs::{FocusRestore, ModalKeys};
@@ -454,9 +454,12 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
 
     let errors = state.errors();
     let hits = Hits::of(state.search());
-    let fields = FieldView::new(state.scratch(), &errors)
-        .with_bulk(Some(state.form()))
-        .searching(hits.as_ref());
+    let fields = sectioned(
+        FieldView::new(state.scratch(), &errors)
+            .with_bulk(Some(state.form()))
+            .searching(hits.as_ref()),
+        state,
+    );
     let content = bulk_tab(state, &fields, ids, state.tab());
     let body = style::scroll_form(
         container(content)
@@ -539,7 +542,9 @@ fn bulk_tab<'a>(
     match tab {
         Tab::General => general::view(fields, state.context(), state.jump_filter(), ids, None),
         Tab::Protocol(_) => protocol_tabs::view(fields, state.scratch(), state.context()),
-        Tab::Tags => tags_tab::bulk_view(fields, state.form(), &state.context().known_tags),
+        Tab::Tags => fields.section(SectionId::Tags, || {
+            tags_tab::bulk_view(fields, state.form(), &state.context().known_tags)
+        }),
     }
 }
 

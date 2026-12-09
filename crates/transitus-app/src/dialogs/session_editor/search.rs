@@ -175,12 +175,15 @@ mod tests {
         texts.0
     }
 
+    /// A profile form with every section expanded, so each row is drawn.
     fn profile_form() -> ProfileForm {
-        ProfileForm::new(
+        let mut form = ProfileForm::new(
             &SshProtocolProfile::empty("Lab".to_owned()),
             FieldPolicy::default(),
             EditorContext::default(),
-        )
+        );
+        let _ = form.update(Message::ExpandAll);
+        form
     }
 
     #[test]

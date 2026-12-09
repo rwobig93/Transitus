@@ -101,7 +101,7 @@ use iced::{Element, Length, Subscription, Task, window};
 use transitus_core::model::{FolderId, Session, SessionId};
 use transitus_ssh::smartcard::CardKeyInfo;
 
-use self::chrome::{EditorKeys, discard_question};
+use self::chrome::{EditorChrome, EditorKeys, discard_question};
 use self::fields::FieldView;
 use self::search::{Hits, TabCounts};
 use self::ssh_smartcard::{KeyLister, KeyListing};
@@ -1171,7 +1171,10 @@ fn ready_view<'a>(
 
     let errors = state.errors();
     let hits = Hits::of(state.search());
-    let fields = FieldView::new(state.form(), &errors).searching(hits.as_ref());
+    let fields = sectioned(
+        FieldView::new(state.form(), &errors).searching(hits.as_ref()),
+        state,
+    );
     let content = editor_tab(state, &fields, ids, state.tab(), Some(state.notes()));
     let body = style::scroll_form(
         container(content)
@@ -1255,15 +1258,27 @@ fn editor_tab<'a>(
         Tab::General => {
             let general = general::view(fields, state.context(), state.jump_filter(), ids, notes);
             match state.scripts() {
-                Some(scripts) => column![general, scripts.view(&state.context().credentials)]
-                    .spacing(style::SPACE_MD)
-                    .into(),
+                Some(scripts) => column![
+                    general,
+                    fields.section(SectionId::Scripts, || {
+                        scripts.view(&state.context().credentials)
+                    })
+                ]
+                .spacing(fields::ROW_GAP)
+                .into(),
                 None => general,
             }
         }
         Tab::Protocol(_) => protocol_tabs::view(fields, state.form(), state.context()),
-        Tab::Tags => tags_tab::view(fields, state.form(), &state.context().known_tags),
+        Tab::Tags => fields.section(SectionId::Tags, || {
+            tags_tab::view(fields, state.form(), &state.context().known_tags)
+        }),
     }
+}
+
+/// The rows of `fields` with the sections `chrome` has open.
+fn sectioned<'f>(fields: FieldView<'f>, chrome: &'f EditorChrome) -> FieldView<'f> {
+    fields.with_sections(chrome.open_sections(), chrome.expand_on_search())
 }
 
 /// How many fields of each tab of `state` match its search; `None` without a search.

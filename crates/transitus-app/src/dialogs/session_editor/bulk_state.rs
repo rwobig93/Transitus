@@ -20,6 +20,7 @@ use std::ops::{Deref, DerefMut};
 use super::bulk::BulkForm;
 use super::chrome::EditorChrome;
 use super::form::{Edit, FieldId, FormError, SessionForm};
+use super::sections::SectionId;
 use super::ssh_smartcard::KeyListing;
 use super::state::{CancelOutcome, SaveOutcome, Tab};
 use super::store::{EditorContext, EditorError, EditorStore};
@@ -173,15 +174,14 @@ impl BulkState {
     pub fn save(&mut self, store: &EditorStore) -> SaveOutcome {
         self.chrome.show_errors = true;
         self.changed();
-        if let Some(first) = self.form.validate(&self.context).first() {
-            self.show_field_tab(first);
+        let errors = self.form.validate(&self.context);
+        if !errors.is_empty() {
+            self.reveal_errors(&errors);
             return SaveOutcome::Blocked;
         }
         match store.save_bulk(&self.form) {
             Err(errors) => {
-                if let Some(first) = errors.first() {
-                    self.show_field_tab(first);
-                }
+                self.reveal_errors(&errors);
                 SaveOutcome::Blocked
             }
             Ok(result) if result.failed.is_empty() => SaveOutcome::Saved,
@@ -204,11 +204,17 @@ impl BulkState {
         self.chrome.save_error = Some(strings::editor_error(error));
     }
 
-    fn show_field_tab(&mut self, error: &FormError) {
-        self.chrome.tab = match self.form.kinds() {
-            [kind] => Tab::of_field(error.field, *kind),
-            _ if error.field == FieldId::Tags => Tab::Tags,
-            _ => Tab::General,
-        };
+    /// Shows the tab of the first of `errors` and opens every section that holds one.
+    fn reveal_errors(&mut self, errors: &[FormError]) {
+        if let Some(first) = errors.first() {
+            self.chrome.tab = match self.form.kinds() {
+                [kind] => Tab::of_field(first.field, *kind),
+                _ if first.field == FieldId::Tags => Tab::Tags,
+                _ => Tab::General,
+            };
+        }
+        for error in errors {
+            self.chrome.open_section(SectionId::of_field(error.field));
+        }
     }
 }

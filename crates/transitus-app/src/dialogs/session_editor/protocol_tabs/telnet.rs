@@ -1,6 +1,4 @@
-//! The Telnet tab: its draft, edits and view.
-
-use iced::widget::column;
+//! The Telnet settings: their draft, edits and the terminal type row.
 
 use super::*;
 
@@ -79,7 +77,9 @@ impl TelnetForm {
     }
 }
 
-pub(super) fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Message> {
+/// The terminal type row, drawn in the Terminal section of the General tab with the other
+/// terminal rows.
+pub fn telnet_terminal_row<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Message> {
     let rows = UnitRows::new(fields);
     let terminal = rows.inherited(
         fields.form.resolution().effective().telnet.as_ref(),
@@ -87,18 +87,13 @@ pub(super) fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Elem
         |s| &s.terminal_type,
         |r| r.terminal_type,
     );
-    column![
-        protocol_warning(fields, strings::EDITOR_TELNET_WARNING),
-        rows.text(
-            FieldId::TelnetTerminalType,
-            strings::EDITOR_LABEL_TELNET_TERMINAL,
-            strings::EDITOR_PLACEHOLDER_TERMINAL_TYPE,
-            &form.terminal_type,
-            &terminal,
-            strings::EDITOR_INHERIT_NONE,
-            |value| ProtocolEdit::Telnet(TelnetEdit::TerminalType(value)),
-        ),
-    ]
-    .spacing(ROW_GAP)
-    .into()
+    rows.text(
+        FieldId::TelnetTerminalType,
+        strings::EDITOR_LABEL_TELNET_TERMINAL,
+        strings::EDITOR_PLACEHOLDER_TERMINAL_TYPE,
+        &form.terminal_type,
+        &terminal,
+        strings::EDITOR_INHERIT_NONE,
+        |value| ProtocolEdit::Telnet(TelnetEdit::TerminalType(value)),
+    )
 }

@@ -85,6 +85,10 @@ async fn the_reader_and_monitor_rows_say_listing_until_the_probe_answers() {
     pane.update(ProtocolMessage::Rdp(ShellMessage::Edit(FormEdit::Form(
         FormMessage::Tab(Tab::Protocol(ProtocolKind::Rdp)),
     ))));
+    // The rows are in the Display and Smart card sections, collapsed until opened.
+    pane.update(ProtocolMessage::Rdp(ShellMessage::Edit(FormEdit::Form(
+        FormMessage::ExpandAll,
+    ))));
     let listing = |pane: &ProtocolPane| {
         texts(pane.view())
             .iter()

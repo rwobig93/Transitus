@@ -302,7 +302,6 @@ pub fn rdp_bar_position_label(position: transitus_core::model::RdpBarPosition) -
 
 // RD Gateway rows of the RDP tab
 
-pub const EDITOR_GROUP_RDP_GATEWAY: &str = "RD Gateway";
 pub const EDITOR_RDP_GATEWAY: &str = "Gateway";
 pub const EDITOR_RDP_GATEWAY_HOST: &str = "Gateway host";
 pub const EDITOR_RDP_GATEWAY_PORT: &str = "Gateway port";
@@ -407,7 +406,6 @@ pub fn editor_jump_summary(kind: JumpKind, detail: &str) -> String {
 }
 
 // Session editor: forwarding
-pub const EDITOR_GROUP_FORWARDING: &str = "Forwarding";
 pub const EDITOR_LABEL_FORWARDS: &str = "Port forwards";
 pub const EDITOR_LABEL_X11: &str = "X11 forwarding";
 pub const EDITOR_LABEL_X11_SCREEN: &str = "X11 screen";
@@ -493,7 +491,6 @@ pub const EDITOR_FORWARD_BINDS_LOCKED: &str =
     "Locked by your administrator: forwards may only listen on a loopback address";
 
 // SSH tab port knocking
-pub const EDITOR_GROUP_KNOCK: &str = "Port knocking";
 pub const EDITOR_LABEL_KNOCK: &str = "Knock sequence";
 pub const EDITOR_KNOCK_ADD: &str = "Add step";
 pub const EDITOR_KNOCK_REMOVE: &str = "Remove";
@@ -801,7 +798,6 @@ pub const fn algorithm_list_error(kind: AlgorithmKind) -> &'static str {
 }
 
 // Session editor: terminal settings
-pub const EDITOR_GROUP_TERMINAL: &str = "Terminal";
 pub const EDITOR_LABEL_COLOR_PROFILE: &str = "Color profile";
 pub const EDITOR_LABEL_HIGHLIGHT_PROFILE: &str = "Highlight profile";
 pub const EDITOR_LABEL_KEEPALIVE_PROFILE: &str = "Keepalive profile";

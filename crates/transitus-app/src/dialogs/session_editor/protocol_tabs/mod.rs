@@ -55,7 +55,7 @@ pub use self::vnc::*;
 use std::fmt;
 
 use iced::Element;
-use iced::widget::{column, space, text};
+use iced::widget::{column, text};
 use transitus_core::model::{
     AlgorithmChoice, FtpSettings, InlineAlgorithms, LoginSettings, RDP_MAX_SCALE_PERCENT,
     RDP_MIN_SCALE_PERCENT, RdpSettings, RemoteDesktopUiSettings, SerialLineSettings, SmartCardKey,
@@ -87,6 +87,7 @@ use super::general::credential_options;
 use super::inherit::Inherited;
 use super::port_knock::{self, KnockEdit, KnockForm};
 use super::profiles::profile_options;
+use super::sections::SectionId;
 use super::ssh_algorithms::{self, AlgorithmsEdit, AlgorithmsForm};
 use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
 use super::ssh_smartcard;
@@ -466,28 +467,33 @@ pub fn blank_config(kind: ProtocolKind) -> ProtocolConfig {
     }
 }
 
-/// The tab of the session's protocol. `form` is the form `fields` shows; the text areas of the
-/// SSH tab borrow from it.
+/// The tab of the session's protocol: a warning about the protocol as a whole, the Connection
+/// section of the protocols that dial out, then the protocol's own sections. `form` is the form
+/// `fields` shows; the text areas of the SSH tab borrow from it.
 pub fn view<'a>(
     fields: &FieldView<'_>,
     form: &'a SessionForm,
     context: &EditorContext,
 ) -> Element<'a, Message> {
     let kind = form.kind();
-    let tab = tab(fields, form, context);
-    if !kind.is_network() {
-        return tab;
+    let mut content = column![].spacing(ROW_GAP);
+    // A warning is no field, so a search leaves it out.
+    if !fields.is_searching()
+        && let Some(warning) = tab_warning(fields, form)
+    {
+        content = content.push(text(warning).style(text::warning));
     }
-    column![
-        tab,
-        connect_attempts::rows(fields, &form.protocols().connect, kind)
-    ]
-    .spacing(ROW_GAP)
-    .into()
+    if kind.is_network() {
+        content = content.push(fields.section(SectionId::Attempts, || {
+            connect_attempts::rows(fields, &form.protocols().connect, kind)
+        }));
+    }
+    content.push(own_sections(fields, form, context)).into()
 }
 
-/// The rows of the protocol's own settings, without the connect rows the network protocols share.
-fn tab<'a>(
+/// The sections of the protocol's own settings, without the Connection section the network
+/// protocols share.
+fn own_sections<'a>(
     fields: &FieldView<'_>,
     form: &'a SessionForm,
     context: &EditorContext,
@@ -496,22 +502,26 @@ fn tab<'a>(
     match form.kind() {
         ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh, true),
         ProtocolKind::Sftp | ProtocolKind::Scp => ssh_view(fields, context, &forms.ssh, false),
-        ProtocolKind::Telnet => telnet_view(fields, &forms.telnet),
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
         ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
         ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, context),
         ProtocolKind::Ftp => ftp_view(fields, &forms.ftp),
-        // A local shell has no tab of its own settings.
-        ProtocolKind::LocalShell => column![].into(),
+        // The terminal type, Telnet's own setting, is in the Terminal section of the General tab,
+        // and a local shell has no tab of its own settings.
+        ProtocolKind::Telnet | ProtocolKind::LocalShell => column![].into(),
     }
 }
 
-/// A warning about the protocol as a whole. It is no field, so a search leaves it out.
-fn protocol_warning<'a>(fields: &FieldView<'_>, warning: &'static str) -> Element<'a, Message> {
-    if fields.is_searching() {
-        return space().into();
+/// The warning about the protocol of `form` as a whole: it sends what is typed unencrypted.
+fn tab_warning(fields: &FieldView<'_>, form: &SessionForm) -> Option<&'static str> {
+    match form.kind() {
+        ProtocolKind::Telnet => Some(strings::EDITOR_TELNET_WARNING),
+        ProtocolKind::Vnc => Some(strings::EDITOR_VNC_WARNING),
+        ProtocolKind::Ftp => {
+            ftp_is_plain(fields, &form.protocols().ftp).then_some(strings::EDITOR_FTP_PLAIN_WARNING)
+        }
+        _ => None,
     }
-    text(warning).style(text::warning).into()
 }
 
 /// The login name of a protocol that has one, resolved: its caption words an empty name as none.

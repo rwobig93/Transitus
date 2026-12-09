@@ -69,8 +69,9 @@ fn the_sftp_tab_has_the_ssh_connection_rows_without_transfer_mode_and_forwarding
         .len()
     };
 
-    // The transfer mode, add forward, agent forwarding and X11 mode.
-    assert_eq!(stops(false), stops(true) - 4);
+    // The headers of the Forwarding and File transfer sections, the transfer mode, add forward,
+    // agent forwarding and X11 mode.
+    assert_eq!(stops(false), stops(true) - 2 - 4);
 }
 
 /// The focusable count and laid-out height of the smart card sign-in row of a form with a
@@ -597,8 +598,8 @@ fn every_transfer_mode_has_its_own_label_and_explanation() {
 
 /// The SSH tab offers Tab: the auth method, the profile, the custom algorithms switch, the
 /// delegation check, the smart card key list, its button and the typed token, key id and key
-/// label, the knock choice, the transfer mode and the forwarding group (add, agent, X11 mode); a
-/// custom set adds its four lists and two checks.
+/// label, the knock choice, the transfer mode and the forwarding group (add, agent, X11 mode),
+/// each section behind its header; a custom set adds its four lists and two checks.
 #[test]
 fn tab_reaches_the_new_ssh_controls() {
     use crate::dialogs::keys::harness::Ui;
@@ -619,7 +620,8 @@ fn tab_reaches_the_new_ssh_controls() {
         .len()
     };
     let mut forms = ProtocolForms::default();
-    assert_eq!(stops(&forms), 1 + 5 + 2 + 1 + 3 + 3);
+    let headers = 6;
+    assert_eq!(stops(&forms), headers + 1 + 5 + 2 + 1 + 3 + 3);
 
     forms.edit(ProtocolEdit::Ssh(SshEdit::Algorithms(
         AlgorithmsEdit::Custom {
@@ -627,7 +629,7 @@ fn tab_reaches_the_new_ssh_controls() {
             start: EditorContext::default().start_algorithms(None),
         },
     )));
-    assert_eq!(stops(&forms), 1 + 5 + 2 + 1 + 3 + 3 + 6);
+    assert_eq!(stops(&forms), headers + 1 + 5 + 2 + 1 + 3 + 3 + 6);
 }
 
 #[test]
@@ -1135,10 +1137,12 @@ fn the_connect_rows_are_on_the_tab_of_every_protocol_that_dials_out_and_of_no_ot
         let context = EditorContext::default();
 
         let with = stops(view(&fields, &form, &context));
-        let without = stops(tab(&fields, &form, &context));
+        let without = stops(own_sections(&fields, &form, &context));
 
         let rows = if kind.is_network() { 2 } else { 0 };
-        assert_eq!(with - without, rows, "{kind:?}");
+        // The rows and the header of their Connection section.
+        let section = usize::from(kind.is_network());
+        assert_eq!(with - without, rows + section, "{kind:?}");
         let own = connect_attempts::rows(&fields, &form.protocols().connect, kind);
         assert_eq!(stops(own), rows, "{kind:?}");
     }
@@ -2315,6 +2319,11 @@ mod rows {
         texts(view(&FieldView::new(form, &[]), form, context))
     }
 
+    /// The Telnet terminal type row, which the General tab draws in its Terminal section.
+    fn telnet_row(form: &SessionForm) -> Element<'static, Message> {
+        telnet_terminal_row(&FieldView::new(form, &[]), &form.protocols().telnet)
+    }
+
     fn caption(value: &str, source: &str) -> String {
         format!("Inherited: {value} (from {source})")
     }
@@ -2388,7 +2397,7 @@ mod rows {
         assert!(shown.contains(&caption("ops", &source)), "{shown:?}");
     }
     #[test]
-    fn the_rdp_tab_has_an_rd_gateway_group_whose_rows_follow_the_unit() {
+    fn the_rdp_tab_has_an_rd_gateway_section_whose_rows_follow_the_unit() {
         use crate::widgets::annotated::probe::collect;
         use crate::widgets::ui::Part;
 
@@ -2397,7 +2406,7 @@ mod rows {
         let rdp = |edit| Edit::Protocol(ProtocolEdit::Rdp(edit));
 
         let parts = collect::<Part, _>(view(&FieldView::new(&form, &[]), &form, &context));
-        let title = Part::SectionTitle(strings::EDITOR_GROUP_RDP_GATEWAY.to_owned());
+        let title = Part::Collapsible(strings::EDITOR_SECTION_GATEWAY.to_owned(), true);
         assert!(parts.contains(&title), "{parts:?}");
         let shown = tab_texts(&form, &context);
         assert!(
@@ -2478,12 +2487,8 @@ mod rows {
         form.set_parents(context.parents.clone());
         let inherited = caption("xterm-256color", strings::EDITOR_SOURCE_BUILTIN);
         let reset = strings::EDITOR_RESET_INHERITED.to_owned();
-        let stops = |form: &SessionForm| {
-            Ui::new(view(&FieldView::new(form, &[]), form, &context))
-                .focusables()
-                .len()
-        };
-        let before = tab_texts(&form, &context);
+        let stops = |form: &SessionForm| Ui::new(telnet_row(form)).focusables().len();
+        let before = texts(telnet_row(&form));
         assert!(before.contains(&inherited), "{before:?}");
         assert!(!before.contains(&reset));
         let unset_stops = stops(&form);
@@ -2493,7 +2498,7 @@ mod rows {
         )))
         .expect("edit");
 
-        let after = tab_texts(&form, &context);
+        let after = texts(telnet_row(&form));
         assert!(!after.contains(&inherited), "an explicit xterm: {after:?}");
         assert!(after.contains(&reset));
         assert_eq!(stops(&form), unset_stops + 1, "the reset button");
@@ -2503,7 +2508,7 @@ mod rows {
         );
         let mut sent = Vec::new();
         for stop in 1..=unset_stops + 1 {
-            let mut ui = Ui::new(view(&FieldView::new(&form, &[]), &form, &context));
+            let mut ui = Ui::new(telnet_row(&form));
             for _ in 0..stop {
                 ui.tab();
             }
@@ -2523,7 +2528,7 @@ mod rows {
             FieldId::TelnetTerminalType,
         )))
         .expect("reset");
-        assert!(tab_texts(&form, &context).contains(&inherited));
+        assert!(texts(telnet_row(&form)).contains(&inherited));
     }
 
     #[test]
@@ -2696,14 +2701,12 @@ mod rows {
     }
 
     #[test]
-    fn a_profile_form_shows_the_protocol_rows_inheriting_from_the_built_in_baseline() {
-        let (dir, _store) = store_with(&[], &[]);
-        let context = context_in(dir.path());
+    fn a_profile_form_shows_the_telnet_terminal_type_inheriting_from_the_built_in_baseline() {
         let form = SessionForm::for_profile(
             &TelnetProtocolProfile::empty("T".into()),
             FieldPolicy::default(),
         );
-        let shown = tab_texts(&form, &context);
+        let shown = texts(telnet_row(&form));
         let wanted = caption("xterm-256color", strings::EDITOR_SOURCE_BUILTIN);
         assert!(shown.contains(&wanted), "{shown:?}");
 
@@ -2716,7 +2719,7 @@ mod rows {
             },
             FieldPolicy::default(),
         );
-        let shown = tab_texts(&set, &context);
+        let shown = texts(telnet_row(&set));
         assert!(!shown.contains(&wanted));
         assert!(shown.contains(&strings::EDITOR_RESET_INHERITED.to_owned()));
     }

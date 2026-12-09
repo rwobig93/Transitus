@@ -25,6 +25,7 @@ use super::form::{Edit, EditorMode, FieldId, FormError, SessionForm};
 use super::general::JumpDraft;
 use super::protocol_tabs::ProtocolKind;
 use super::script_params::{ParamsEdit, ScriptParams};
+use super::sections::SectionId;
 use super::ssh_smartcard::KeyListing;
 use super::store::{Destination, EditorContext, EditorError, EditorStore, SessionInfo};
 use crate::settings_screen::RowState;
@@ -49,13 +50,7 @@ impl Tab {
 
     /// The tab that holds `field` for a session of `kind`.
     pub fn of_field(field: FieldId, kind: ProtocolKind) -> Self {
-        if field == FieldId::Tags {
-            Self::Tags
-        } else if field.on_general_tab() {
-            Self::General
-        } else {
-            Self::protocol(kind).unwrap_or(Self::General)
-        }
+        SectionId::of_field(field).tab(kind)
     }
 
     /// The tab of `kind`'s own settings; a protocol without one has none.
@@ -415,12 +410,14 @@ impl EditorState {
         self.pending_protocol = None;
         self.chrome.save_error = None;
         self.loop_fix = None;
-        if let Some(first) = self.form.validate(&self.context).first() {
-            self.show_field_tab(first);
+        let errors = self.form.validate(&self.context);
+        if !errors.is_empty() {
+            self.reveal_errors(&errors);
             return SaveOutcome::Blocked;
         }
         if let Some(problem) = self.scripts.as_ref().and_then(ScriptParams::problem) {
             self.chrome.tab = Tab::General;
+            self.chrome.open_section(SectionId::Scripts);
             self.chrome.save_error = Some(problem);
             return SaveOutcome::Blocked;
         }
@@ -432,6 +429,7 @@ impl EditorState {
             Ok(()) => SaveOutcome::Saved,
             Err(reason) => {
                 self.chrome.tab = Tab::General;
+                self.chrome.open_section(SectionId::Scripts);
                 self.chrome.save_error = Some(reason);
                 SaveOutcome::Failed
             }
@@ -441,9 +439,10 @@ impl EditorState {
     /// Records that a save could not be attempted or completed.
     pub fn fail(&mut self, error: &EditorError) {
         match error {
-            EditorError::Invalid(found) => self.show_field_tab(found),
+            EditorError::Invalid(found) => self.reveal_errors(std::slice::from_ref(found)),
             EditorError::Loop(found) => {
                 self.chrome.tab = Tab::General;
+                self.chrome.open_section(SectionId::Jump);
                 self.loop_fix = self.fixable_loop(found);
             }
             _ => {}
@@ -468,8 +467,14 @@ impl EditorState {
         path.first().map(|step| step.name.clone())
     }
 
-    fn show_field_tab(&mut self, error: &FormError) {
-        self.chrome.tab = Tab::of_field(error.field, self.form.kind());
+    /// Shows the tab of the first of `errors` and opens every section that holds one.
+    fn reveal_errors(&mut self, errors: &[FormError]) {
+        if let Some(first) = errors.first() {
+            self.chrome.tab = Tab::of_field(first.field, self.form.kind());
+        }
+        for error in errors {
+            self.chrome.open_section(SectionId::of_field(error.field));
+        }
     }
 }
 

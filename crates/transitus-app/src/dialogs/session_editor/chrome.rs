@@ -22,6 +22,8 @@ pub struct EditorChrome {
     search: FieldFilter,
     /// The sections shown expanded; closing or opening one never marks the form dirty.
     open_sections: HashSet<SectionId>,
+    /// Whether a search expands the sections it has hits in.
+    expand_on_search: bool,
 }
 
 impl EditorChrome {
@@ -34,6 +36,7 @@ impl EditorChrome {
             jump_filter: String::new(),
             search: FieldFilter::default(),
             open_sections: SectionId::initially_open(true),
+            expand_on_search: true,
         }
     }
 
@@ -69,6 +72,22 @@ impl EditorChrome {
 
     pub fn open_sections(&self) -> &HashSet<SectionId> {
         &self.open_sections
+    }
+
+    pub fn set_open_sections(&mut self, open: HashSet<SectionId>) {
+        self.open_sections = open;
+    }
+
+    pub fn open_section(&mut self, id: SectionId) {
+        self.open_sections.insert(id);
+    }
+
+    pub fn expand_on_search(&self) -> bool {
+        self.expand_on_search
+    }
+
+    pub fn set_expand_on_search(&mut self, expand: bool) {
+        self.expand_on_search = expand;
     }
 
     pub fn toggle_section(&mut self, id: SectionId) {

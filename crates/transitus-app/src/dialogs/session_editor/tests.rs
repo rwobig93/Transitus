@@ -8,6 +8,8 @@ fn loaded(editor: &mut SessionEditor, store: &EditorStore, edit: Option<SessionI
     let generation = editor.generation;
     let result = Arc::new(store.load_data(edit, None));
     let _ = editor.update(Message::Loaded { generation, result });
+    // The rows under test are drawn only in an expanded section.
+    let _ = editor.update(Message::ExpandAll);
 }
 
 #[test]
@@ -630,14 +632,14 @@ fn tab_reaches_the_terminal_choices_of_a_terminal_protocol_only() {
 
     assert_eq!(
         ssh,
-        rdp + 18,
-        "profiles x3, logging, the input options x3, the cursor blink, the text blink, the scrollback, the word delimiters, the script read box and the six typography controls come after the connect-through choice"
+        rdp + 19,
+        "the Terminal section header, profiles x3, logging, the input options x3, the cursor blink, the text blink, the scrollback, the word delimiters, the script read box and the six typography controls come after the connect-through choice"
     );
-    assert_eq!(telnet, ssh);
+    assert_eq!(telnet, ssh + 1, "the terminal type in the Terminal section");
     assert_eq!(
         serial,
-        ssh - 4,
-        "no host, port, connect-through choice or word delimiters, but the terminal group"
+        ssh - 5,
+        "no host, port, Connect through section or word delimiters, but the terminal rows"
     );
 
     let mut ui = view(&editor);

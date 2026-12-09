@@ -23,7 +23,8 @@ use crate::panels::focus_probe::Probe;
 use crate::widgets::annotated::probe::collect;
 use crate::widgets::list_editor::ListEdit;
 
-/// What every drawn row of the General tab of SSH sessions is, in tree order.
+/// What every drawn row of the General tab of SSH sessions is, in tree order: the General,
+/// Connect through, Appearance and Terminal sections.
 const SSH_GENERAL: [FieldId; 23] = [
     FieldId::Description,
     FieldId::Accent,
@@ -35,12 +36,6 @@ const SSH_GENERAL: [FieldId; 23] = [
     FieldId::Jump,
     FieldId::TerminalColor,
     FieldId::TerminalHighlight,
-    FieldId::TerminalKeepalive,
-    FieldId::SessionLogging,
-    FieldId::TerminalCursorBlink,
-    FieldId::TerminalScrollback,
-    FieldId::TerminalTextBlink,
-    FieldId::TerminalScriptsRead,
     FieldId::TerminalFontFamily,
     FieldId::TerminalFontSize,
     FieldId::TerminalLineHeight,
@@ -48,6 +43,12 @@ const SSH_GENERAL: [FieldId; 23] = [
     FieldId::TerminalBoldIsBright,
     FieldId::TerminalBoldWeight,
     FieldId::TabTitle,
+    FieldId::TerminalKeepalive,
+    FieldId::SessionLogging,
+    FieldId::TerminalCursorBlink,
+    FieldId::TerminalScrollback,
+    FieldId::TerminalTextBlink,
+    FieldId::TerminalScriptsRead,
 ];
 
 fn of_kind(kind: ProtocolKind, name: &str, folder: &Folder) -> Session {
@@ -89,6 +90,8 @@ fn opened(
     let (mut editors, window, generation) = opening(dir.path(), sessions);
     let result = Arc::new(store.load_bulk(&ids_of(sessions), None));
     let _ = editors.update(window, Message::BulkLoaded { generation, result });
+    // The rows under test are drawn only in an expanded section.
+    let _ = editors.update(window, Message::ExpandAll);
     (dir, editors, window)
 }
 
@@ -273,12 +276,6 @@ fn mixed_protocols_have_no_protocol_tab_and_draw_only_the_rows_all_of_them_have(
             FieldId::Credential,
             FieldId::TerminalColor,
             FieldId::TerminalHighlight,
-            FieldId::TerminalKeepalive,
-            FieldId::SessionLogging,
-            FieldId::TerminalCursorBlink,
-            FieldId::TerminalScrollback,
-            FieldId::TerminalTextBlink,
-            FieldId::TerminalScriptsRead,
             FieldId::TerminalFontFamily,
             FieldId::TerminalFontSize,
             FieldId::TerminalLineHeight,
@@ -286,6 +283,12 @@ fn mixed_protocols_have_no_protocol_tab_and_draw_only_the_rows_all_of_them_have(
             FieldId::TerminalBoldIsBright,
             FieldId::TerminalBoldWeight,
             FieldId::TabTitle,
+            FieldId::TerminalKeepalive,
+            FieldId::SessionLogging,
+            FieldId::TerminalCursorBlink,
+            FieldId::TerminalScrollback,
+            FieldId::TerminalTextBlink,
+            FieldId::TerminalScriptsRead,
         ],
         "no host, port or jump host (a serial line has none), and no name, notes or protocol"
     );
@@ -469,9 +472,10 @@ fn enter_saves_and_tab_reaches_every_drawn_control() {
     let mut ui = Ui::new(editors.view(window));
 
     // A control for each row and for each reset to inherited, the search box, the three
-    // tabs, "Manage credentials...", Cancel and Save.
+    // tabs, the headers of the General, Connect through, Appearance and Terminal sections,
+    // "Manage credentials...", Cancel and Save.
     let controls = ui.focusables().len();
-    assert_eq!(controls, rows.len() + resets + 7);
+    assert_eq!(controls, rows.len() + resets + 7 + 4);
     for position in 0..controls {
         ui.tab();
         assert_eq!(ui.focused_position(), Some(position));

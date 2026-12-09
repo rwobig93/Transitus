@@ -168,6 +168,7 @@ impl<'a> InputLayer<'a> {
         let ctx = KeyContext {
             alt_screen: terminal.parser.grid().is_alt(),
             pasting: terminal.paste.is_some(),
+            keys: &terminal.input_config.key_map,
         };
         let modes = KeyModes::from_modes(terminal.parser.modes());
         let Some(action) = event_action(event, modes, ctx) else {
@@ -183,6 +184,7 @@ impl<'a> InputLayer<'a> {
             },
             KeyAction::ScrollPage(pages) => Kind::ScrollPage(pages),
             KeyAction::CancelPaste => Kind::CancelPaste,
+            KeyAction::Swallow => return shell.capture_event(),
             KeyAction::Ignore => return,
         };
         self.publish(shell, kind);

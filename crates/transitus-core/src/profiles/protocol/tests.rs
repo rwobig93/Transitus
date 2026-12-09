@@ -6,8 +6,8 @@ use super::*;
 use crate::model::{
     AlgorithmChoice, ColorProfile, ConnectThroughOverrides, ConnectThroughSettings, CredentialRef,
     DataBits, EndpointOverrides, EndpointSettings, FlowControl, FtpSessionConfig, HighlightProfile,
-    KeepaliveProfile, Parity, PortForwardSpec, ProfileChoice, ProfileProtocol, ProtocolConfig,
-    ProtocolProfileId, ProxyChoice, ProxyRef, RdpBarPosition, RdpChannelSettings,
+    KeepaliveProfile, KeyMappingProfile, Parity, PortForwardSpec, ProfileChoice, ProfileProtocol,
+    ProtocolConfig, ProtocolProfileId, ProxyChoice, ProxyRef, RdpBarPosition, RdpChannelSettings,
     RdpDisplayOverrides, RdpScale, RdpSecurity, RdpSessionConfig, SerialSessionConfig, Session,
     SessionId, SocksVersion, Source, SshAuthMethod, SshConfigProfile, SshConnectionOverrides,
     SshConnectionSettings, SshSessionConfig, StopBits, TelnetSessionConfig, TerminalOverrides,
@@ -791,6 +791,18 @@ fn a_keepalive_profile_a_protocol_profile_uses_needs_a_replacement() {
         |profiles| add(profiles, &unique_name("k")),
         |holder, id| holder.keepalive.keepalive = Some(ProfileChoice::Use(id)),
         |holder| match holder.keepalive.keepalive {
+            Some(ProfileChoice::Use(id)) => Some(id),
+            _ => None,
+        },
+    );
+}
+
+#[test]
+fn a_key_mapping_a_protocol_profile_uses_needs_a_replacement() {
+    referenced_by_protocol_profiles::<KeyMappingProfile>(
+        |profiles| add(profiles, &unique_name("m")),
+        |holder, id| holder.terminal.key_mapping_profile = Some(ProfileChoice::Use(id)),
+        |holder| match holder.terminal.key_mapping_profile {
             Some(ProfileChoice::Use(id)) => Some(id),
             _ => None,
         },

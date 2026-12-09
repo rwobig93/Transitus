@@ -202,6 +202,9 @@ fn the_terminal_settings_of_a_saved_session_reach_the_spec() {
             color_profile: session.terminal.color_profile,
             highlight_profile: Some(ProfileChoice::Off),
             keepalive_profile: Some(ProfileChoice::Off),
+            key_mapping_profile: Some(ProfileChoice::Use(
+                transitus_core::model::KeyMappingProfileId::BUILTIN_DEFAULT,
+            )),
             logging: transitus_core::model::SessionLogging::On,
             copy_on_select: Some(true),
             confirm_multiline_paste: Some(true),

@@ -1,10 +1,11 @@
-//! The colour, highlight and keepalive choices of a protocol's default profile: what a session
-//! whose own chosen profile has been deleted falls back to.
+//! The colour, highlight, key mapping and keepalive choices of a protocol's default profile: what
+//! a session whose own chosen profile has been deleted falls back to.
 
 use std::path::Path;
 
 use transitus_core::model::{
-    ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice, ProfileProtocol,
+    ColorProfileId, HighlightProfileId, KeepaliveProfileId, KeyMappingProfileId, ProfileChoice,
+    ProfileProtocol,
 };
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
 
@@ -14,6 +15,7 @@ pub struct DefaultChoices {
     pub color: Option<ProfileChoice<ColorProfileId>>,
     pub highlight: Option<ProfileChoice<HighlightProfileId>>,
     pub keepalive: Option<ProfileChoice<KeepaliveProfileId>>,
+    pub key_mapping: Option<ProfileChoice<KeyMappingProfileId>>,
 }
 
 impl DefaultChoices {
@@ -28,6 +30,7 @@ impl DefaultChoices {
         Self {
             color: terminal.map(|terminal| terminal.color_profile),
             highlight: terminal.map(|terminal| terminal.highlight_profile),
+            key_mapping: terminal.map(|terminal| terminal.key_mapping_profile),
             keepalive: effective
                 .keepalive
                 .as_ref()
@@ -64,6 +67,7 @@ mod tests {
                 color: Some(ProfileChoice::Off),
                 highlight: Some(ProfileChoice::Off),
                 keepalive: Some(ProfileChoice::Off),
+                key_mapping: Some(ProfileChoice::Use(KeyMappingProfileId::BUILTIN_DEFAULT)),
             }
         );
         let (color, keepalive) = (ColorProfileId::random(), KeepaliveProfileId::random());
@@ -82,6 +86,7 @@ mod tests {
         assert_eq!(telnet.highlight, Some(ProfileChoice::Off));
         assert_eq!(rdp.color, None, "RDP has no terminal group");
         assert_eq!(rdp.keepalive, None);
+        assert_eq!(rdp.key_mapping, None);
     }
 
     #[test]

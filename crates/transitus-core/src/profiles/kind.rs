@@ -6,7 +6,7 @@
 use std::fmt::Debug;
 
 use super::defaults::{BarDefaults, DefaultFor, InProtocolProfiles};
-use super::usage::{BarUsage, ProtocolReferences, ReferencedUsage, SessionUsage, Usage};
+use super::usage::{BarUsage, ProtocolReferences, ReferencedUsage, Usage};
 use super::{builtin, builtin_keepalive, builtin_key_mapping};
 use crate::model::{
     AlgorithmChoice, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, HighlightProfile,
@@ -293,13 +293,14 @@ impl ProfileKind for KeepaliveProfile {
     }
 }
 
-/// No session or protocol profile field points at a key mapping yet, so nothing uses one; the
-/// built-in `Default` and `Network Gear` mappings are read-only and can be duplicated.
+/// A key mapping is the terminal unit of a session or protocol profile; the built-in `Default`
+/// and `Network Gear` mappings are read-only and can be duplicated.
 impl ProfileKind for KeyMappingProfile {
     type Defaults = InProtocolProfiles;
-    type Usage = SessionUsage<Self>;
+    type Usage = ReferencedUsage<Self>;
 
     const DUPLICABLE: bool = true;
+    const DEFAULT_IN: &'static [ProfileProtocol] = TERMINAL_PROTOCOLS;
 
     fn name(&self) -> &str {
         &self.name
@@ -336,6 +337,20 @@ impl ProfileKind for KeyMappingProfile {
 
     fn is_builtin(id: Self::Id) -> bool {
         builtin_key_mapping::is_builtin(id)
+    }
+
+    fn referenced_by(session: &Session) -> Option<Self::Id> {
+        session
+            .terminal
+            .key_mapping_profile
+            .and_then(ProfileChoice::id)
+    }
+
+    fn reassign(session: &mut Session, to: Option<Self::Id>) -> bool {
+        let to = to.map(ProfileChoice::Use);
+        let changed = session.terminal.key_mapping_profile != to;
+        session.terminal.key_mapping_profile = to;
+        changed
     }
 }
 
@@ -507,6 +522,12 @@ macro_rules! profile_choice_reference {
 profile_choice_reference!(ColorProfile, terminal, terminal_mut, color_profile);
 profile_choice_reference!(HighlightProfile, terminal, terminal_mut, highlight_profile);
 profile_choice_reference!(KeepaliveProfile, keepalive, keepalive_mut, keepalive);
+profile_choice_reference!(
+    KeyMappingProfile,
+    terminal,
+    terminal_mut,
+    key_mapping_profile
+);
 
 impl ProtocolReferences for SshConfigProfile {
     fn referenced_in(profile: &dyn ProtocolProfile) -> Option<Self::Id> {

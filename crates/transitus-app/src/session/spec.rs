@@ -51,7 +51,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use transitus_core::model::{
     ConnectAttemptsSettings, CredentialChoice, CredentialRef, Folder, ForwardingFeature,
@@ -824,7 +824,9 @@ pub fn quick_chain(
 
 /// The terminal input options of a tab: the units at their effective value, the built-in ones
 /// for a protocol without a terminal. Only SSH and Telnet take the word delimiters unit; serial
-/// and local shell terminals keep [`LEGACY_WORD_DELIMITERS`].
+/// and local shell terminals keep [`LEGACY_WORD_DELIMITERS`]. The key map stays empty here: the
+/// mapping the units name is read from the profile store when the tab connects or takes its
+/// profiles anew (`KeyMappings`).
 fn input_of(effective: &Effective<'_>) -> InputConfig {
     let units = effective
         .terminal
@@ -841,6 +843,7 @@ fn input_of(effective: &Effective<'_>) -> InputConfig {
         confirm_multiline_paste: units.confirm_multiline_paste,
         alternate_scroll: units.alternate_scroll,
         word_delimiters: word_delimiters.into(),
+        key_map: Arc::default(),
     }
 }
 

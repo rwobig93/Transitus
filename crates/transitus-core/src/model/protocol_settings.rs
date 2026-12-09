@@ -13,11 +13,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::model::inheritable;
 use crate::model::{
     AlgorithmChoice, ClipboardSharing, ColorProfileId, CredentialChoice, DataBits, FlowControl,
-    FtpSecurity, HighlightProfileId, InheritUnit, KeepaliveProfileId, KnockSequence, Parity,
-    PortForwardSpec, ProfileChoice, ProfileProtocol, ProxyChoice, RdpBarPosition,
-    RdpChannelSettings, RdpDriveShare, RdpGatewayChoice, RdpMonitorChoice, RdpScale, RdpSecurity,
-    RdpShare, RdpSmartCardShare, SessionLogging, SmartCardKey, Source, SshAuthMethod, StopBits,
-    TabTitle, TransferMode, VncClipboard, VncScaleMode, VncSecurityPreference, X11Settings,
+    FtpSecurity, HighlightProfileId, InheritUnit, KeepaliveProfileId, KeyMappingProfileId,
+    KnockSequence, Parity, PortForwardSpec, ProfileChoice, ProfileProtocol, ProxyChoice,
+    RdpBarPosition, RdpChannelSettings, RdpDriveShare, RdpGatewayChoice, RdpMonitorChoice,
+    RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare, SessionLogging, SmartCardKey, Source,
+    SshAuthMethod, StopBits, TabTitle, TransferMode, VncClipboard, VncScaleMode,
+    VncSecurityPreference, X11Settings,
 };
 use crate::settings::TypographySettings;
 
@@ -185,6 +186,9 @@ inheritable! {
         scrollback_lines: plain u32,
         /// The characters that end a word on a double-click (SSH and Telnet only).
         word_delimiters: sentinel WordDelimiters,
+        /// The key mapping that replaces what some keys send; a key it does not bind keeps its
+        /// usual encoding.
+        key_mapping_profile: plain ProfileChoice<KeyMappingProfileId>,
     }
 }
 
@@ -250,6 +254,7 @@ impl TerminalGroupSettings {
             text_blink: true,
             scrollback_lines: SCROLLBACK_DEFAULT_LINES,
             word_delimiters: WordDelimiters::builtin(),
+            key_mapping_profile: ProfileChoice::Use(KeyMappingProfileId::BUILTIN_DEFAULT),
         }
     }
 
@@ -906,6 +911,7 @@ mod tests {
             text_blink: false,
             scrollback_lines: 3000,
             word_delimiters: WordDelimiters::new("|,"),
+            key_mapping_profile: ProfileChoice::Use(KeyMappingProfileId(uuid())),
         }
     }
 
@@ -1237,6 +1243,7 @@ mod tests {
                 text_blink: true,
                 scrollback_lines: SCROLLBACK_DEFAULT_LINES,
                 word_delimiters: WordDelimiters::builtin(),
+                key_mapping_profile: ProfileChoice::Use(KeyMappingProfileId::BUILTIN_DEFAULT),
             }
         );
         assert_eq!(
@@ -1252,6 +1259,7 @@ mod tests {
                 text_blink: Source::BuiltIn,
                 scrollback_lines: Source::BuiltIn,
                 word_delimiters: Source::BuiltIn,
+                key_mapping_profile: Source::BuiltIn,
             }
         );
     }
@@ -1313,6 +1321,65 @@ mod tests {
         assert!(settings.text_blink && !settings.cursor_blink);
         assert_eq!(sources.text_blink, Source::BuiltIn);
         assert_eq!(sources.cursor_blink, Source::Session);
+    }
+
+    #[test]
+    fn the_key_mapping_folds_session_over_tag_over_profile_over_the_default_mapping() {
+        let builtin = TerminalGroupSettings::builtin();
+        let layer = |choice| TerminalOverrides {
+            key_mapping_profile: choice,
+            ..TerminalOverrides::default()
+        };
+        let (session, tag, profile) = (
+            ProfileChoice::Use(KeyMappingProfileId(uuid())),
+            ProfileChoice::Use(KeyMappingProfileId(uuid())),
+            ProfileChoice::Off,
+        );
+        let fold = |layers: &[(Source, &TerminalOverrides)]| {
+            let (settings, sources) = TerminalOverrides::fold(layers, &builtin);
+            (settings.key_mapping_profile, sources.key_mapping_profile)
+        };
+        let (s, t, p, unset) = (
+            layer(Some(session)),
+            layer(Some(tag)),
+            layer(Some(profile)),
+            TerminalOverrides::default(),
+        );
+
+        assert_eq!(
+            fold(&[
+                (Source::Session, &s),
+                (Source::TagProfile, &t),
+                (Source::Profile, &p)
+            ]),
+            (session, Source::Session)
+        );
+        assert_eq!(
+            fold(&[
+                (Source::Session, &unset),
+                (Source::TagProfile, &t),
+                (Source::Profile, &p)
+            ]),
+            (tag, Source::TagProfile)
+        );
+        assert_eq!(
+            fold(&[(Source::Session, &unset), (Source::Profile, &p)]),
+            (profile, Source::Profile)
+        );
+        assert_eq!(
+            fold(&[(Source::Session, &unset), (Source::Policy, &unset)]),
+            (
+                ProfileChoice::Use(KeyMappingProfileId::BUILTIN_DEFAULT),
+                Source::BuiltIn
+            )
+        );
+        let text = toml::to_string(&s).expect("toml");
+        assert!(text.contains("key_mapping_profile = "), "{text}");
+        assert!(
+            !toml::to_string(&unset)
+                .expect("toml")
+                .contains("key_mapping_profile")
+        );
     }
 
     #[test]
@@ -1787,6 +1854,7 @@ attempts = 2
                 text_blink: true,
                 scrollback_lines: 10_000,
                 word_delimiters: WordDelimiters::new(" ~!@#$%^&*()+=:;>,[]{}|'\"`<"),
+                key_mapping_profile: ProfileChoice::Use(KeyMappingProfileId::BUILTIN_DEFAULT),
             }
         );
         assert_eq!(KeepaliveSettings::builtin().keepalive, ProfileChoice::Off);

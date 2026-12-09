@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    ColorProfileId, FontFamily, HighlightProfileId, InheritUnit, KeepaliveProfileId, ProfileChoice,
-    WordDelimiters,
+    ColorProfileId, FontFamily, HighlightProfileId, InheritUnit, KeepaliveProfileId,
+    KeyMappingProfileId, ProfileChoice, WordDelimiters,
 };
 use crate::tab_title::TabTitle;
 
@@ -39,6 +39,10 @@ pub struct TerminalSettings {
     pub highlight_profile: Option<ProfileChoice<HighlightProfileId>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keepalive_profile: Option<ProfileChoice<KeepaliveProfileId>>,
+    /// The key mapping of the terminal; unset follows the protocol profile, then the built-in
+    /// `Default` mapping, which binds nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_mapping_profile: Option<ProfileChoice<KeyMappingProfileId>>,
     pub logging: SessionLogging,
     /// Copy a selection to the clipboard as soon as it is made.
     #[serde(skip_serializing_if = "Option::is_none")]

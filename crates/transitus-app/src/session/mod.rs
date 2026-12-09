@@ -58,6 +58,7 @@ pub mod failure_cause;
 pub mod forward_policy;
 pub mod forwards;
 mod highlight;
+mod key_mappings;
 mod open;
 pub mod prompt;
 pub mod pump;

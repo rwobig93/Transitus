@@ -7,6 +7,14 @@ use crate::model::id_type;
 
 id_type!(KeyMappingProfileId, "Unique id of a [`KeyMappingProfile`].");
 
+impl KeyMappingProfileId {
+    /// The pinned id of the built-in `Default` mapping, which binds nothing: the terminal
+    /// baseline of every protocol with a terminal.
+    pub const BUILTIN_DEFAULT: Self = Self(uuid::Uuid::from_u128(
+        0x2aa2_9eae_1e36_508c_9945_838e_d04c_9076,
+    ));
+}
+
 /// The key of a [`KeyChord`]: one of the keys whose terminal encoding a mapping can replace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChordKey {

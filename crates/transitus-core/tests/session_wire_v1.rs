@@ -1039,13 +1039,14 @@ fn a_frozen_file_loads_through_the_store_as_schema_2_and_its_backup_stays_v1() {
 mod written {
     use transitus_core::model::{
         ClipboardSharing, ColorProfileId, CredentialChoice, DataBits, FlowControl, FtpSecurity,
-        FtpSessionConfig, HighlightProfileId, KeepaliveProfileId, Parity, ProfileChoice,
-        ProtocolConfig, ProxyChoice, ProxyRef, RdpChannelOverrides, RdpDisplayOverrides,
-        RdpDriveShare, RdpMonitorChoice, RdpScale, RdpSecurity, RdpSessionConfig, RdpShare,
-        RdpSmartCardShare, SerialSessionConfig, Session, SessionId, SessionLogging, SmartCardKey,
-        SshAuthMethod, SshSessionConfig, SshSessionOptions, StopBits, TelnetSessionConfig,
-        TerminalSettings, TransferMode, VncClipboard, VncDisplayOverrides, VncScaleMode,
-        VncSecurityPreference, VncSessionConfig, WordDelimiters, X11Mode, X11Settings,
+        FtpSessionConfig, HighlightProfileId, KeepaliveProfileId, KeyMappingProfileId, Parity,
+        ProfileChoice, ProtocolConfig, ProxyChoice, ProxyRef, RdpChannelOverrides,
+        RdpDisplayOverrides, RdpDriveShare, RdpMonitorChoice, RdpScale, RdpSecurity,
+        RdpSessionConfig, RdpShare, RdpSmartCardShare, SerialSessionConfig, Session, SessionId,
+        SessionLogging, SmartCardKey, SshAuthMethod, SshSessionConfig, SshSessionOptions, StopBits,
+        TelnetSessionConfig, TerminalSettings, TransferMode, VncClipboard, VncDisplayOverrides,
+        VncScaleMode, VncSecurityPreference, VncSessionConfig, WordDelimiters, X11Mode,
+        X11Settings,
     };
     use transitus_core::storage::TypedStore;
 
@@ -1255,6 +1256,7 @@ mod written {
                 "color_profile",
                 "highlight_profile",
                 "keepalive_profile",
+                "key_mapping_profile",
                 "connect_timeout_secs",
                 "connect_attempts",
                 "reconnect_attempts",
@@ -1280,6 +1282,7 @@ mod written {
             color_profile: Some(ProfileChoice::Off),
             highlight_profile: Some(ProfileChoice::Off),
             keepalive_profile: Some(ProfileChoice::Off),
+            key_mapping_profile: Some(ProfileChoice::Off),
             ..TerminalSettings::default()
         };
         let mut ssh = blank_ssh();
@@ -1292,6 +1295,7 @@ mod written {
             "color_profile = \"off\"",
             "highlight_profile = \"off\"",
             "keepalive_profile = \"off\"",
+            "key_mapping_profile = \"off\"",
             "credential = \"none\"",
             "proxy = \"direct\"",
             "smartcard_key = \"auto\"",
@@ -1361,6 +1365,7 @@ mod written {
             color_profile: Some(ProfileChoice::Use(ColorProfileId::random())),
             highlight_profile: Some(ProfileChoice::Use(HighlightProfileId::random())),
             keepalive_profile: Some(ProfileChoice::Use(KeepaliveProfileId::random())),
+            key_mapping_profile: Some(ProfileChoice::Use(KeyMappingProfileId::random())),
             logging: SessionLogging::Off,
             copy_on_select: Some(true),
             confirm_multiline_paste: Some(false),

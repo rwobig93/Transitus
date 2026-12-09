@@ -119,9 +119,9 @@ use ime::{ImeEvent, ImeReset, ImeState, ImeTrace, PreeditGlyph, PreeditOverlay, 
 use input::{
     CellGeometry, Gesture, HistoryPoint, InputLayer, Key, KeyInput, KeyModes, Mods, MouseAction,
     MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, SelectMode, Span,
-    SystemOpener, block_text, encode_key, encode_mouse, is_openable, select_mode, span,
+    SystemOpener, block_text, encode_mouse, is_openable, select_mode, span,
 };
-pub use input::{InputConfig, InputSink, LEGACY_WORD_DELIMITERS, LinkOpener};
+pub use input::{InputConfig, InputSink, KeyMap, LEGACY_WORD_DELIMITERS, LinkOpener};
 use menu::{MenuFacts, TerminalMenu};
 use overlay::{CursorOverlay, OverlayInputs, SelectionRange};
 use scrollbar::Scrollbar;
@@ -2202,7 +2202,7 @@ impl Terminal {
                 };
                 let count = (rows.unsigned_abs() as usize).min(MAX_WHEEL_REPEAT);
                 let modes = KeyModes::from_modes(self.parser.modes());
-                if let Some(bytes) = encode_key(&key, modes) {
+                if let Some(bytes) = self.input_config.key_map.encode(&key, modes) {
                     self.send_to_host(&bytes.repeat(count));
                 }
             }

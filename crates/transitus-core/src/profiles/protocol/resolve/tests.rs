@@ -6,11 +6,11 @@ use super::*;
 use crate::model::{
     ColorProfileId, CredentialChoice, CredentialRef, DEFAULT_WORD_DELIMITERS, FtpSecurity,
     FtpSessionConfig, GatewayCredential, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId,
-    LocalShellConfig, PortForwardSpec, ProfileChoice, ProxyRef, RdpBarPosition, RdpGateway,
-    RdpGatewayChoice, RdpScale, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion,
-    SshAuthMethod, SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode,
-    TelnetSessionConfig, TerminalSettings, VncScaleMode, VncSecurityPreference, VncSessionConfig,
-    WordDelimiters,
+    KeyMappingProfileId, LocalShellConfig, PortForwardSpec, ProfileChoice, ProxyRef,
+    RdpBarPosition, RdpGateway, RdpGatewayChoice, RdpScale, RdpSessionConfig, SerialSessionConfig,
+    SessionId, SocksVersion, SshAuthMethod, SshConfigProfileId, SshSessionConfig, TabTitle,
+    TabTitleMode, TelnetSessionConfig, TerminalSettings, VncScaleMode, VncSecurityPreference,
+    VncSessionConfig, WordDelimiters,
 };
 use crate::settings::{AdminPolicy, TerminalInputSettings, UserSettings, resolve_settings};
 
@@ -138,6 +138,7 @@ enum Unit {
     TabTitle,
     Keepalive,
     Colour,
+    KeyMapping,
     Forwards,
     /// A plain value of the protocol's own group.
     Plain,
@@ -160,6 +161,7 @@ enum Value {
     TabTitle(TabTitle),
     Keepalive(ProfileChoice<KeepaliveProfileId>),
     Colour(ProfileChoice<ColorProfileId>),
+    KeyMapping(ProfileChoice<KeyMappingProfileId>),
     Forwards(Vec<PortForwardSpec>),
     AuthMethod(SshAuthMethod),
     TerminalType(String),
@@ -174,7 +176,7 @@ enum Value {
 }
 
 impl Unit {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Port,
         Self::Credential,
         Self::UserName,
@@ -182,6 +184,7 @@ impl Unit {
         Self::TabTitle,
         Self::Keepalive,
         Self::Colour,
+        Self::KeyMapping,
         Self::Forwards,
         Self::Plain,
         Self::BarPosition,
@@ -200,7 +203,9 @@ impl Unit {
             Self::Credential | Self::Plain => protocol != LocalShell,
             Self::UserName => matches!(protocol, Ssh | Sftp | Scp | Vnc | Ftp),
             Self::Keepalive => matches!(protocol, Ssh | Sftp | Scp | Telnet),
-            Self::Colour => matches!(protocol, Ssh | Telnet | Serial | LocalShell),
+            Self::Colour | Self::KeyMapping => {
+                matches!(protocol, Ssh | Telnet | Serial | LocalShell)
+            }
             Self::Forwards => protocol == Ssh,
             Self::BarPosition | Self::Gateway => protocol == Rdp,
         }
@@ -225,6 +230,7 @@ impl Unit {
             }),
             Self::Keepalive => Value::Keepalive(ProfileChoice::Use(KeepaliveProfileId(id(n)))),
             Self::Colour => Value::Colour(ProfileChoice::Use(ColorProfileId(id(n)))),
+            Self::KeyMapping => Value::KeyMapping(ProfileChoice::Use(KeyMappingProfileId(id(n)))),
             Self::Forwards => Value::Forwards((1..=u16::from(n)).map(forward).collect()),
             Self::BarPosition => Value::BarPosition(match n {
                 1 => RdpBarPosition::Top,
@@ -283,6 +289,9 @@ impl Unit {
             Self::TabTitle => Value::TabTitle(TabTitle::app_default()),
             Self::Keepalive => Value::Keepalive(ProfileChoice::Off),
             Self::Colour => Value::Colour(ProfileChoice::Off),
+            Self::KeyMapping => {
+                Value::KeyMapping(ProfileChoice::Use(KeyMappingProfileId::BUILTIN_DEFAULT))
+            }
             Self::Forwards => Value::Forwards(Vec::new()),
             Self::BarPosition => Value::BarPosition(RdpBarPosition::Left),
             Self::Gateway => Value::Gateway(RdpGatewayChoice::None),
@@ -335,6 +344,13 @@ impl Unit {
                 (
                     Value::Colour(terminal.settings.color_profile),
                     terminal.sources.color_profile,
+                )
+            }
+            Self::KeyMapping => {
+                let terminal = e.terminal.as_ref().expect("terminal");
+                (
+                    Value::KeyMapping(terminal.settings.key_mapping_profile),
+                    terminal.sources.key_mapping_profile,
                 )
             }
             Self::Forwards => {
@@ -428,6 +444,7 @@ impl Value {
             Self::TabTitle(title) => layer.tab_title.tab_title = title,
             Self::Keepalive(choice) => layer.keepalive.keepalive = Some(choice),
             Self::Colour(choice) => layer.terminal.color_profile = Some(choice),
+            Self::KeyMapping(choice) => layer.terminal.key_mapping_profile = Some(choice),
             Self::Forwards(forwards) => layer.ssh_extras.forwards = Some(forwards),
             Self::AuthMethod(method) => layer.ssh.auth_method = Some(method),
             Self::TerminalType(terminal_type) => layer.telnet.terminal_type = Some(terminal_type),
@@ -470,6 +487,7 @@ impl Value {
             (Self::TabTitle(title), _) => session.terminal.tab_title = title,
             (Self::Keepalive(choice), _) => session.terminal.keepalive_profile = Some(choice),
             (Self::Colour(choice), _) => session.terminal.color_profile = Some(choice),
+            (Self::KeyMapping(choice), _) => session.terminal.key_mapping_profile = Some(choice),
             (Self::Forwards(forwards), protocol) => {
                 protocol.ssh_mut().expect("ssh").options.forwards = Some(forwards);
             }
@@ -721,8 +739,9 @@ fn copy_on_select_and_the_tab_title_default_to_on_and_the_session_name() {
 #[test]
 fn no_layer_below_the_parent_names_a_keepalive_color_or_algorithm_profile() {
     let set = ProtocolProfileSet::new(&PolicyBaseline::default());
-    let profile_units =
-        |(_, unit): &(ProfileProtocol, Unit)| matches!(unit, Unit::Keepalive | Unit::Colour);
+    let profile_units = |(_, unit): &(ProfileProtocol, Unit)| {
+        matches!(unit, Unit::Keepalive | Unit::Colour | Unit::KeyMapping)
+    };
     for (protocol, unit) in cases().filter(profile_units) {
         assert_eq!(
             unit.read(&set.resolve(&blank(protocol))),
@@ -1473,6 +1492,9 @@ fn over_the_folded_default_profiles_every_v1_session_resolves_as_before() {
             word_delimiters: Some(terminal.word_delimiters.clone())
                 .filter(|own| !own.is_unset())
                 .unwrap_or_else(WordDelimiters::builtin),
+            key_mapping_profile: terminal
+                .key_mapping_profile
+                .unwrap_or(ProfileChoice::Use(KeyMappingProfileId::BUILTIN_DEFAULT)),
         };
         assert_eq!(
             e.terminal.as_ref().map(|g| g.settings.clone()),

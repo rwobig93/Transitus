@@ -2,6 +2,7 @@ use iced::keyboard::key::{Code, Named, Physical};
 use iced::keyboard::{self, Location};
 use transitus_term::csi::Modes;
 
+use super::KeyMap;
 use crate::reserved_keys::Reserved;
 
 pub(super) const ESC: u8 = 0x1b;
@@ -279,15 +280,29 @@ pub enum KeyAction {
     ScrollPage(isize),
     /// Stop the paste in flight (Escape while pasting).
     CancelPaste,
+    /// A key the session's key mapping binds to nothing: captured, and nothing is sent.
+    Swallow,
     /// Not the terminal's key: do not capture it.
     Ignore,
 }
 
 /// Terminal state the key mapping depends on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct KeyContext {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyContext<'a> {
     pub alt_screen: bool,
     pub pasting: bool,
+    /// The session's key mapping.
+    pub keys: &'a KeyMap,
+}
+
+impl Default for KeyContext<'_> {
+    fn default() -> Self {
+        Self {
+            alt_screen: false,
+            pasting: false,
+            keys: KeyMap::empty(),
+        }
+    }
 }
 
 /// Whether `event` is Ctrl+0 on its own, the key that returns a zoomed terminal to its size.
@@ -302,8 +317,9 @@ pub fn is_zoom_reset(event: &keyboard::Event) -> bool {
     )
 }
 
-/// Maps a key press to what the terminal does with it.
-pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext) -> KeyAction {
+/// Maps a key press to what the terminal does with it: a local shortcut first, then the binding
+/// of the session's key mapping, then the xterm encoding.
+pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext<'_>) -> KeyAction {
     let m = input.mods;
     let only = |shift: bool, ctrl: bool| m.shift == shift && m.ctrl == ctrl && !m.alt && !m.logo;
     match input.key {
@@ -322,7 +338,11 @@ pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext) -> KeyActi
         Key::Named(NamedKey::PageDown) if only(true, false) && !ctx.alt_screen => {
             KeyAction::ScrollPage(1)
         }
-        _ => encode_key(input, modes).map_or(KeyAction::Ignore, KeyAction::Send),
+        _ => match ctx.keys.bound(input) {
+            Some(Some(bytes)) => KeyAction::Send(bytes.to_vec()),
+            Some(None) => KeyAction::Swallow,
+            None => encode_key(input, modes).map_or(KeyAction::Ignore, KeyAction::Send),
+        },
     }
 }
 
@@ -337,7 +357,7 @@ pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext) -> KeyActi
 pub fn event_action(
     event: &keyboard::Event,
     modes: KeyModes,
-    ctx: KeyContext,
+    ctx: KeyContext<'_>,
 ) -> Option<KeyAction> {
     let keyboard::Event::KeyPressed {
         key,

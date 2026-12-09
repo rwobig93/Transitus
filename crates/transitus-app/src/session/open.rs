@@ -20,6 +20,7 @@ use super::connect::SessionConnection;
 use super::default_choices::DefaultChoices;
 use super::forwards::ForwardEvent;
 use super::highlight::HighlightProfiles;
+use super::key_mappings::KeyMappings;
 use super::pump::{InputQueue, Pump, PumpEvent};
 use super::spec::{ConnectSpec, CredentialUsername, SavedSession, SessionKey, SpecError, TabLook};
 use super::status_bar::{SessionStatus, Warning};
@@ -179,7 +180,7 @@ impl Sessions {
         {
             return Self::ask_unlock(spec, tab, hub, true);
         }
-        let spec = match self.resolve_username(spec, asked_unlock) {
+        let mut spec = match self.resolve_username(spec, asked_unlock) {
             Resolution::Ready(spec) => spec,
             Resolution::AskUnlock(spec, hub) => return Self::ask_unlock(spec, tab, hub, false),
             Resolution::Prompt(spec, prefill) => {
@@ -192,6 +193,8 @@ impl Sessions {
             self.file_opens.push(FileOpen { spec, tab });
             return Effects::none();
         }
+        let protocol = spec.profile_protocol();
+        KeyMappings::new(self.data_dir.as_deref()).apply(&mut spec.input, &spec.terminal, protocol);
         match tab {
             Some(tab) if windows.find_tab(tab).is_some() => self.attach(tab, spec, windows),
             _ => self.open(spec, windows),
@@ -377,9 +380,10 @@ impl Sessions {
         }
     }
 
-    /// Gives every open terminal what its profiles hold now (a color, highlight or protocol
-    /// profile was saved, deleted or made the default): the colors and highlight rules of the
-    /// profiles its session resolves to, its own input options and its tab title. A saved
+    /// Gives every open terminal what its profiles hold now (a color, highlight, key mapping or
+    /// protocol profile was saved, deleted or made the default): the colors and highlight rules
+    /// of the profiles its session resolves to, its own input options with the key map of its
+    /// key mapping, and its tab title. A saved
     /// session is read again from the store, a quick connect resolves over its protocol's
     /// default profile; a tab whose saved session is gone keeps what it has. Input options and
     /// title are touched only when they changed. Nothing reconnects (connection units apply on
@@ -397,9 +401,18 @@ impl Sessions {
                 continue;
             };
             let spec = &mut entry.spec;
+            let protocol = spec.profile_protocol();
             let look = spec
                 .key
                 .look(self.data_dir.as_deref(), &profiles)
+                .map(|mut look| {
+                    KeyMappings::new(self.data_dir.as_deref()).apply(
+                        &mut look.input,
+                        &look.terminal,
+                        protocol,
+                    );
+                    look
+                })
                 .unwrap_or_else(|| TabLook {
                     terminal: spec.terminal.clone(),
                     input: spec.input.clone(),
@@ -409,7 +422,6 @@ impl Sessions {
             spec.input.clone_from(&look.input);
             spec.terminal = look.terminal;
             let settings = spec.terminal.clone();
-            let protocol = spec.profile_protocol();
             let Some(terminal) = windows.terminal_mut(tab) else {
                 continue;
             };

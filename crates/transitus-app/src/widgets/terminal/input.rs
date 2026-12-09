@@ -9,6 +9,9 @@
 //!   (copy, paste, scrollback paging, paste cancel). [`event_action`] first drops the keys the
 //!   app reserves for itself (workspace, chrome and panel chords, see `reserved_keys`): they are
 //!   neither sent nor captured, so the shortcut subscriptions act on them.
+//! - [`KeyMap`]: the session's key mapping replaces what a bound chord of a named key sends
+//!   (`Ctrl+Left`, `Backspace`, `F5`). [`key_action`] reads it after the local shortcuts and
+//!   before [`encode_key`]; a chord without a binding keeps its xterm encoding.
 //! - [`encode_mouse`]: X10 (9), normal (1000), button-event (1002) and any-event (1003)
 //!   tracking in the default, UTF-8 (1005), SGR (1006) and urxvt (1015) encodings. Shift turns
 //!   reporting off for that gesture so the user can still select locally.
@@ -39,6 +42,7 @@ use std::sync::Arc;
 
 use transitus_core::model::TerminalGroupSettings;
 
+mod key_map;
 mod keys;
 mod mouse;
 mod widget;
@@ -57,6 +61,9 @@ pub struct InputConfig {
     pub alternate_scroll: bool,
     /// The characters besides whitespace that end a word on a double-click.
     pub word_delimiters: Arc<str>,
+    /// What the keys of the session's key mapping send instead of their xterm encoding; read
+    /// from the profile store by the session, empty until then.
+    pub key_map: Arc<KeyMap>,
 }
 
 impl InputConfig {
@@ -76,6 +83,7 @@ impl Default for InputConfig {
             confirm_multiline_paste: builtin.confirm_multiline_paste,
             alternate_scroll: builtin.alternate_scroll,
             word_delimiters: builtin.word_delimiters.as_str().into(),
+            key_map: Arc::default(),
         }
     }
 }
@@ -100,12 +108,18 @@ impl InputSink for NullInput {
     fn send(&mut self, _bytes: &[u8]) {}
 }
 
+pub use key_map::*;
 pub use keys::*;
 pub use mouse::*;
 pub use widget::*;
 
 #[cfg(test)]
 mod tests;
+
+/// The key maps of the built-in and of made-up mappings through `key_action`: what a bound
+/// chord sends, and the keys and shortcuts a mapping leaves alone.
+#[cfg(test)]
+mod key_map_tests;
 
 /// The input layer on a real (software) renderer, under a modal dialog.
 #[cfg(test)]

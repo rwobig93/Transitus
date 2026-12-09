@@ -138,6 +138,7 @@ impl Layer {
                 text_blink: terminal.text_blink,
                 scrollback_lines: terminal.scrollback_lines,
                 word_delimiters: terminal.word_delimiters.clone(),
+                key_mapping_profile: terminal.key_mapping_profile,
             },
             typography: TypographyOverrides {
                 font_family: terminal.font_family.clone(),
@@ -228,6 +229,10 @@ impl Layer {
         set(&mut terminal.cursor_blink, &units.cursor_blink);
         set(&mut terminal.text_blink, &units.text_blink);
         set(&mut terminal.scrollback_lines, &units.scrollback_lines);
+        set(
+            &mut terminal.key_mapping_profile,
+            &units.key_mapping_profile,
+        );
         if !units.word_delimiters.is_unset() {
             terminal.word_delimiters.clone_from(&units.word_delimiters);
         }

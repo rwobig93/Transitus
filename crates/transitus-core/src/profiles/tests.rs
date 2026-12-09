@@ -315,6 +315,36 @@ fn highlight_and_keepalive_profiles_are_guarded_over_the_terminal_settings() {
 }
 
 #[test]
+fn a_key_mapping_a_session_uses_is_guarded_and_moved_on_delete() {
+    let data = Data::new();
+    let mut mappings = data.profiles::<KeyMappingProfile>();
+    let used = add(&mappings, "used");
+    let other = add(&mappings, "other");
+    let user = terminal_session(
+        "router",
+        TerminalSettings {
+            key_mapping_profile: Some(ProfileChoice::Use(used.id)),
+            ..TerminalSettings::default()
+        },
+    );
+    data.save(&user);
+
+    assert!(matches!(
+        mappings.store.delete(used.id, None),
+        Err(DeleteError::Referenced(_))
+    ));
+    mappings
+        .delete(used.id, Some(Some(other.id)))
+        .expect("move");
+    assert_eq!(
+        data.session(&user).terminal.key_mapping_profile,
+        Some(ProfileChoice::Use(other.id))
+    );
+    mappings.delete(other.id, Some(None)).expect("unset");
+    assert_eq!(data.session(&user).terminal.key_mapping_profile, None);
+}
+
+#[test]
 fn a_bar_is_used_by_the_sessions_that_override_to_it_and_reassigned_there() {
     let data = Data::new();
     let bars = data.profiles::<ButtonBar>();
@@ -446,6 +476,7 @@ fn the_color_highlight_keepalive_and_algorithm_profiles_have_no_default_of_their
     none_of_its_own::<HighlightProfile>(&data);
     none_of_its_own::<KeepaliveProfile>(&data);
     none_of_its_own::<SshConfigProfile>(&data);
+    none_of_its_own::<KeyMappingProfile>(&data);
     const { assert!(Profiles::<ButtonBar>::KEEPS_DEFAULT) };
     const { assert!(Profiles::<SshProtocolProfile>::KEEPS_DEFAULT) };
     assert!(ButtonBar::DEFAULT_IN.is_empty());
@@ -489,6 +520,7 @@ fn the_default_of_a_kind_is_in_the_protocols_whose_profiles_have_its_unit() {
     let terminal = protocols(|profile| profile.terminal().is_some());
     assert_eq!(ColorProfile::DEFAULT_IN, terminal.as_slice());
     assert_eq!(HighlightProfile::DEFAULT_IN, terminal.as_slice());
+    assert_eq!(KeyMappingProfile::DEFAULT_IN, terminal.as_slice());
     assert_eq!(
         KeepaliveProfile::DEFAULT_IN,
         protocols(|profile| profile.keepalive().is_some()).as_slice()

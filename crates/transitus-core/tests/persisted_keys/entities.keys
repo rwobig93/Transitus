@@ -116,6 +116,7 @@ profiles/protocol/local-shell: terminal.confirm_multiline_paste
 profiles/protocol/local-shell: terminal.copy_on_select
 profiles/protocol/local-shell: terminal.cursor_blink
 profiles/protocol/local-shell: terminal.highlight_profile
+profiles/protocol/local-shell: terminal.key_mapping_profile
 profiles/protocol/local-shell: terminal.logging
 profiles/protocol/local-shell: terminal.scrollback_lines
 profiles/protocol/local-shell: terminal.text_blink
@@ -203,6 +204,7 @@ profiles/protocol/serial: terminal.confirm_multiline_paste
 profiles/protocol/serial: terminal.copy_on_select
 profiles/protocol/serial: terminal.cursor_blink
 profiles/protocol/serial: terminal.highlight_profile
+profiles/protocol/serial: terminal.key_mapping_profile
 profiles/protocol/serial: terminal.logging
 profiles/protocol/serial: terminal.scrollback_lines
 profiles/protocol/serial: terminal.text_blink
@@ -269,6 +271,7 @@ profiles/protocol/ssh: terminal.confirm_multiline_paste
 profiles/protocol/ssh: terminal.copy_on_select
 profiles/protocol/ssh: terminal.cursor_blink
 profiles/protocol/ssh: terminal.highlight_profile
+profiles/protocol/ssh: terminal.key_mapping_profile
 profiles/protocol/ssh: terminal.logging
 profiles/protocol/ssh: terminal.scrollback_lines
 profiles/protocol/ssh: terminal.text_blink
@@ -303,6 +306,7 @@ profiles/protocol/telnet: terminal.confirm_multiline_paste
 profiles/protocol/telnet: terminal.copy_on_select
 profiles/protocol/telnet: terminal.cursor_blink
 profiles/protocol/telnet: terminal.highlight_profile
+profiles/protocol/telnet: terminal.key_mapping_profile
 profiles/protocol/telnet: terminal.logging
 profiles/protocol/telnet: terminal.scrollback_lines
 profiles/protocol/telnet: terminal.text_blink
@@ -451,6 +455,7 @@ sessions: terminal.cursor_blink
 sessions: terminal.font_size
 sessions: terminal.highlight_profile
 sessions: terminal.keepalive_profile
+sessions: terminal.key_mapping_profile
 sessions: terminal.letter_spacing
 sessions: terminal.line_height
 sessions: terminal.logging

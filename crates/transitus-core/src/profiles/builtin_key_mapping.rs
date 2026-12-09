@@ -127,6 +127,7 @@ mod tests {
 
     #[test]
     fn default_binds_nothing() {
+        assert_eq!(id_of("default"), Some(KeyMappingProfileId::BUILTIN_DEFAULT));
         let profile = get(id_of("default").unwrap()).unwrap();
         assert_eq!(profile.name, "Default");
         assert!(profile.bindings.is_empty());

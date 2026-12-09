@@ -286,8 +286,6 @@ pub const CONNECT_BAR_RESIZE_NAME: &str =
 /// Shown in a session's properties window while the session has open tabs.
 pub const SESSION_PROPERTIES_LIVE_TABS: &str = "Open tabs keep their settings until Reconnect";
 
-/// The heading of the section that sets script parameter defaults for a session or profile.
-pub const EDITOR_SCRIPT_PARAMS: &str = "Script parameters";
 /// Explains the section in a session's editor.
 pub const EDITOR_SCRIPT_PARAMS_SESSION_NOTE: &str = "Default values for the parameters of scripts that run on this session. A value here replaces the script's own default; Use default goes back to it";
 /// Explains the section in a protocol profile's editor.

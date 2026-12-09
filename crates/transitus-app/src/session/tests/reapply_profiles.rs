@@ -1,6 +1,7 @@
-//! Saving, deleting or changing the default of a protocol, color or highlight profile reaches the
-//! terminal tabs that are already open: colors, highlight rules, input options and tab titles
-//! follow, connection units wait for the next connect, and nothing reconnects.
+//! Saving, deleting or changing the default of a protocol, color, highlight or key mapping
+//! profile reaches the terminal tabs that are already open: colors, highlight rules, input
+//! options (the key map included) and tab titles follow, connection units wait for the next
+//! connect, and nothing reconnects.
 
 use std::path::Path;
 
@@ -730,5 +731,70 @@ fn a_quick_connect_keeps_its_zoom_on_the_tab_and_schedules_no_write() {
             .expect("terminal")
             .zoom()
             .is_some()
+    );
+}
+
+#[test]
+fn the_key_mapping_a_session_resolves_to_reaches_new_and_open_tabs() {
+    use transitus_core::model::{
+        ChordKey, KeyBinding, KeyChord, KeyMappingProfile, KeyMappingProfileId,
+    };
+    use transitus_core::profiles::builtin_key_mapping::{get, id_of};
+
+    use crate::widgets::terminal::KeyMap;
+
+    let mut f = Recolour::new();
+    let gear = id_of("network-gear").expect("built-in");
+    let gear_map = KeyMap::of(get(gear).expect("built-in"));
+    let mut own = telnet_session("switch");
+    own.terminal.key_mapping_profile = Some(ProfileChoice::Use(gear));
+    let mut off = ssh_session("off");
+    off.terminal.key_mapping_profile = Some(ProfileChoice::Off);
+    let owner = f.open_saved(&own);
+    let without = f.open_saved(&off);
+    let inheriting = f.open_saved(&ssh_session("router"));
+    let quick = f.open(quick_in(f.dir.path(), QuickProtocol::Telnet, "box.lan"));
+    assert_eq!(*input_of(&mut f, owner).key_map, gear_map);
+    assert!(!gear_map.is_empty());
+    for tab in [without, inheriting, quick] {
+        assert!(
+            input_of(&mut f, tab).key_map.is_empty(),
+            "no mapping, or the built-in Default, binds nothing"
+        );
+    }
+
+    let mapping = KeyMappingProfile {
+        id: KeyMappingProfileId::random(),
+        name: "Lab".into(),
+        bindings: vec![KeyBinding::send(
+            KeyChord::plain(ChordKey::F(5)),
+            "reload\r",
+        )],
+        schema_version: KeyMappingProfile::SCHEMA_VERSION,
+    };
+    store_profile(f.dir.path(), &mapping, false);
+    let mut profile = SshProtocolProfile::empty("Lab".into());
+    profile.terminal.key_mapping_profile = Some(ProfileChoice::Use(mapping.id));
+    store_profile(f.dir.path(), &profile, true);
+    f.reapply();
+    let lab_map = KeyMap::of(&mapping);
+    assert_eq!(*input_of(&mut f, inheriting).key_map, lab_map);
+    assert_eq!(
+        *input_of(&mut f, owner).key_map,
+        gear_map,
+        "its own mapping"
+    );
+    assert!(input_of(&mut f, without).key_map.is_empty(), "its own Off");
+    assert!(input_of(&mut f, quick).key_map.is_empty(), "not an SSH tab");
+    let later = f.open_saved(&ssh_session("core"));
+    assert_eq!(*input_of(&mut f, later).key_map, lab_map);
+
+    let mut gone = ssh_session("edge");
+    gone.terminal.key_mapping_profile = Some(ProfileChoice::Use(KeyMappingProfileId::random()));
+    let edge = f.open_saved(&gone);
+    assert_eq!(
+        *input_of(&mut f, edge).key_map,
+        lab_map,
+        "a mapping that is gone is replaced by the default profile's"
     );
 }

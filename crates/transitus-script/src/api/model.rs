@@ -161,6 +161,7 @@ pub enum ProfileKind {
     Color,
     Highlight,
     Keepalive,
+    KeyMapping,
     SshConfig,
     ButtonBar,
     /// The settings of SSH terminal sessions.
@@ -190,6 +191,7 @@ impl ProfileKind {
             Self::Color => "color",
             Self::Highlight => "highlight",
             Self::Keepalive => "keepalive",
+            Self::KeyMapping => "key_mapping",
             Self::SshConfig => "ssh_config",
             Self::ButtonBar => "button_bar",
             Self::ProtocolSsh => "protocol_ssh",
@@ -228,6 +230,7 @@ pub enum Profile {
     Color(domain::ColorProfile),
     Highlight(domain::HighlightProfile),
     Keepalive(domain::KeepaliveProfile),
+    KeyMapping(domain::KeyMappingProfile),
     SshConfig(domain::SshConfigProfile),
     ButtonBar(domain::ButtonBar),
     ProtocolSsh(domain::SshProtocolProfile),
@@ -247,6 +250,7 @@ impl Profile {
             Self::Color(_) => ProfileKind::Color,
             Self::Highlight(_) => ProfileKind::Highlight,
             Self::Keepalive(_) => ProfileKind::Keepalive,
+            Self::KeyMapping(_) => ProfileKind::KeyMapping,
             Self::SshConfig(_) => ProfileKind::SshConfig,
             Self::ButtonBar(_) => ProfileKind::ButtonBar,
             Self::ProtocolSsh(_) => ProfileKind::ProtocolSsh,
@@ -279,6 +283,10 @@ impl NewProfile {
             (
                 "keepalive",
                 domain::KeepaliveProfile::json_schema(generator),
+            ),
+            (
+                "key_mapping",
+                domain::KeyMappingProfile::json_schema(generator),
             ),
             (
                 "ssh_config",

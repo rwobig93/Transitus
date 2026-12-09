@@ -439,6 +439,7 @@ export type ExportCategory =
 	| "color_profiles"
 	| "highlight_profiles"
 	| "keepalive_profiles"
+	| "key_mapping_profiles"
 	| "ssh_config_profiles"
 	| "protocol_profiles"
 	| "button_bars"
@@ -863,6 +864,28 @@ export interface KeepaliveSettings {
 	keepalive_profile: KeepaliveProfileChoice;
 }
 
+/** What a bound key does instead of its usual encoding. */
+export type KeyAction = Record<string, string> | "ignore";
+
+/** One entry of a [`KeyMappingProfile`]. */
+export interface KeyBinding {
+	action: KeyAction;
+	chord: KeyChord;
+}
+
+/** A key plus modifiers, written `Ctrl+Alt+Shift+Key` (modifiers in that order, each at most once). Stored as that text. */
+export type KeyChord = string;
+
+/** Replaces what some keys send to the terminal: a chord with no binding keeps its usual encoding, so an empty profile changes nothing. */
+export interface KeyMappingProfile {
+	bindings: KeyBinding[];
+	id: string;
+	name: string;
+	schema_version: number;
+}
+
+export type KeyMappingProfileChoice = "off" | string;
+
 /** How one knock reaches the server. */
 export type KnockProtocol =
 	/** A connection attempt, abandoned after [`KNOCK_TCP_WAIT`]. */
@@ -936,6 +959,7 @@ export type NewProfile =
 	| { background: Rgb; cursor: Rgb; foreground: Rgb; id?: string; kind: "color"; name: string; palette: Rgb[]; schema_version?: number }
 	| { id?: string; kind: "highlight"; name: string; rules: HighlightRule[]; schema_version?: number }
 	| { custom?: CustomKeepalive | null; id?: string; kind: "keepalive"; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version?: number; tcp_keepalive?: Duration | null }
+	| { bindings: KeyBinding[]; id?: string; kind: "key_mapping"; name: string; schema_version?: number }
 	| { allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id?: string; kex: string[]; kind: "ssh_config"; macs: string[]; name: string; schema_version?: number }
 	| { buttons: Button[]; id?: string; kind: "button_bar"; name: string; schema_version?: number }
 	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
@@ -975,6 +999,7 @@ export type Profile =
 	| { kind: "color"; background: Rgb; cursor: Rgb; foreground: Rgb; id: string; name: string; palette: Rgb[]; schema_version: number }
 	| { kind: "highlight"; id: string; name: string; rules: HighlightRule[]; schema_version: number }
 	| { kind: "keepalive"; custom?: CustomKeepalive | null; id: string; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version: number; tcp_keepalive?: Duration | null }
+	| { kind: "key_mapping"; bindings: KeyBinding[]; id: string; name: string; schema_version: number }
 	| { kind: "ssh_config"; allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id: string; kex: string[]; macs: string[]; name: string; schema_version: number }
 	| { kind: "button_bar"; buttons: Button[]; id: string; name: string; schema_version: number }
 	| { kind: "protocol_ssh"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
@@ -1001,6 +1026,7 @@ export type ProfileKind =
 	| "color"
 	| "highlight"
 	| "keepalive"
+	| "key_mapping"
 	| "ssh_config"
 	| "button_bar"
 	/** The settings of SSH terminal sessions. */
@@ -1947,6 +1973,8 @@ export interface TerminalGroupSettings {
 	/** The cursor blinks while it is a blinking shape. */
 	cursor_blink: boolean;
 	highlight_profile: HighlightProfileChoice;
+	/** The key mapping that replaces what some keys send; a key it does not bind keeps its usual encoding. */
+	key_mapping_profile: KeyMappingProfileChoice;
 	logging: SessionLogging;
 	/** Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]). */
 	scrollback_lines: number;
@@ -1965,6 +1993,8 @@ export interface TerminalOverrides {
 	/** The cursor blinks while it is a blinking shape. */
 	cursor_blink?: boolean | null;
 	highlight_profile?: HighlightProfileChoice | null;
+	/** The key mapping that replaces what some keys send; a key it does not bind keeps its usual encoding. */
+	key_mapping_profile?: KeyMappingProfileChoice | null;
 	logging?: SessionLogging;
 	/** Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]). */
 	scrollback_lines?: number | null;

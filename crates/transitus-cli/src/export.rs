@@ -176,6 +176,10 @@ impl Counts {
                 entities.keepalive_profiles.len(),
             ),
             (
+                ItemKind::KeyMappingProfile,
+                entities.key_mapping_profiles.len(),
+            ),
+            (
                 ItemKind::SshConfigProfile,
                 entities.ssh_config_profiles.len(),
             ),
@@ -238,6 +242,10 @@ impl Chosen<'_> {
             keepalive_profiles: self.pick(
                 ExportCategory::KeepaliveProfiles,
                 everything.keepalive_profiles,
+            ),
+            key_mapping_profiles: self.pick(
+                ExportCategory::KeyMappingProfiles,
+                everything.key_mapping_profiles,
             ),
             ssh_config_profiles: self.pick(
                 ExportCategory::SshConfigProfiles,
@@ -384,6 +392,7 @@ impl From<ApiExportCategory> for ExportCategory {
             ApiExportCategory::ColorProfiles => Self::ColorProfiles,
             ApiExportCategory::HighlightProfiles => Self::HighlightProfiles,
             ApiExportCategory::KeepaliveProfiles => Self::KeepaliveProfiles,
+            ApiExportCategory::KeyMappingProfiles => Self::KeyMappingProfiles,
             ApiExportCategory::SshConfigProfiles => Self::SshConfigProfiles,
             ApiExportCategory::ProtocolProfiles => Self::ProtocolProfiles,
             ApiExportCategory::ButtonBars => Self::ButtonBars,

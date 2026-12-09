@@ -211,6 +211,10 @@ fn a_tagged_union_of_structs_carries_each_structs_fields_after_the_tag() {
     }
     let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
     assert!(ts.contains("{ kind: \"keepalive\"; custom?:"), "{ts}");
+    assert!(
+        ts.contains("kind: \"key_mapping\"; bindings: KeyBinding[]"),
+        "{ts}"
+    );
 }
 
 #[test]

@@ -468,7 +468,7 @@ class EventTabClosed(TypedDict):
 Event: TypeAlias = EventSessionCreated | EventSessionUpdated | EventSessionDeleted | EventFolderCreated | EventFolderUpdated | EventFolderDeleted | EventProfileChanged | EventProfileDefaultChanged | EventTabOpened | EventTabStateChanged | EventTabClosed
 
 # A group of items an export file holds, which `export.write` and `import.apply` can be limited to. Items an exported item uses come along, so a file with only `folders_and_sessions` still holds the profiles those sessions name.
-ExportCategory: TypeAlias = Literal["color_profiles", "highlight_profiles", "keepalive_profiles", "ssh_config_profiles", "protocol_profiles", "button_bars", "broadcast_groups"] | Literal["folders_and_sessions"] | Literal["bar_assignments"] | Literal["settings"]
+ExportCategory: TypeAlias = Literal["color_profiles", "highlight_profiles", "keepalive_profiles", "key_mapping_profiles", "ssh_config_profiles", "protocol_profiles", "button_bars", "broadcast_groups"] | Literal["folders_and_sessions"] | Literal["bar_assignments"] | Literal["settings"]
 
 class ExportCount(TypedDict):
 	"""How many items of one kind a written export holds."""
@@ -847,6 +847,28 @@ class KeepaliveSettings(TypedDict):
 
 	keepalive_profile: KeepaliveProfileChoice
 
+# What a bound key does instead of its usual encoding.
+KeyAction: TypeAlias = dict[str, str] | Literal["ignore"]
+
+class KeyBinding(TypedDict):
+	"""One entry of a [`KeyMappingProfile`]."""
+
+	action: KeyAction
+	chord: KeyChord
+
+# A key plus modifiers, written `Ctrl+Alt+Shift+Key` (modifiers in that order, each at most once). Stored as that text.
+KeyChord: TypeAlias = str
+
+class KeyMappingProfile(TypedDict):
+	"""Replaces what some keys send to the terminal: a chord with no binding keeps its usual encoding, so an empty profile changes nothing."""
+
+	bindings: list[KeyBinding]
+	id: str
+	name: str
+	schema_version: int
+
+KeyMappingProfileChoice: TypeAlias = Literal["off"] | str
+
 # How one knock reaches the server.
 KnockProtocol: TypeAlias = Literal["tcp", "udp"]
 
@@ -935,6 +957,13 @@ class NewProfileKeepalive(TypedDict):
 	"""Unanswered protocol probes in a row after which the session ends; `0` never ends it and none follows the Settings value."""
 	schema_version: NotRequired[int]
 	tcp_keepalive: NotRequired[Duration | None]
+
+class NewProfileKeyMapping(TypedDict):
+	bindings: list[KeyBinding]
+	id: NotRequired[str]
+	kind: Literal["key_mapping"]
+	name: str
+	schema_version: NotRequired[int]
 
 class NewProfileSshConfig(TypedDict):
 	allow_legacy: bool
@@ -1093,7 +1122,7 @@ class NewProfileProtocolLocalShell(TypedDict):
 	typography: NotRequired[TypographyOverrides]
 
 # A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
-NewProfile: TypeAlias = NewProfileColor | NewProfileHighlight | NewProfileKeepalive | NewProfileSshConfig | NewProfileButtonBar | NewProfileProtocolSsh | NewProfileProtocolSftp | NewProfileProtocolScp | NewProfileProtocolTelnet | NewProfileProtocolSerial | NewProfileProtocolRdp | NewProfileProtocolVnc | NewProfileProtocolFtp | NewProfileProtocolLocalShell
+NewProfile: TypeAlias = NewProfileColor | NewProfileHighlight | NewProfileKeepalive | NewProfileKeyMapping | NewProfileSshConfig | NewProfileButtonBar | NewProfileProtocolSsh | NewProfileProtocolSftp | NewProfileProtocolScp | NewProfileProtocolTelnet | NewProfileProtocolSerial | NewProfileProtocolRdp | NewProfileProtocolVnc | NewProfileProtocolFtp | NewProfileProtocolLocalShell
 
 class NoParams(TypedDict):
 	"""Parameters of a method that takes none."""
@@ -1170,6 +1199,13 @@ class ProfileKeepalive(TypedDict):
 	"""Unanswered protocol probes in a row after which the session ends; `0` never ends it and none follows the Settings value."""
 	schema_version: int
 	tcp_keepalive: NotRequired[Duration | None]
+
+class ProfileKeyMapping(TypedDict):
+	kind: Literal["key_mapping"]
+	bindings: list[KeyBinding]
+	id: str
+	name: str
+	schema_version: int
 
 class ProfileSshConfig(TypedDict):
 	kind: Literal["ssh_config"]
@@ -1328,7 +1364,7 @@ class ProfileProtocolLocalShell(TypedDict):
 	typography: NotRequired[TypographyOverrides]
 
 # A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
-Profile: TypeAlias = ProfileColor | ProfileHighlight | ProfileKeepalive | ProfileSshConfig | ProfileButtonBar | ProfileProtocolSsh | ProfileProtocolSftp | ProfileProtocolScp | ProfileProtocolTelnet | ProfileProtocolSerial | ProfileProtocolRdp | ProfileProtocolVnc | ProfileProtocolFtp | ProfileProtocolLocalShell
+Profile: TypeAlias = ProfileColor | ProfileHighlight | ProfileKeepalive | ProfileKeyMapping | ProfileSshConfig | ProfileButtonBar | ProfileProtocolSsh | ProfileProtocolSftp | ProfileProtocolScp | ProfileProtocolTelnet | ProfileProtocolSerial | ProfileProtocolRdp | ProfileProtocolVnc | ProfileProtocolFtp | ProfileProtocolLocalShell
 
 class ProfileDeleted(TypedDict):
 	"""What deleting a profile did to the sessions that used it."""
@@ -1340,7 +1376,7 @@ class ProfileDeleted(TypedDict):
 ProfileId: TypeAlias = str
 
 # The profile types: the ones a session can refer to, button bars and the protocol profiles.
-ProfileKind: TypeAlias = Literal["color", "highlight", "keepalive", "ssh_config", "button_bar"] | Literal["protocol_ssh"] | Literal["protocol_sftp"] | Literal["protocol_scp"] | Literal["protocol_telnet"] | Literal["protocol_serial"] | Literal["protocol_rdp"] | Literal["protocol_vnc"] | Literal["protocol_ftp"] | Literal["protocol_local_shell"]
+ProfileKind: TypeAlias = Literal["color", "highlight", "keepalive", "key_mapping", "ssh_config", "button_bar"] | Literal["protocol_ssh"] | Literal["protocol_sftp"] | Literal["protocol_scp"] | Literal["protocol_telnet"] | Literal["protocol_serial"] | Literal["protocol_rdp"] | Literal["protocol_vnc"] | Literal["protocol_ftp"] | Literal["protocol_local_shell"]
 
 # The protocol a profile kind serves.
 ProfileProtocol: TypeAlias = Literal["ssh", "sftp", "scp", "telnet", "serial", "rdp", "vnc"] | Literal["ftp"] | Literal["local-shell"]
@@ -2363,6 +2399,8 @@ class TerminalGroupSettings(TypedDict):
 	cursor_blink: bool
 	"""The cursor blinks while it is a blinking shape."""
 	highlight_profile: HighlightProfileChoice
+	key_mapping_profile: KeyMappingProfileChoice
+	"""The key mapping that replaces what some keys send; a key it does not bind keeps its usual encoding."""
 	logging: SessionLogging
 	scrollback_lines: int
 	"""Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`])."""
@@ -2381,6 +2419,8 @@ class TerminalOverrides(TypedDict):
 	cursor_blink: NotRequired[bool | None]
 	"""The cursor blinks while it is a blinking shape."""
 	highlight_profile: NotRequired[HighlightProfileChoice | None]
+	key_mapping_profile: NotRequired[KeyMappingProfileChoice | None]
+	"""The key mapping that replaces what some keys send; a key it does not bind keeps its usual encoding."""
 	logging: NotRequired[SessionLogging]
 	scrollback_lines: NotRequired[int | None]
 	"""Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`])."""

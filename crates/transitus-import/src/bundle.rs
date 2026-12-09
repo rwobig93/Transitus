@@ -6,11 +6,12 @@ use transitus_core::button_bar::{BarAssignments, ButtonAction};
 use transitus_core::model::{
     AlgorithmChoice, BroadcastGroup, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId,
     CredentialChoice, CredentialRef, Folder, FtpProtocolProfile, GatewayCredential,
-    HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId,
-    LocalShellProtocolProfile, ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice,
-    ProxyRef, RdpProtocolProfile, ScpProtocolProfile, ScriptIdentity, SerialProtocolProfile,
-    Session, SessionId, SftpProtocolProfile, SshConfigProfile, SshConfigProfileId,
-    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, KeyMappingProfile,
+    KeyMappingProfileId, LocalShellProtocolProfile, ProfileChoice, ProfileProtocol,
+    ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile, ScpProtocolProfile,
+    ScriptIdentity, SerialProtocolProfile, Session, SessionId, SftpProtocolProfile,
+    SshConfigProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile,
+    VncProtocolProfile,
 };
 use transitus_core::profiles::ProfileKind;
 use transitus_core::profiles::protocol::ProtocolDefaults;
@@ -39,6 +40,7 @@ pub enum ItemKind {
     ColorProfile,
     HighlightProfile,
     KeepaliveProfile,
+    KeyMappingProfile,
     SshConfigProfile,
     ProtocolProfile,
     ButtonBar,
@@ -60,6 +62,7 @@ impl fmt::Display for ItemKind {
             Self::ColorProfile => "color profile",
             Self::HighlightProfile => "highlight profile",
             Self::KeepaliveProfile => "keepalive profile",
+            Self::KeyMappingProfile => "key mapping profile",
             Self::SshConfigProfile => "SSH config profile",
             Self::ProtocolProfile => "protocol profile",
             Self::ButtonBar => "button bar",
@@ -115,6 +118,10 @@ pub struct Entities {
     pub color_profiles: Vec<ColorProfile>,
     pub highlight_profiles: Vec<HighlightProfile>,
     pub keepalive_profiles: Vec<KeepaliveProfile>,
+    // Written only when present, so a bundle without key mappings is byte for byte what builds
+    // before key mapping profiles write; a build without this key refuses a bundle that has it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_mapping_profiles: Vec<KeyMappingProfile>,
     pub ssh_config_profiles: Vec<SshConfigProfile>,
     pub button_bars: Vec<ButtonBar>,
     // The protocol profile kinds and the default pointers are written only when present, so a
@@ -468,6 +475,12 @@ impl_entity!(
     profile
 );
 impl_entity!(
+    KeyMappingProfile,
+    KeyMappingProfile,
+    key_mapping_profiles,
+    profile
+);
+impl_entity!(
     SshConfigProfile,
     SshConfigProfile,
     ssh_config_profiles,
@@ -505,6 +518,7 @@ impl Entities {
         visitor.visit::<ColorProfile>()?;
         visitor.visit::<HighlightProfile>()?;
         visitor.visit::<KeepaliveProfile>()?;
+        visitor.visit::<KeyMappingProfile>()?;
         macro_rules! visit_protocol_kinds {
             ($($field:ident: $ty:ident = $protocol:ident,)*) => {
                 $(visitor.visit::<$ty>()?;)*
@@ -578,6 +592,7 @@ impl Entities {
         renames.rename_all(&mut self.color_profiles);
         renames.rename_all(&mut self.highlight_profiles);
         renames.rename_all(&mut self.keepalive_profiles);
+        renames.rename_all(&mut self.key_mapping_profiles);
         renames.rename_all(&mut self.ssh_config_profiles);
         renames.rename_all(&mut self.button_bars);
         renames.rename_all(&mut self.broadcast_groups);
@@ -603,6 +618,7 @@ impl Entities {
             renames.remap_choice(&mut session.terminal.color_profile);
             renames.remap_choice(&mut session.terminal.highlight_profile);
             renames.remap_choice(&mut session.terminal.keepalive_profile);
+            renames.remap_choice(&mut session.terminal.key_mapping_profile);
             if let Some(ssh) = session.protocol.ssh_mut()
                 && let Some(SshConfigProfileId(profile)) = &mut ssh.algorithm_profile
             {
@@ -618,6 +634,7 @@ impl Entities {
             if let Some(terminal) = profile.terminal_mut() {
                 renames.remap_choice(&mut terminal.color_profile);
                 renames.remap_choice(&mut terminal.highlight_profile);
+                renames.remap_choice(&mut terminal.key_mapping_profile);
             }
             if let Some(keepalive) = profile.keepalive_mut() {
                 renames.remap_choice(&mut keepalive.keepalive);
@@ -714,7 +731,7 @@ impl Renames {
     }
 }
 
-/// A profile id a unit can hold, so one remap serves the color, highlight and keepalive units.
+/// A profile id a unit can hold, so one remap serves the color, highlight, keepalive and key mapping units.
 trait UnitProfile {
     const KIND: ItemKind;
 
@@ -736,7 +753,8 @@ macro_rules! unit_profiles {
 unit_profiles!(
     ColorProfileId => ColorProfile,
     HighlightProfileId => HighlightProfile,
-    KeepaliveProfileId => KeepaliveProfile
+    KeepaliveProfileId => KeepaliveProfile,
+    KeyMappingProfileId => KeyMappingProfile
 );
 
 struct Validator<'a> {

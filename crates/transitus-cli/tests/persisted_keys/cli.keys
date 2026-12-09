@@ -24,6 +24,7 @@ transitus-cli export category=color-profiles
 transitus-cli export category=folders-and-sessions
 transitus-cli export category=highlight-profiles
 transitus-cli export category=keepalive-profiles
+transitus-cli export category=key-mapping-profiles
 transitus-cli export category=protocol-profiles
 transitus-cli export category=settings
 transitus-cli export category=ssh-config-profiles

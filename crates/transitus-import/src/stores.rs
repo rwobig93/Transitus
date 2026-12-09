@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use transitus_core::button_bar::BarAssignments;
 use transitus_core::model::{
     BroadcastGroup, ButtonBar, ColorProfile, Folder, FtpProtocolProfile, HighlightProfile,
-    KeepaliveProfile, LocalShellProtocolProfile, ProfileProtocol, ProtocolProfileId,
-    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SftpProtocolProfile,
-    SshConfigProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    KeepaliveProfile, KeyMappingProfile, LocalShellProtocolProfile, ProfileProtocol,
+    ProtocolProfileId, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session,
+    SftpProtocolProfile, SshConfigProfile, SshProtocolProfile, TelnetProtocolProfile,
+    VncProtocolProfile,
 };
 use transitus_core::profiles::DefaultFor;
 use transitus_core::profiles::protocol::{ProtocolDefaultsStore, ProtocolKind};
@@ -26,6 +27,7 @@ macro_rules! define_stores {
             pub(crate) color_profiles: TypedStore<ColorProfile>,
             pub(crate) highlight_profiles: TypedStore<HighlightProfile>,
             pub(crate) keepalive_profiles: TypedStore<KeepaliveProfile>,
+            pub(crate) key_mapping_profiles: TypedStore<KeyMappingProfile>,
             pub(crate) ssh_config_profiles: TypedStore<SshConfigProfile>,
             pub(crate) button_bars: TypedStore<ButtonBar>,
             pub(crate) broadcast_groups: TypedStore<BroadcastGroup>,
@@ -45,6 +47,7 @@ macro_rules! define_stores {
                     color_profiles: TypedStore::open(data_root, max_backups)?,
                     highlight_profiles: TypedStore::open(data_root, max_backups)?,
                     keepalive_profiles: TypedStore::open(data_root, max_backups)?,
+                    key_mapping_profiles: TypedStore::open(data_root, max_backups)?,
                     ssh_config_profiles: TypedStore::open(data_root, max_backups)?,
                     button_bars: TypedStore::open(data_root, max_backups)?,
                     broadcast_groups: TypedStore::open(data_root, max_backups)?,

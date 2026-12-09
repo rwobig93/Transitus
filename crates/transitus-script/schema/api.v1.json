@@ -1744,6 +1744,7 @@
             "color_profiles",
             "highlight_profiles",
             "keepalive_profiles",
+            "key_mapping_profiles",
             "ssh_config_profiles",
             "protocol_profiles",
             "button_bars",
@@ -3161,6 +3162,83 @@
       ],
       "type": "object"
     },
+    "KeyAction": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        {
+          "const": "ignore",
+          "type": "string"
+        }
+      ],
+      "description": "What a bound key does instead of its usual encoding."
+    },
+    "KeyBinding": {
+      "description": "One entry of a [`KeyMappingProfile`].",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/KeyAction"
+        },
+        "chord": {
+          "$ref": "#/$defs/KeyChord"
+        }
+      },
+      "required": [
+        "chord",
+        "action"
+      ],
+      "type": "object"
+    },
+    "KeyChord": {
+      "description": "A key plus modifiers, written `Ctrl+Alt+Shift+Key` (modifiers in that order, each at most\nonce). Stored as that text.",
+      "type": "string"
+    },
+    "KeyMappingProfile": {
+      "description": "Replaces what some keys send to the terminal: a chord with no binding keeps its usual\nencoding, so an empty profile changes nothing.",
+      "properties": {
+        "bindings": {
+          "items": {
+            "$ref": "#/$defs/KeyBinding"
+          },
+          "type": "array"
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "bindings",
+        "schema_version"
+      ],
+      "type": "object"
+    },
+    "KeyMappingProfileChoice": {
+      "anyOf": [
+        {
+          "const": "off",
+          "type": "string"
+        },
+        {
+          "format": "uuid",
+          "type": "string"
+        }
+      ]
+    },
     "KnockProtocol": {
       "description": "How one knock reaches the server.",
       "oneOf": [
@@ -3518,6 +3596,38 @@
           "required": [
             "kind",
             "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "bindings": {
+              "items": {
+                "$ref": "#/$defs/KeyBinding"
+              },
+              "type": "array"
+            },
+            "id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "kind": {
+              "const": "key_mapping",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "schema_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "bindings"
           ],
           "type": "object"
         },
@@ -4303,6 +4413,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/KeyMappingProfile",
+          "properties": {
+            "kind": {
+              "const": "key_mapping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/SshConfigProfile",
           "properties": {
             "kind": {
@@ -4475,6 +4598,7 @@
             "color",
             "highlight",
             "keepalive",
+            "key_mapping",
             "ssh_config",
             "button_bar"
           ],
@@ -7732,6 +7856,10 @@
         "highlight_profile": {
           "$ref": "#/$defs/HighlightProfileChoice"
         },
+        "key_mapping_profile": {
+          "$ref": "#/$defs/KeyMappingProfileChoice",
+          "description": "The key mapping that replaces what some keys send; a key it does not bind keeps its\nusual encoding."
+        },
         "logging": {
           "$ref": "#/$defs/SessionLogging"
         },
@@ -7760,7 +7888,8 @@
         "cursor_blink",
         "text_blink",
         "scrollback_lines",
-        "word_delimiters"
+        "word_delimiters",
+        "key_mapping_profile"
       ],
       "type": "object"
     },
@@ -7811,6 +7940,17 @@
               "type": "null"
             }
           ]
+        },
+        "key_mapping_profile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyMappingProfileChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The key mapping that replaces what some keys send; a key it does not bind keeps its\nusual encoding."
         },
         "logging": {
           "$ref": "#/$defs/SessionLogging",

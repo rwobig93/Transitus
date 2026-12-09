@@ -682,6 +682,7 @@ impl ScriptImport {
             color_profiles,
             highlight_profiles,
             keepalive_profiles,
+            key_mapping_profiles,
             ssh_config_profiles,
             button_bars,
             ssh_protocol_profiles,
@@ -718,6 +719,9 @@ impl ScriptImport {
         }
         if left_out(ExportCategory::KeepaliveProfiles) {
             keepalive_profiles.clear();
+        }
+        if left_out(ExportCategory::KeyMappingProfiles) {
+            key_mapping_profiles.clear();
         }
         if left_out(ExportCategory::SshConfigProfiles) {
             ssh_config_profiles.clear();
@@ -816,6 +820,7 @@ impl ScriptImport {
                 ItemKind::ColorProfile
                     | ItemKind::HighlightProfile
                     | ItemKind::KeepaliveProfile
+                    | ItemKind::KeyMappingProfile
                     | ItemKind::ProtocolProfile
             )
         };

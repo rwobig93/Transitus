@@ -380,6 +380,7 @@
 ---| "color_profiles"
 ---| "highlight_profiles"
 ---| "keepalive_profiles"
+---| "key_mapping_profiles"
 ---| "ssh_config_profiles"
 ---| "protocol_profiles"
 ---| "button_bars"
@@ -676,6 +677,26 @@
 ---@class KeepaliveSettings
 ---@field keepalive_profile KeepaliveProfileChoice
 
+--- What a bound key does instead of its usual encoding.
+---@alias KeyAction table<string, string>|"ignore"
+
+--- One entry of a [`KeyMappingProfile`].
+---@class KeyBinding
+---@field action KeyAction
+---@field chord KeyChord
+
+--- A key plus modifiers, written `Ctrl+Alt+Shift+Key` (modifiers in that order, each at most once). Stored as that text.
+---@alias KeyChord string
+
+--- Replaces what some keys send to the terminal: a chord with no binding keeps its usual encoding, so an empty profile changes nothing.
+---@class KeyMappingProfile
+---@field bindings KeyBinding[]
+---@field id string
+---@field name string
+---@field schema_version integer
+
+---@alias KeyMappingProfileChoice "off"|string
+
 --- How one knock reaches the server.
 ---@alias KnockProtocol
 ---| "tcp" # A connection attempt, abandoned after [`KNOCK_TCP_WAIT`].
@@ -753,6 +774,13 @@
 ---@field protocol_keepalive_count_max? integer # Unanswered protocol probes in a row after which the session ends; `0` never ends it and none follows the Settings value.
 ---@field schema_version? integer
 ---@field tcp_keepalive? Duration
+
+---@class NewProfileKeyMapping
+---@field bindings KeyBinding[]
+---@field id? string
+---@field kind "key_mapping"
+---@field name string
+---@field schema_version? integer
 
 ---@class NewProfileSshConfig
 ---@field allow_legacy boolean
@@ -901,7 +929,7 @@
 ---@field typography? TypographyOverrides
 
 --- A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
----@alias NewProfile NewProfileColor|NewProfileHighlight|NewProfileKeepalive|NewProfileSshConfig|NewProfileButtonBar|NewProfileProtocolSsh|NewProfileProtocolSftp|NewProfileProtocolScp|NewProfileProtocolTelnet|NewProfileProtocolSerial|NewProfileProtocolRdp|NewProfileProtocolVnc|NewProfileProtocolFtp|NewProfileProtocolLocalShell
+---@alias NewProfile NewProfileColor|NewProfileHighlight|NewProfileKeepalive|NewProfileKeyMapping|NewProfileSshConfig|NewProfileButtonBar|NewProfileProtocolSsh|NewProfileProtocolSftp|NewProfileProtocolScp|NewProfileProtocolTelnet|NewProfileProtocolSerial|NewProfileProtocolRdp|NewProfileProtocolVnc|NewProfileProtocolFtp|NewProfileProtocolLocalShell
 
 --- Parameters of a method that takes none.
 ---@class NoParams
@@ -969,6 +997,13 @@
 ---@field protocol_keepalive_count_max? integer # Unanswered protocol probes in a row after which the session ends; `0` never ends it and none follows the Settings value.
 ---@field schema_version integer
 ---@field tcp_keepalive? Duration
+
+---@class ProfileKeyMapping
+---@field kind "key_mapping"
+---@field bindings KeyBinding[]
+---@field id string
+---@field name string
+---@field schema_version integer
 
 ---@class ProfileSshConfig
 ---@field kind "ssh_config"
@@ -1117,7 +1152,7 @@
 ---@field typography? TypographyOverrides
 
 --- A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
----@alias Profile ProfileColor|ProfileHighlight|ProfileKeepalive|ProfileSshConfig|ProfileButtonBar|ProfileProtocolSsh|ProfileProtocolSftp|ProfileProtocolScp|ProfileProtocolTelnet|ProfileProtocolSerial|ProfileProtocolRdp|ProfileProtocolVnc|ProfileProtocolFtp|ProfileProtocolLocalShell
+---@alias Profile ProfileColor|ProfileHighlight|ProfileKeepalive|ProfileKeyMapping|ProfileSshConfig|ProfileButtonBar|ProfileProtocolSsh|ProfileProtocolSftp|ProfileProtocolScp|ProfileProtocolTelnet|ProfileProtocolSerial|ProfileProtocolRdp|ProfileProtocolVnc|ProfileProtocolFtp|ProfileProtocolLocalShell
 
 --- What deleting a profile did to the sessions that used it.
 ---@class ProfileDeleted
@@ -1131,6 +1166,7 @@
 ---| "color"
 ---| "highlight"
 ---| "keepalive"
+---| "key_mapping"
 ---| "ssh_config"
 ---| "button_bar"
 ---| "protocol_ssh" # The settings of SSH terminal sessions.
@@ -1923,6 +1959,7 @@
 ---@field copy_on_select boolean
 ---@field cursor_blink boolean # The cursor blinks while it is a blinking shape.
 ---@field highlight_profile HighlightProfileChoice
+---@field key_mapping_profile KeyMappingProfileChoice # The key mapping that replaces what some keys send; a key it does not bind keeps its usual encoding.
 ---@field logging SessionLogging
 ---@field scrollback_lines integer # Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
 ---@field text_blink boolean # Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.
@@ -1936,6 +1973,7 @@
 ---@field copy_on_select? boolean
 ---@field cursor_blink? boolean # The cursor blinks while it is a blinking shape.
 ---@field highlight_profile? HighlightProfileChoice
+---@field key_mapping_profile? KeyMappingProfileChoice # The key mapping that replaces what some keys send; a key it does not bind keeps its usual encoding.
 ---@field logging? SessionLogging
 ---@field scrollback_lines? integer # Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
 ---@field text_blink? boolean # Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.

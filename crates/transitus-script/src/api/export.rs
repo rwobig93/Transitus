@@ -21,6 +21,7 @@ pub enum ExportCategory {
     ColorProfiles,
     HighlightProfiles,
     KeepaliveProfiles,
+    KeyMappingProfiles,
     SshConfigProfiles,
     ProtocolProfiles,
     ButtonBars,

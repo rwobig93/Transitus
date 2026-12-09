@@ -8,10 +8,10 @@ use std::collections::HashSet;
 use transitus_core::model::{
     AlgorithmChoice, ColorProfileId, ConnectThroughOverrides, CredentialChoice, CredentialRef,
     FtpProtocolProfile, GatewayCredential, HighlightProfileId, KeepaliveProfileId,
-    LocalShellProtocolProfile, LoginOverrides, PortForwardSpec, ProfileChoice, ProtocolProfile,
-    ProxyChoice, ProxyRef, RdpGatewayChoice, RdpOverrides, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfileId,
-    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    KeyMappingProfileId, LocalShellProtocolProfile, LoginOverrides, PortForwardSpec, ProfileChoice,
+    ProtocolProfile, ProxyChoice, ProxyRef, RdpGatewayChoice, RdpOverrides, RdpProtocolProfile,
+    ScpProtocolProfile, SerialProtocolProfile, Session, SessionId, SftpProtocolProfile,
+    SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 
 /// Calls `$callback!` with the (field, type, protocol) list of every kind, so a place that
@@ -161,13 +161,14 @@ profile_links! {
     LocalShellProtocolProfile { login: false, connect_through: false, forwards: false }
 }
 
-/// The color, highlight, keepalive and SSH algorithm profiles a session or a protocol profile
+/// The color, highlight, keepalive, key mapping and SSH algorithm profiles a session or a protocol profile
 /// names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProfileRefs {
     pub color: Option<ColorProfileId>,
     pub highlight: Option<HighlightProfileId>,
     pub keepalive: Option<KeepaliveProfileId>,
+    pub key_mapping: Option<KeyMappingProfileId>,
     pub algorithm: Option<SshConfigProfileId>,
 }
 
@@ -178,6 +179,7 @@ impl ProfileRefs {
             color: terminal.color_profile.and_then(ProfileChoice::id),
             highlight: terminal.highlight_profile.and_then(ProfileChoice::id),
             keepalive: terminal.keepalive_profile.and_then(ProfileChoice::id),
+            key_mapping: terminal.key_mapping_profile.and_then(ProfileChoice::id),
             algorithm: session.protocol.ssh().and_then(|ssh| ssh.algorithm_profile),
         }
     }
@@ -194,6 +196,9 @@ impl ProfileRefs {
             keepalive: profile
                 .keepalive()
                 .and_then(|k| k.keepalive)
+                .and_then(ProfileChoice::id),
+            key_mapping: terminal
+                .and_then(|t| t.key_mapping_profile)
                 .and_then(ProfileChoice::id),
             algorithm: profile
                 .ssh()

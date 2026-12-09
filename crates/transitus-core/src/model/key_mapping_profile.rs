@@ -105,6 +105,11 @@ pub struct ChordError(pub String);
 /// once). Stored as that text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(
+    feature = "jsonschema",
+    derive(schemars::JsonSchema),
+    schemars(with = "String")
+)]
 pub struct KeyChord {
     pub key: ChordKey,
     pub ctrl: bool,
@@ -180,9 +185,25 @@ impl From<KeyChord> for String {
     }
 }
 
+/// `KeyAction` as the JSON schema subset the API typings support: a one-entry object or `"ignore"`.
+#[cfg(feature = "jsonschema")]
+fn action_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [
+            { "type": "object", "additionalProperties": { "type": "string" } },
+            { "type": "string", "const": "ignore" }
+        ]
+    })
+}
+
 /// What a bound key does instead of its usual encoding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "jsonschema",
+    derive(schemars::JsonSchema),
+    schemars(schema_with = "action_schema")
+)]
 pub enum KeyAction {
     /// Sends these bytes, written in the raw send syntax (`{key:ctrl-h}`, `{key:esc}b`; see
     /// [`SendMode::encode_raw`]).
@@ -203,6 +224,7 @@ impl KeyAction {
 
 /// One entry of a [`KeyMappingProfile`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct KeyBinding {
     pub chord: KeyChord,
     pub action: KeyAction,
@@ -221,6 +243,7 @@ impl KeyBinding {
 /// Replaces what some keys send to the terminal: a chord with no binding keeps its usual
 /// encoding, so an empty profile changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct KeyMappingProfile {
     pub id: KeyMappingProfileId,
     pub name: String,

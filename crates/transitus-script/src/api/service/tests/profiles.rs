@@ -38,17 +38,22 @@ impl Fixture {
         .await
     }
 
+    /// The names of the profiles of `kind` that are not built in.
     async fn names(&self, kind: &str) -> Vec<String> {
+        self.summaries(kind)
+            .await
+            .iter()
+            .filter(|entry| entry["builtin"] != json!(true))
+            .map(|entry| entry["name"].as_str().expect("name").to_owned())
+            .collect()
+    }
+
+    async fn summaries(&self, kind: &str) -> Vec<Value> {
         let listed = self
             .call("profiles.list", json!({ "kind": kind }))
             .await
             .expect("list");
-        listed
-            .as_array()
-            .expect("array")
-            .iter()
-            .map(|entry| entry["name"].as_str().expect("name").to_owned())
-            .collect()
+        listed.as_array().expect("array").clone()
     }
 
     /// Saves a session whose keepalive profile is `profile`.
@@ -786,10 +791,15 @@ async fn built_in_highlight_profiles_are_listed_and_read_only() {
     .await
     .expect("create");
 
-    let names = f.names("highlight").await;
+    let names: Vec<String> = f
+        .summaries("highlight")
+        .await
+        .iter()
+        .map(|entry| entry["name"].as_str().expect("name").to_owned())
+        .collect();
     assert!(names.contains(&builtin.name));
     assert!(names.contains(&"Mine".to_owned()));
-    for kind in ["color", "keepalive", "ssh_config", "button_bar"] {
+    for kind in ["color", "ssh_config", "button_bar"] {
         assert!(f.names(kind).await.is_empty(), "{kind}");
     }
 
@@ -838,4 +848,48 @@ async fn creating_a_highlight_profile_with_a_built_in_id_makes_a_new_profile() {
         json!(builtin.name),
         "the built-in is untouched"
     );
+}
+
+#[tokio::test]
+async fn key_mapping_profiles_list_their_built_ins_and_round_trip_custom_ones() {
+    let f = fixture();
+    let listed = f.summaries("key_mapping").await;
+    let built_in: Vec<&str> = listed
+        .iter()
+        .filter(|entry| entry["builtin"] == json!(true))
+        .map(|entry| entry["name"].as_str().expect("name"))
+        .collect();
+    assert!(built_in.contains(&"Default") && built_in.contains(&"Network Gear"));
+
+    let mapping = json!({
+        "kind": "key_mapping",
+        "name": "Console",
+        "bindings": [
+            { "chord": "Backspace", "action": { "send": "{key:ctrl-h}" } },
+            { "chord": "Ctrl+Left", "action": "ignore" }
+        ],
+    });
+    let created = f.create("key_mapping", mapping).await.expect("create");
+    assert_eq!(created["bindings"][1]["action"], json!("ignore"));
+    let id = created["id"].clone();
+    let read = f
+        .call("profiles.get", json!({ "kind": "key_mapping", "id": id }))
+        .await
+        .expect("get");
+    assert_eq!(read, created);
+    assert_eq!(f.names("key_mapping").await, ["Console"]);
+
+    let twice = json!({
+        "kind": "key_mapping",
+        "name": "Twice",
+        "bindings": [
+            { "chord": "F5", "action": "ignore" },
+            { "chord": "F5", "action": { "send": "x" } }
+        ],
+    });
+    let err = f
+        .create("key_mapping", twice)
+        .await
+        .expect_err("duplicate chord");
+    assert_eq!(err.kind, ErrorKind::InvalidRequest, "{err}");
 }

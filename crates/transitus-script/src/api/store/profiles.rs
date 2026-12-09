@@ -1,4 +1,4 @@
-//! Profile writes: create, update and delete of the fourteen profile kinds (the five terminal
+//! Profile writes: create, update and delete of the fifteen profile kinds (the six terminal
 //! and button bar kinds and the nine protocol kinds) and the default of the button bar and the
 //! protocol kinds (the other kinds have none of their own: the protocol default profiles name
 //! theirs), over `transitus_core::profiles` so the name rules, the validators and the delete
@@ -7,9 +7,9 @@
 
 use transitus_core::model::{
     ButtonBar, ColorProfile, FtpProtocolProfile, HighlightProfile, KeepaliveProfile,
-    LocalShellProtocolProfile, ProfileProtocol, ProtocolProfileId, RdpProtocolProfile,
-    ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile, SshConfigProfile,
-    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    KeyMappingProfile, LocalShellProtocolProfile, ProfileProtocol, ProtocolProfileId,
+    RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile,
+    SshConfigProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::protocol::{ProtocolKind, ProtocolProfileValidator};
 use transitus_core::profiles::{
@@ -118,6 +118,7 @@ macro_rules! api_profile {
 api_profile!(ColorProfile, Color, color);
 api_profile!(HighlightProfile, Highlight, highlight);
 api_profile!(KeepaliveProfile, Keepalive, keepalive);
+api_profile!(KeyMappingProfile, KeyMapping, key_mapping);
 api_profile!(SshConfigProfile, SshConfig, ssh_config);
 api_profile!(ButtonBar, ButtonBar, button_bar);
 api_profile!(SshProtocolProfile, ProtocolSsh, protocol);
@@ -144,6 +145,10 @@ macro_rules! by_kind {
             }
             ProfileKind::Keepalive => {
                 type $p = KeepaliveProfile;
+                $body
+            }
+            ProfileKind::KeyMapping => {
+                type $p = KeyMappingProfile;
                 $body
             }
             ProfileKind::SshConfig => {

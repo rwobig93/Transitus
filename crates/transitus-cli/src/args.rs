@@ -483,6 +483,7 @@ pub enum ExportCategory {
     ColorProfiles,
     HighlightProfiles,
     KeepaliveProfiles,
+    KeyMappingProfiles,
     SshConfigProfiles,
     ButtonBars,
     ProtocolProfiles,

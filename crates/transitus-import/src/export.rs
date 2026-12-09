@@ -5,8 +5,8 @@ use transitus_core::button_bar::{BarAssignments, ButtonAction};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     BroadcastGroupId, ButtonBarId, ColorProfileId, CredentialRef, Folder, FolderId,
-    HighlightProfileId, KeepaliveProfileId, PortForwardSpec, ProfileProtocol, ProtocolProfileId,
-    ProxyRef, Session, SessionId, SshConfigProfileId,
+    HighlightProfileId, KeepaliveProfileId, KeyMappingProfileId, PortForwardSpec, ProfileProtocol,
+    ProtocolProfileId, ProxyRef, Session, SessionId, SshConfigProfileId,
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
@@ -31,7 +31,7 @@ pub struct ProfileRef {
 
 /// Which items to export. A folder brings its whole subtree; every exported folder and
 /// session brings its ancestor folders, its jump-host sessions, its protocol profile and the
-/// color, highlight, keepalive and SSH config profiles it uses. A protocol profile brings the
+/// color, highlight, keepalive, key mapping and SSH config profiles it uses. A protocol profile brings the
 /// same, its jump-host session (with that session's own closure) and its credential, so the set
 /// imports into an empty store intact. With any protocol profile selected, a session that
 /// names none brings the default profile of its protocol. References to items that no longer
@@ -47,6 +47,7 @@ pub struct Selection {
     pub color_profiles: Vec<ColorProfileId>,
     pub highlight_profiles: Vec<HighlightProfileId>,
     pub keepalive_profiles: Vec<KeepaliveProfileId>,
+    pub key_mapping_profiles: Vec<KeyMappingProfileId>,
     pub ssh_config_profiles: Vec<SshConfigProfileId>,
     pub protocol_profiles: Vec<ProfileRef>,
     pub button_bars: Vec<ButtonBarId>,
@@ -104,6 +105,7 @@ impl Selection {
             color_profiles: stores.color_profiles.list()?,
             highlight_profiles: stores.highlight_profiles.list()?,
             keepalive_profiles: stores.keepalive_profiles.list()?,
+            key_mapping_profiles: stores.key_mapping_profiles.list()?,
             ssh_config_profiles: stores.ssh_config_profiles.list()?,
             protocol_profiles,
             button_bars: stores.button_bars.list()?,
@@ -234,6 +236,11 @@ impl<'a> Exporter<'a> {
             &stores.keepalive_profiles,
             &selection.keepalive_profiles,
             refs.iter().filter_map(|refs| refs.keepalive),
+        )?;
+        entities.key_mapping_profiles = with_referenced(
+            &stores.key_mapping_profiles,
+            &selection.key_mapping_profiles,
+            refs.iter().filter_map(|refs| refs.key_mapping),
         )?;
         entities.ssh_config_profiles = with_referenced(
             &stores.ssh_config_profiles,

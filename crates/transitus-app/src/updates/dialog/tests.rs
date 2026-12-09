@@ -694,7 +694,9 @@ fn a_downloaded_deb_shows_the_verified_package_and_its_command() {
     assert_eq!(model.labels(), ["Copy command", "Close"]);
     assert_eq!(
         model.command.as_deref(),
-        Some("sudo apt install /home/user/.local/share/transitus/updates/transitus-1.2.0.deb")
+        Some(
+            "sudo apt install /home/user/.local/share/transitus/updates/transitus-1.2.0.deb && pkill -x 'transitus(-cli)?'"
+        )
     );
     assert!(model.lines[0].contains("transitus-1.2.0.deb"));
 }
@@ -703,15 +705,15 @@ fn a_downloaded_deb_shows_the_verified_package_and_its_command() {
 fn the_deb_command_quotes_what_a_shell_would_misread() {
     assert_eq!(
         install_command(Path::new("/tmp/a b/it's.deb")),
-        "sudo apt install '/tmp/a b/it'\\''s.deb'"
+        "sudo apt install '/tmp/a b/it'\\''s.deb' && pkill -x 'transitus(-cli)?'"
     );
     assert_eq!(
         install_command(Path::new("/tmp/x;rm -rf ~.deb")),
-        "sudo apt install '/tmp/x;rm -rf ~.deb'"
+        "sudo apt install '/tmp/x;rm -rf ~.deb' && pkill -x 'transitus(-cli)?'"
     );
     assert_eq!(
         install_command(Path::new("/tmp/transitus-1.2.0_amd64.deb")),
-        "sudo apt install /tmp/transitus-1.2.0_amd64.deb"
+        "sudo apt install /tmp/transitus-1.2.0_amd64.deb && pkill -x 'transitus(-cli)?'"
     );
 }
 

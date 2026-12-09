@@ -840,7 +840,8 @@ fn install_label(kind: &InstallKind) -> &'static str {
     }
 }
 
-/// `sudo apt install <package>`, the path quoted for a shell. An absolute path works from any
+/// `sudo apt install <package> && pkill ...`, the path quoted for a shell, stopping Transitus once
+/// the install succeeded. An absolute path works from any
 /// folder, which `./<file>` would not.
 pub fn install_command(package: &Path) -> String {
     let path = package.to_string_lossy();
@@ -853,7 +854,11 @@ pub fn install_command(package: &Path) -> String {
     } else {
         format!("'{}'", path.replace('\'', "'\\''"))
     };
-    format!("{} {quoted}", strings::UPDATE_DEB_INSTALL_COMMAND)
+    format!(
+        "{} {quoted} && {}",
+        strings::UPDATE_DEB_INSTALL_COMMAND,
+        strings::UPDATE_DEB_STOP_COMMAND
+    )
 }
 
 /// The sentence for a command the service did not take; `None` when it did.

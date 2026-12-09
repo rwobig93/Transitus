@@ -245,6 +245,7 @@ pub const UPDATE_STEPS_SWAP: &[&str] = &[
 pub const UPDATE_STEPS_DEB: &[&str] = &[
     "Transitus downloads and verifies the package",
     "You install it with administrator rights using the command shown afterwards",
+    "Transitus closes once the install finishes, which ends open sessions",
 ];
 pub const UPDATE_STEPS_FLATPAK: &[&str] = &[
     "Flatpak installs updates for this copy of Transitus, not Transitus itself",
@@ -314,6 +315,8 @@ pub const UPDATE_MANUAL_TITLE: &str = "Update downloaded";
 pub const UPDATE_MANUAL_RUN: &str = "Install it with administrator rights";
 /// The command prefix shown for a downloaded `.deb`; the package path follows, quoted for a shell.
 pub const UPDATE_DEB_INSTALL_COMMAND: &str = "sudo apt install";
+/// Runs only after a successful install, so a failed one leaves open sessions alone.
+pub const UPDATE_DEB_STOP_COMMAND: &str = "pkill -x 'transitus(-cli)?'";
 
 pub fn update_manual_line(version: impl Display, package: &Path) -> String {
     format!(

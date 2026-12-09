@@ -562,6 +562,9 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// rejected), `CloseTabOnDisconnect` (DWORD, 1 closes session tabs once disconnected, 0 locks that
 /// off; other values are rejected), `CollapseSessionListOnOpen` (DWORD, 1 slides an unpinned
 /// session list away once a session opens, 0 locks that off; other values are rejected),
+/// `EditorCollapseSections` (DWORD, 1 starts editor sections other than General collapsed, 0
+/// locks that off; other values are rejected), `EditorExpandOnSearch` (DWORD, 1 expands the
+/// sections matching an editor search, 0 locks that off; other values are rejected),
 /// `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
 /// locks the prompt on), `SshStrictKexRequired` (DWORD, 1 refuses servers without strict KEX)
 /// and `SshAllowLegacyHostKeyAlgorithms` (DWORD, 0 forbids legacy host key algorithms, 1 allows
@@ -749,6 +752,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let close_tab_on_disconnect = registry_flag(source, &mut issues, "CloseTabOnDisconnect");
     let collapse_session_list_on_open =
         registry_flag(source, &mut issues, "CollapseSessionListOnOpen");
+    let editor_collapse_sections = registry_flag(source, &mut issues, "EditorCollapseSections");
+    let editor_expand_on_search = registry_flag(source, &mut issues, "EditorExpandOnSearch");
     let connect_confirm_above = registry_dword(source, &mut issues, "ConnectConfirmAbove")
         .and_then(|raw| match validate_connect_confirm_above(raw) {
             Ok(sessions) => Some(sessions),
@@ -830,6 +835,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             connect_confirm_above,
             close_tab_on_disconnect,
             collapse_session_list_on_open,
+            editor_collapse_sections,
+            editor_expand_on_search,
             ssh_host_key,
             ssh_ca_hosts_require_certificate,
             ssh_known_hosts_files,

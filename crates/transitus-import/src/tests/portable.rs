@@ -427,6 +427,8 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         lock_vault_on_screen_lock: true,
         close_tab_on_disconnect: true,
         collapse_session_list_on_open: false,
+        editor_collapse_sections: false,
+        editor_expand_on_search: false,
         history_max: 50,
         history_clear_on_exit: false,
         mark_downloads: false,
@@ -820,6 +822,37 @@ fn an_export_without_the_collapse_switch_imports_it_as_on_and_a_current_one_appl
 }
 
 #[test]
+fn an_export_without_the_editor_section_switches_imports_them_as_on_and_a_current_one_applies() {
+    let mut json =
+        serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
+    assert_eq!(json["editor_collapse_sections"], false);
+    assert_eq!(json["editor_expand_on_search"], false);
+    let object = json.as_object_mut().expect("object");
+    object.remove("editor_collapse_sections");
+    object.remove("editor_expand_on_search");
+    let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
+    assert!(old.editor_collapse_sections);
+    assert!(old.editor_expand_on_search);
+
+    let mut user = UserSettings::default();
+    PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &LockedFields::default());
+    assert!(!user.editor_collapse_sections);
+    assert!(!user.editor_expand_on_search);
+
+    let locked = LockedFields {
+        editor_collapse_sections: true,
+        editor_expand_on_search: true,
+        ..LockedFields::default()
+    };
+    let mut user = UserSettings::default();
+    let result = PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &locked);
+    assert!(user.editor_collapse_sections);
+    assert!(user.editor_expand_on_search);
+    assert!(result.locked.contains(&SettingKey::EditorCollapseSections));
+    assert!(result.locked.contains(&SettingKey::EditorExpandOnSearch));
+}
+
+#[test]
 fn an_export_without_the_history_settings_imports_the_defaults_and_a_current_one_applies() {
     let mut json =
         serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
@@ -930,6 +963,8 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
         lock_vault_on_screen_lock: _,
         close_tab_on_disconnect: _,
         collapse_session_list_on_open: _,
+        editor_collapse_sections: _,
+        editor_expand_on_search: _,
         history_max: _,
         history_clear_on_exit: _,
         mark_downloads: _,

@@ -111,6 +111,8 @@ pub(super) const KNOWN_TOML_KEYS: &[&str] = &[
     "connect_confirm_above",
     "close_tab_on_disconnect",
     "collapse_session_list_on_open",
+    "editor_collapse_sections",
+    "editor_expand_on_search",
     "ssh_host_key_tofu",
     "ssh_strict_kex_required",
     "ssh_allow_legacy_host_key_algorithms",
@@ -465,6 +467,10 @@ fn build_admin_policy_from_toml(
         source,
         "collapse_session_list_on_open",
     );
+    let editor_collapse_sections =
+        toml_field::<bool>(&mut table, &mut issues, source, "editor_collapse_sections");
+    let editor_expand_on_search =
+        toml_field::<bool>(&mut table, &mut issues, source, "editor_expand_on_search");
     let connect_confirm_above =
         toml_field::<u32>(&mut table, &mut issues, source, "connect_confirm_above").and_then(
             |sessions| match validate_connect_confirm_above(sessions) {
@@ -559,6 +565,8 @@ fn build_admin_policy_from_toml(
             connect_confirm_above,
             close_tab_on_disconnect,
             collapse_session_list_on_open,
+            editor_collapse_sections,
+            editor_expand_on_search,
             ssh_host_key,
             ssh_ca_hosts_require_certificate,
             ssh_known_hosts_files,

@@ -374,6 +374,26 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="EditorCollapseSections" class="Machine" displayName="$(string.EditorCollapseSections)" explainText="$(string.EditorCollapseSections_Help)" key="Software\Policies\Transitus" valueName="EditorCollapseSections">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="EditorExpandOnSearch" class="Machine" displayName="$(string.EditorExpandOnSearch)" explainText="$(string.EditorExpandOnSearch_Help)" key="Software\Policies\Transitus" valueName="EditorExpandOnSearch">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="SshHostKeyTofu" class="Machine" displayName="$(string.SshHostKeyTofu)" explainText="$(string.SshHostKeyTofu_Help)" key="Software\Policies\Transitus" valueName="SshHostKeyTofu">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

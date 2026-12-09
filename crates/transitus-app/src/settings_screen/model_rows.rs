@@ -21,6 +21,8 @@ impl SettingsModel {
             RowId::ConnectConfirm => self.locked.connect_confirm_above,
             RowId::CloseTabOnDisconnect => self.locked.close_tab_on_disconnect,
             RowId::CollapseSessionListOnOpen => self.locked.collapse_session_list_on_open,
+            RowId::EditorCollapseSections => self.locked.editor_collapse_sections,
+            RowId::EditorExpandOnSearch => self.locked.editor_expand_on_search,
             RowId::PauseScriptTriggers => self.effective.forbid_script_triggers,
             RowId::GraphicsBackend => self.locked.graphics_backend,
             RowId::LogLevel => self.locked.log_level,
@@ -560,6 +562,16 @@ impl SettingsModel {
     pub(super) fn panel_rows(&self) -> Vec<Row> {
         let row = |id, label, value: String| Row::new(id, label, value, self.row_state(id), None);
         let collapse = self.row_state(RowId::CollapseSessionListOnOpen);
+        let switch_row = |id, label, on| {
+            let state = self.row_state(id);
+            Row::new(
+                id,
+                label,
+                strings::on_off_label(on).to_owned(),
+                state,
+                (state == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY),
+            )
+        };
         vec![
             row(
                 RowId::SessionListOpenOn,
@@ -582,6 +594,16 @@ impl SettingsModel {
                 RowId::FolderState,
                 strings::LABEL_FOLDER_STATE,
                 strings::folder_mode_label(self.folder_mode).to_owned(),
+            ),
+            switch_row(
+                RowId::EditorCollapseSections,
+                strings::LABEL_EDITOR_COLLAPSE_SECTIONS,
+                self.effective.editor_collapse_sections,
+            ),
+            switch_row(
+                RowId::EditorExpandOnSearch,
+                strings::LABEL_EDITOR_EXPAND_ON_SEARCH,
+                self.effective.editor_expand_on_search,
             ),
         ]
     }

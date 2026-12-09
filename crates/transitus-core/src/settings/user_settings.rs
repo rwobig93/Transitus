@@ -83,6 +83,14 @@ pub struct UserSettings {
     /// existed loads as on.
     #[serde(default = "default_collapse_session_list_on_open")]
     pub collapse_session_list_on_open: bool,
+    /// Whether editor sections other than General start collapsed. On by default; an admin
+    /// policy value wins and locks it. A file written before this setting existed loads as on.
+    #[serde(default = "default_editor_collapse_sections")]
+    pub editor_collapse_sections: bool,
+    /// Whether an editor search expands the sections that match it. On by default; an admin
+    /// policy value wins and locks it. A file written before this setting existed loads as on.
+    #[serde(default = "default_editor_expand_on_search")]
+    pub editor_expand_on_search: bool,
     /// How many sessions the session list's history keeps, newest first. No admin policy governs
     /// it. A file written without it loads [`UserSettings::DEFAULT_HISTORY_MAX`]; resolution
     /// clamps it to 1-[`crate::settings::MAX_HISTORY_MAX`].
@@ -258,6 +266,16 @@ fn default_collapse_session_list_on_open() -> bool {
     true
 }
 
+/// The serde default of [`UserSettings::editor_collapse_sections`].
+fn default_editor_collapse_sections() -> bool {
+    true
+}
+
+/// The serde default of [`UserSettings::editor_expand_on_search`].
+fn default_editor_expand_on_search() -> bool {
+    true
+}
+
 /// The serde default of [`UserSettings::app_log_retention_days`].
 fn default_app_log_retention_days() -> u16 {
     UserSettings::DEFAULT_APP_LOG_RETENTION_DAYS
@@ -335,6 +353,8 @@ impl Default for UserSettings {
             lock_vault_on_screen_lock: default_lock_vault_on_screen_lock(),
             close_tab_on_disconnect: default_close_tab_on_disconnect(),
             collapse_session_list_on_open: default_collapse_session_list_on_open(),
+            editor_collapse_sections: default_editor_collapse_sections(),
+            editor_expand_on_search: default_editor_expand_on_search(),
             history_max: default_history_max(),
             history_clear_on_exit: default_history_clear_on_exit(),
             mark_downloads: default_mark_downloads(),
@@ -1519,6 +1539,8 @@ mod tests {
         store
             .save(&UserSettings {
                 collapse_session_list_on_open: false,
+                editor_collapse_sections: false,
+                editor_expand_on_search: false,
                 theme: ThemeChoice::Light,
                 ..UserSettings::default()
             })
@@ -1737,6 +1759,8 @@ mod tests {
             lock_vault_on_screen_lock: true,
             close_tab_on_disconnect: true,
             collapse_session_list_on_open: false,
+            editor_collapse_sections: false,
+            editor_expand_on_search: false,
             history_max: 64,
             history_clear_on_exit: false,
             mark_downloads: false,
@@ -1824,6 +1848,8 @@ mod tests {
             lock_vault_on_screen_lock: true,
             close_tab_on_disconnect: true,
             collapse_session_list_on_open: false,
+            editor_collapse_sections: false,
+            editor_expand_on_search: false,
             history_max: 1,
             history_clear_on_exit: false,
             mark_downloads: false,

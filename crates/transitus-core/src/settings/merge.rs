@@ -193,6 +193,12 @@ pub struct EffectiveSettings {
     /// Opening a session from the session list slides an unpinned list away: the policy value
     /// when set (it wins either way), else the user's switch.
     pub collapse_session_list_on_open: bool,
+    /// Editor sections other than General start collapsed: the policy value when set (it wins
+    /// either way), else the user's switch.
+    pub editor_collapse_sections: bool,
+    /// An editor search expands the sections that match it: the policy value when set (it wins
+    /// either way), else the user's switch.
+    pub editor_expand_on_search: bool,
     /// How many sessions the session list's history keeps, the user's value clamped to
     /// 1-[`MAX_HISTORY_MAX`]; no admin policy sets it.
     pub history_max: u16,
@@ -328,6 +334,10 @@ pub struct LockedFields {
     pub close_tab_on_disconnect: bool,
     /// The admin policy manages `collapse_session_list_on_open`.
     pub collapse_session_list_on_open: bool,
+    /// The admin policy manages `editor_collapse_sections`.
+    pub editor_collapse_sections: bool,
+    /// The admin policy manages `editor_expand_on_search`.
+    pub editor_expand_on_search: bool,
     /// The admin policy manages whether unknown SSH hosts prompt (`ssh_host_key_tofu`).
     pub ssh_host_key_tofu: bool,
     /// The admin policy manages whether servers without strict KEX are refused.
@@ -412,6 +422,16 @@ pub fn resolve_settings(
         policy.collapse_session_list_on_open.as_ref(),
         user.map(|u| &u.collapse_session_list_on_open),
         &default.collapse_session_list_on_open,
+    );
+    let (editor_collapse_sections, editor_collapse_sections_locked) = resolve_field(
+        policy.editor_collapse_sections.as_ref(),
+        user.map(|u| &u.editor_collapse_sections),
+        &default.editor_collapse_sections,
+    );
+    let (editor_expand_on_search, editor_expand_on_search_locked) = resolve_field(
+        policy.editor_expand_on_search.as_ref(),
+        user.map(|u| &u.editor_expand_on_search),
+        &default.editor_expand_on_search,
     );
     // A user path the loader would look up in its search order is not used; `load_effective`
     // reports it.
@@ -579,6 +599,8 @@ pub fn resolve_settings(
             lock_vault_on_screen_lock,
             close_tab_on_disconnect,
             collapse_session_list_on_open,
+            editor_collapse_sections,
+            editor_expand_on_search,
             history_max: user
                 .unwrap_or(default)
                 .history_max
@@ -642,6 +664,8 @@ pub fn resolve_settings(
             connect_confirm_above: connect_confirm_above_locked,
             close_tab_on_disconnect: close_tab_on_disconnect_locked,
             collapse_session_list_on_open: collapse_session_list_on_open_locked,
+            editor_collapse_sections: editor_collapse_sections_locked,
+            editor_expand_on_search: editor_expand_on_search_locked,
             ssh_host_key_tofu: policy.ssh_host_key.tofu.is_some(),
             ssh_host_key_strict_kex: policy.ssh_host_key.strict_kex_required.is_some(),
             ssh_host_key_legacy: policy.ssh_host_key.allow_legacy_hostkey_algos.is_some(),
@@ -674,6 +698,8 @@ mod tests {
             lock_vault_on_screen_lock: false,
             close_tab_on_disconnect: false,
             collapse_session_list_on_open: true,
+            editor_collapse_sections: true,
+            editor_expand_on_search: true,
             history_max: 7,
             history_clear_on_exit: false,
             mark_downloads: false,
@@ -1045,6 +1071,40 @@ mod tests {
                 .0
                 .collapse_session_list_on_open
         );
+    }
+
+    #[test]
+    fn the_editor_section_switches_follow_the_user_and_the_policy_wins_and_locks_them() {
+        let default = UserSettings::default();
+        for user_value in [false, true] {
+            let user = UserSettings {
+                editor_collapse_sections: user_value,
+                editor_expand_on_search: user_value,
+                ..UserSettings::default()
+            };
+            let (effective, locked) =
+                resolve_settings(&AdminPolicy::default(), Some(&user), &default);
+            assert_eq!(effective.editor_collapse_sections, user_value);
+            assert_eq!(effective.editor_expand_on_search, user_value);
+            assert!(!locked.editor_collapse_sections);
+            assert!(!locked.editor_expand_on_search);
+
+            for policy_value in [false, true] {
+                let policy = AdminPolicy {
+                    editor_collapse_sections: Some(policy_value),
+                    editor_expand_on_search: Some(policy_value),
+                    ..AdminPolicy::default()
+                };
+                let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+                assert_eq!(effective.editor_collapse_sections, policy_value);
+                assert_eq!(effective.editor_expand_on_search, policy_value);
+                assert!(locked.editor_collapse_sections);
+                assert!(locked.editor_expand_on_search);
+            }
+        }
+        let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(effective.editor_collapse_sections);
+        assert!(effective.editor_expand_on_search);
     }
 
     #[test]

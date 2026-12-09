@@ -1388,6 +1388,47 @@ fn collapse_session_list_on_open_maps_from_a_dword_of_0_or_1_and_a_toml_boolean(
 }
 
 #[test]
+fn editor_section_switches_map_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+    let registry = |name: &'static str, value: u32| {
+        map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([(name, value)]),
+        })
+    };
+    assert_eq!(
+        registry("EditorCollapseSections", 1)
+            .0
+            .editor_collapse_sections,
+        Some(true)
+    );
+    assert_eq!(
+        registry("EditorCollapseSections", 0)
+            .0
+            .editor_collapse_sections,
+        Some(false)
+    );
+    assert_eq!(
+        registry("EditorExpandOnSearch", 0)
+            .0
+            .editor_expand_on_search,
+        Some(false)
+    );
+    let (policy, issues) = registry("EditorExpandOnSearch", 2);
+    assert_eq!(policy.editor_expand_on_search, None);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].key, "EditorExpandOnSearch");
+
+    let (policy, issues) = parse_policy_toml(
+        "editor_collapse_sections = false\neditor_expand_on_search = true\n",
+        "test.toml",
+    )
+    .expect("toml");
+    assert_eq!(policy.editor_collapse_sections, Some(false));
+    assert_eq!(policy.editor_expand_on_search, Some(true));
+    assert!(issues.is_empty());
+}
+
+#[test]
 fn a_later_policy_file_overrides_collapse_session_list_on_open() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(

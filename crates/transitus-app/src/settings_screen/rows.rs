@@ -60,6 +60,10 @@ pub enum RowId {
     FolderState,
     /// Slide an unpinned session list away once a session opens from it.
     CollapseSessionListOnOpen,
+    /// Start editor sections other than General collapsed.
+    EditorCollapseSections,
+    /// Expand the editor sections that match a search.
+    EditorExpandOnSearch,
     /// Close a session tab once its session was connected and then disconnected.
     CloseTabOnDisconnect,
     /// How many sessions the session history keeps.
@@ -187,11 +191,13 @@ impl RowId {
     ];
 
     /// The rows of the Panels card of the Panels section, in display order.
-    pub(super) const PANELS: [Self; 4] = [
+    pub(super) const PANELS: [Self; 6] = [
         Self::SessionListOpenOn,
         Self::CollapseSessionListOnOpen,
         Self::DrawerOpenOn,
         Self::FolderState,
+        Self::EditorCollapseSections,
+        Self::EditorExpandOnSearch,
     ];
 
     /// The rows of the Tabs card of the Panels section, in display order.
@@ -290,6 +296,8 @@ impl RowId {
             Self::DrawerOpenOn => strings::DESC_DRAWER_OPEN_ON,
             Self::FolderState => strings::DESC_FOLDER_STATE,
             Self::CollapseSessionListOnOpen => strings::DESC_COLLAPSE_SESSION_LIST_ON_OPEN,
+            Self::EditorCollapseSections => strings::DESC_EDITOR_COLLAPSE_SECTIONS,
+            Self::EditorExpandOnSearch => strings::DESC_EDITOR_EXPAND_ON_SEARCH,
             Self::CloseTabOnDisconnect => strings::DESC_CLOSE_TAB_ON_DISCONNECT,
             Self::HistoryMax => strings::DESC_HISTORY_MAX,
             Self::HistoryClearOnExit => strings::DESC_HISTORY_CLEAR_ON_EXIT,

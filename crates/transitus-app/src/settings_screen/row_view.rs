@@ -401,6 +401,18 @@ impl SettingsModel {
                     .on_toggle(Message::CollapseSessionListOnOpenToggled)
                     .into()
             }
+            (RowId::EditorCollapseSections, true) => {
+                key_check(self.effective.editor_collapse_sections)
+                    .label(strings::EDITOR_COLLAPSE_SECTIONS_ENABLE)
+                    .on_toggle(Message::EditorCollapseSectionsToggled)
+                    .into()
+            }
+            (RowId::EditorExpandOnSearch, true) => {
+                key_check(self.effective.editor_expand_on_search)
+                    .label(strings::EDITOR_EXPAND_ON_SEARCH_ENABLE)
+                    .on_toggle(Message::EditorExpandOnSearchToggled)
+                    .into()
+            }
             (RowId::SendLineEnding, true) => enum_select(
                 LineEnding::ALL,
                 self.send.ending,

@@ -251,6 +251,8 @@ pub enum Message {
     VaultIdleLockSelected(IdleLockChoice),
     VaultScreenLockToggled(bool),
     CollapseSessionListOnOpenToggled(bool),
+    EditorCollapseSectionsToggled(bool),
+    EditorExpandOnSearchToggled(bool),
     CloseTabOnDisconnectToggled(bool),
     /// A family row was picked; the empty family is the default.
     UiFontFamilySelected(String),

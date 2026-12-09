@@ -96,6 +96,8 @@ pub enum SettingKey {
     LockOnScreenLock,
     CloseTabOnDisconnect,
     CollapseSessionListOnOpen,
+    EditorCollapseSections,
+    EditorExpandOnSearch,
     HistoryMax,
     HistoryClearOnExit,
     MarkDownloads,
@@ -151,6 +153,12 @@ pub struct PortableSettings {
     /// An export written before this setting existed imports it as on, the app's default.
     #[serde(default = "collapse_session_list_on_open_default")]
     pub collapse_session_list_on_open: bool,
+    /// An export written before this setting existed imports it as on, the app's default.
+    #[serde(default = "editor_collapse_sections_default")]
+    pub editor_collapse_sections: bool,
+    /// An export written before this setting existed imports it as on, the app's default.
+    #[serde(default = "editor_expand_on_search_default")]
+    pub editor_expand_on_search: bool,
     /// An export written before this setting existed imports the app's default.
     #[serde(default = "history_max_default")]
     pub history_max: u16,
@@ -237,6 +245,12 @@ setting_keys! {
     CollapseSessionListOnOpen, "collapse_session_list_on_open", collapse_session_list_on_open,
         |l: &LockedFields| l.collapse_session_list_on_open,
         |s: &PortableSettings| show_bool(s.collapse_session_list_on_open);
+    EditorCollapseSections, "editor_collapse_sections", editor_collapse_sections,
+        |l: &LockedFields| l.editor_collapse_sections,
+        |s: &PortableSettings| show_bool(s.editor_collapse_sections);
+    EditorExpandOnSearch, "editor_expand_on_search", editor_expand_on_search,
+        |l: &LockedFields| l.editor_expand_on_search,
+        |s: &PortableSettings| show_bool(s.editor_expand_on_search);
     HistoryMax, "history_max", history_max, |_: &LockedFields| false,
         |s: &PortableSettings| format!("{} sessions", s.history_max);
     HistoryClearOnExit, "history_clear_on_exit", history_clear_on_exit,
@@ -289,6 +303,14 @@ fn close_tab_on_disconnect_default() -> bool {
 
 fn collapse_session_list_on_open_default() -> bool {
     UserSettings::default().collapse_session_list_on_open
+}
+
+fn editor_collapse_sections_default() -> bool {
+    UserSettings::default().editor_collapse_sections
+}
+
+fn editor_expand_on_search_default() -> bool {
+    UserSettings::default().editor_expand_on_search
 }
 
 fn history_max_default() -> u16 {
@@ -351,7 +373,7 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 19] = [
+    pub const INCLUDED: [&'static str; 21] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
@@ -362,6 +384,8 @@ impl PortableSettings {
         "lock_vault_on_screen_lock",
         "close_tab_on_disconnect",
         "collapse_session_list_on_open",
+        "editor_collapse_sections",
+        "editor_expand_on_search",
         "history_max",
         "history_clear_on_exit",
         "mark_downloads",
@@ -422,6 +446,8 @@ impl PortableSettings {
             lock_vault_on_screen_lock: user.lock_vault_on_screen_lock,
             close_tab_on_disconnect: user.close_tab_on_disconnect,
             collapse_session_list_on_open: user.collapse_session_list_on_open,
+            editor_collapse_sections: user.editor_collapse_sections,
+            editor_expand_on_search: user.editor_expand_on_search,
             history_max: user.history_max,
             history_clear_on_exit: user.history_clear_on_exit,
             mark_downloads: user.mark_downloads,
@@ -503,6 +529,8 @@ impl PortableSettings {
         user.lock_vault_on_screen_lock = portable.lock_vault_on_screen_lock;
         user.close_tab_on_disconnect = portable.close_tab_on_disconnect;
         user.collapse_session_list_on_open = portable.collapse_session_list_on_open;
+        user.editor_collapse_sections = portable.editor_collapse_sections;
+        user.editor_expand_on_search = portable.editor_expand_on_search;
         user.history_max = portable.history_max;
         user.history_clear_on_exit = portable.history_clear_on_exit;
         user.mark_downloads = portable.mark_downloads;

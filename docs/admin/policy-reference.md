@@ -65,6 +65,8 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | Connect confirmation threshold | `ConnectConfirmAbove` (DWORD) | `connect_confirm_above` | `0` to `1000` | users choose, default `5` |
 | Close session tabs on disconnect | `CloseTabOnDisconnect` (DWORD) | `close_tab_on_disconnect` | `0` or `1`, `false` or `true` | users choose, off |
 | Collapse session list on open | `CollapseSessionListOnOpen` (DWORD) | `collapse_session_list_on_open` | `0` or `1`, `false` or `true` | users choose, on |
+| Collapse editor sections | `EditorCollapseSections` (DWORD) | `editor_collapse_sections` | `0` or `1`, `false` or `true` | users choose, on |
+| Expand sections that match a search | `EditorExpandOnSearch` (DWORD) | `editor_expand_on_search` | `0` or `1`, `false` or `true` | users choose, on |
 | SSH unknown host keys | `SshHostKeyTofu` (DWORD) | `ssh_host_key_tofu` | `0` or `1`, `false` or `true` | users choose, prompt |
 | SSH strict key exchange required | `SshStrictKexRequired` (DWORD) | `ssh_strict_kex_required` | `0` or `1`, `false` or `true` | users choose, warn only |
 | SSH legacy host key algorithms | `SshAllowLegacyHostKeyAlgorithms` (DWORD) | `ssh_allow_legacy_host_key_algorithms` | `0` or `1`, `false` or `true` | users choose, refused |
@@ -114,6 +116,8 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Connect confirmation threshold | The number of sessions a multi-connect may open before it asks first, rejected (never clamped) outside 0 to 1000; `0` never asks. The Settings window shows a locked "Ask before connecting to more than" row. Scripts and the local API are never asked | Yes, at once when settings are saved or the policy reloads |
 | Close session tabs on disconnect | `1` closes a session tab of any protocol once its session was connected and then ended, lost its connection or was disconnected by the user. A tab whose connect failed stays open with its reason and Retry, and a tab a running script holds stays open. `0` locks the setting off. The Settings window then shows a locked "Close tab on disconnect" row | Yes, at once when settings are saved or the policy reloads |
 | Collapse session list on open | `1` slides an unpinned session list away when a session opens from it and locks that on. `0` keeps the list open and locks that. A pinned list always stays. The Settings window then shows a locked "Collapse session list on open" row | Yes, at once when settings are saved or the policy reloads |
+| Collapse editor sections | `1` starts editor sections other than General collapsed and locks that on. `0` opens every section expanded and locks that. The Settings window then shows a locked "Collapse editor sections" row | Yes, at once when settings are saved or the policy reloads |
+| Expand sections that match a search | `1` expands the editor sections that hold a match while searching and locks that on. `0` leaves them as they are and locks that. The Settings window then shows a locked "Expand sections that match a search" row | Yes, at once when settings are saved or the policy reloads |
 | SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applies to the next connection |
 | SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applies to the next connection |
 | SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applies to the next connection |
@@ -245,6 +249,8 @@ rdp_clipboard = false
 escape_strict_mode = true
 close_tab_on_disconnect = true
 collapse_session_list_on_open = true
+editor_collapse_sections = true
+editor_expand_on_search = true
 
 [proxy.Custom]
 kind = "Http"

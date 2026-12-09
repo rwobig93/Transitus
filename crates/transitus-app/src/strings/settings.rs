@@ -463,6 +463,15 @@ pub const LABEL_COLLAPSE_SESSION_LIST_ON_OPEN: &str = "Collapse session list on 
 pub const COLLAPSE_SESSION_LIST_ON_OPEN_ENABLE: &str =
     "Slide the session list away when a session opens from it";
 pub const DESC_COLLAPSE_SESSION_LIST_ON_OPEN: &str = "Slides the session list away when you open a session from it while it is not pinned. Off keeps it open. A pinned list always stays";
+pub const LABEL_EDITOR_COLLAPSE_SECTIONS: &str = "Collapse editor sections";
+pub const EDITOR_COLLAPSE_SECTIONS_ENABLE: &str =
+    "Start every editor section except General collapsed";
+pub const DESC_EDITOR_COLLAPSE_SECTIONS: &str =
+    "Editors open with only the General section expanded. Off opens every section expanded";
+pub const LABEL_EDITOR_EXPAND_ON_SEARCH: &str = "Expand sections that match a search";
+pub const EDITOR_EXPAND_ON_SEARCH_ENABLE: &str =
+    "Expand the sections that hold a match while searching an editor";
+pub const DESC_EDITOR_EXPAND_ON_SEARCH: &str = "Opens the collapsed sections that contain a match for what you type in an editor's search box. Off leaves them collapsed";
 pub const LABEL_DRAWER_OPEN_ON: &str = "Extensibility opens on";
 pub const DESC_DRAWER_OPEN_ON: &str = "The bottom drawer (Send to sessions, button bars, scripts, SFTP). Hover opens it at its tab, Click waits for a click";
 pub const SECTION_TABS: &str = "Tabs";

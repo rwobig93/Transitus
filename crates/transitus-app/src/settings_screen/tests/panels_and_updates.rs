@@ -39,7 +39,9 @@ fn the_panels_section_has_a_panels_card_and_a_send_to_sessions_card() {
             RowId::SessionListOpenOn,
             RowId::CollapseSessionListOnOpen,
             RowId::DrawerOpenOn,
-            RowId::FolderState
+            RowId::FolderState,
+            RowId::EditorCollapseSections,
+            RowId::EditorExpandOnSearch
         ]
     );
     assert_eq!(
@@ -110,6 +112,38 @@ fn a_policy_locks_the_collapse_row_and_its_value_wins() {
     model.update(Message::CollapseSessionListOnOpenToggled(true));
     assert!(
         !model.effective().collapse_session_list_on_open,
+        "a locked row does not take the edit"
+    );
+}
+
+#[test]
+fn the_editor_section_rows_are_on_by_default_persist_and_honour_a_policy_lock() {
+    let (mut model, dir) = saving_model();
+    for id in [RowId::EditorCollapseSections, RowId::EditorExpandOnSearch] {
+        let row = find(&model, id);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "On");
+        assert!(row.description.is_some());
+    }
+
+    model.update(Message::EditorCollapseSectionsToggled(false));
+    model.update(Message::EditorExpandOnSearchToggled(false));
+    let reloaded = SettingsModel::load(dir.path());
+    assert!(!reloaded.effective().editor_collapse_sections);
+    assert!(!reloaded.effective().editor_expand_on_search);
+    assert_eq!(find(&reloaded, RowId::EditorExpandOnSearch).value, "Off");
+
+    model.locked = LockedFields {
+        editor_collapse_sections: true,
+        editor_expand_on_search: true,
+        ..LockedFields::default()
+    };
+    let row = find(&model, RowId::EditorCollapseSections);
+    assert_eq!(row.state, RowState::AdminLocked);
+    assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
+    model.update(Message::EditorCollapseSectionsToggled(true));
+    assert!(
+        !model.effective().editor_collapse_sections,
         "a locked row does not take the edit"
     );
 }

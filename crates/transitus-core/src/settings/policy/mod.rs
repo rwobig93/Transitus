@@ -309,6 +309,13 @@ pub struct AdminPolicy {
     /// leaves it to the user.
     pub collapse_session_list_on_open: Option<bool>,
 
+    /// Whether editor sections other than General start collapsed. Absent leaves it to the user.
+    pub editor_collapse_sections: Option<bool>,
+
+    /// Whether an editor search expands the sections that match it. Absent leaves it to the
+    /// user.
+    pub editor_expand_on_search: Option<bool>,
+
     /// SSH host key checking, each field managed on its own: `tofu = Some(false)` refuses unknown
     /// hosts instead of asking, `strict_kex_required = Some(true)` refuses servers without strict
     /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
@@ -497,6 +504,14 @@ fn merge_admin_policy(
         collapse_session_list_on_open: merge_field(
             base.collapse_session_list_on_open,
             overlay.collapse_session_list_on_open,
+        ),
+        editor_collapse_sections: merge_field(
+            base.editor_collapse_sections,
+            overlay.editor_collapse_sections,
+        ),
+        editor_expand_on_search: merge_field(
+            base.editor_expand_on_search,
+            overlay.editor_expand_on_search,
         ),
         connect_confirm_above: merge_field(
             base.connect_confirm_above,

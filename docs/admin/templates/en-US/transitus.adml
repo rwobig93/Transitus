@@ -208,6 +208,24 @@ If you enable this setting, the list slides away when a session opens, and users
 If you disable this setting, the list stays open when a session opens and users cannot change it.
 
 If you do not configure this setting, users choose in Settings, and the default is that the list slides away.</string>
+
+      <string id="EditorCollapseSections">Collapse editor sections</string>
+      <string id="EditorCollapseSections_Help">Controls whether editor sections other than General start collapsed.
+
+If you enable this setting, editors open with only the General section expanded, and users cannot change it. The Settings window shows the row as locked.
+
+If you disable this setting, editors open with every section expanded and users cannot change it.
+
+If you do not configure this setting, users choose in Settings, and the default is that sections start collapsed.</string>
+
+      <string id="EditorExpandOnSearch">Expand editor sections that match a search</string>
+      <string id="EditorExpandOnSearch_Help">Controls whether searching an editor expands the sections that hold a match.
+
+If you enable this setting, matching sections expand while a search is typed, and users cannot change it. The Settings window shows the row as locked.
+
+If you disable this setting, matching sections stay as they are and users cannot change it.
+
+If you do not configure this setting, users choose in Settings, and the default is that matching sections expand.</string>
       <string id="SshHostKeyTofu">SSH unknown host keys</string>
       <string id="SshHostKeyTofu_Help">Controls whether users may trust an SSH host key that is not in a known hosts file yet.
 

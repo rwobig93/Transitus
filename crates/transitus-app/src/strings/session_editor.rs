@@ -701,9 +701,9 @@ pub fn editor_connect_directly(name: &str) -> String {
 pub const EDITOR_SSH_AUTH_BY_CREDENTIAL: &str = "Set by the credential";
 
 // Session editor: algorithms, Kerberos delegation and file transfer
-pub const EDITOR_SSH_CUSTOM_CHECK: &str = "Use these algorithms instead of the profile";
+pub const EDITOR_SSH_CUSTOM_CHECK: &str = "Protocol algorithm override";
 pub const EDITOR_SSH_CUSTOM_NOTE: &str = "The lists start as a copy of the profile that applies to this session. One name per line, in preference order; turning this off applies the profile again";
-pub const EDITOR_SSH_DELEGATION_CHECK: &str = "Delegate my Kerberos ticket to the server";
+pub const EDITOR_SSH_DELEGATION_CHECK: &str = "Delegate Kerberos ticket";
 pub const EDITOR_SSH_DELEGATION_NOTE: &str =
     "Lets the server use your Kerberos ticket; enable only for hosts you trust";
 pub const EDITOR_LABEL_SSH_SMARTCARD_KEY: &str = "Smart card key (optional)";

@@ -332,6 +332,18 @@ impl BulkEditor {
                 state.select_tab(tab);
                 false
             }
+            (State::Ready(state), Message::ToggleSection(id)) => {
+                state.toggle_section(id);
+                false
+            }
+            (State::Ready(state), Message::CollapseAll) => {
+                state.collapse_all_sections();
+                false
+            }
+            (State::Ready(state), Message::ExpandAll) => {
+                state.expand_all_sections();
+                false
+            }
             (State::Ready(state), Message::Edit(edit)) => {
                 state.edit(edit);
                 false
@@ -446,8 +458,12 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
         .with_bulk(Some(state.form()))
         .searching(hits.as_ref());
     let content = bulk_tab(state, &fields, ids, state.tab());
-    let body = style::scroll_form(container(content).padding(iced::Padding::ZERO.left(8.0)).width(Length::Fill))
-        .height(Length::Fill);
+    let body = style::scroll_form(
+        container(content)
+            .padding(iced::Padding::ZERO.left(8.0))
+            .width(Length::Fill),
+    )
+    .height(Length::Fill);
     let body = column![
         search::bar(state.search(), ids.search.clone()),
         tab_pane(tabs, body)

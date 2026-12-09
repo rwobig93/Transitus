@@ -1,7 +1,10 @@
 //! What the session editor and the bulk properties editor share: the view state of an open form,
 //! the Escape and Enter ladder and the discard question.
 
+use std::collections::HashSet;
+
 use super::Message;
+use super::sections::SectionId;
 use super::state::{CancelOutcome, Tab};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::{Popup, PopupButton};
@@ -17,6 +20,8 @@ pub struct EditorChrome {
     pub(super) save_error: Option<String>,
     jump_filter: String,
     search: FieldFilter,
+    /// The sections shown expanded; closing or opening one never marks the form dirty.
+    open_sections: HashSet<SectionId>,
 }
 
 impl EditorChrome {
@@ -28,6 +33,7 @@ impl EditorChrome {
             save_error: None,
             jump_filter: String::new(),
             search: FieldFilter::default(),
+            open_sections: SectionId::initially_open(true),
         }
     }
 
@@ -54,6 +60,29 @@ impl EditorChrome {
 
     pub fn clear_search(&mut self) {
         self.search.clear();
+    }
+
+    /// Opens only General when `collapse_by_default`, else every section.
+    pub fn set_collapse_sections(&mut self, collapse_by_default: bool) {
+        self.open_sections = SectionId::initially_open(collapse_by_default);
+    }
+
+    pub fn open_sections(&self) -> &HashSet<SectionId> {
+        &self.open_sections
+    }
+
+    pub fn toggle_section(&mut self, id: SectionId) {
+        if !self.open_sections.remove(&id) {
+            self.open_sections.insert(id);
+        }
+    }
+
+    pub fn collapse_all_sections(&mut self) {
+        self.open_sections.clear();
+    }
+
+    pub fn expand_all_sections(&mut self) {
+        self.open_sections = SectionId::initially_open(false);
     }
 
     pub fn is_confirming_discard(&self) -> bool {

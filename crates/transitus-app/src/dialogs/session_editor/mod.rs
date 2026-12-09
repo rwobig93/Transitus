@@ -73,6 +73,7 @@ mod protocol_units;
 mod proxy_hop;
 mod script_params;
 mod search;
+mod sections;
 mod ssh_algorithms;
 mod ssh_forwarding;
 mod ssh_smartcard;
@@ -131,6 +132,7 @@ pub use self::profile_mode::{FormTask, ProfileForm, ProfileUnits};
 pub use self::protocol_tabs::ProtocolKind;
 pub use self::proxy_hop::{JumpKind, ProxyDraft, ProxyEdit};
 pub use self::script_params::{OfferedScript, ScriptOffer};
+pub use self::sections::SectionId;
 pub use self::ssh_forwarding::{
     ForwardKind, ForwardProblem, ForwardRow, RowEdit, forward_row_view,
 };
@@ -223,6 +225,12 @@ pub enum Message {
         result: Arc<Result<EditorData, EditorError>>,
     },
     Tab(Tab),
+    /// A section header was pressed: open it or close it.
+    ToggleSection(SectionId),
+    /// Close every section.
+    CollapseAll,
+    /// Open every section.
+    ExpandAll,
     Edit(Edit),
     /// An edit of the Script parameters section.
     ScriptParams(script_params::ParamsEdit),
@@ -609,6 +617,18 @@ impl SessionEditor {
         let close = match (&mut dialog.state, message) {
             (DialogState::Ready(state), Message::Tab(tab)) => {
                 state.select_tab(tab);
+                false
+            }
+            (DialogState::Ready(state), Message::ToggleSection(id)) => {
+                state.toggle_section(id);
+                false
+            }
+            (DialogState::Ready(state), Message::CollapseAll) => {
+                state.collapse_all_sections();
+                false
+            }
+            (DialogState::Ready(state), Message::ExpandAll) => {
+                state.expand_all_sections();
                 false
             }
             (DialogState::Ready(state), Message::Edit(edit)) => {
@@ -1153,8 +1173,12 @@ fn ready_view<'a>(
     let hits = Hits::of(state.search());
     let fields = FieldView::new(state.form(), &errors).searching(hits.as_ref());
     let content = editor_tab(state, &fields, ids, state.tab(), Some(state.notes()));
-    let body = style::scroll_form(container(content).padding(iced::Padding::ZERO.left(8.0)).width(Length::Fill))
-        .height(Length::Fill);
+    let body = style::scroll_form(
+        container(content)
+            .padding(iced::Padding::ZERO.left(8.0))
+            .width(Length::Fill),
+    )
+    .height(Length::Fill);
     let body = column![
         search::bar(state.search(), ids.search.clone()),
         tab_pane(tabs, body)

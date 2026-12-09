@@ -103,6 +103,9 @@ impl ProfileForm {
     pub fn update(&mut self, message: Message) -> Option<FormTask> {
         match message {
             Message::Tab(tab) => self.state.select_tab(tab),
+            Message::ToggleSection(id) => self.state.toggle_section(id),
+            Message::CollapseAll => self.state.collapse_all_sections(),
+            Message::ExpandAll => self.state.expand_all_sections(),
             Message::Edit(edit) => self.state.edit(edit),
             Message::ScriptParams(edit) => self.state.edit_scripts(edit),
             Message::JumpFilter(filter) => self.state.set_jump_filter(filter),

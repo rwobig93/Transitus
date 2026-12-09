@@ -1719,3 +1719,28 @@ pub fn protocol_profiles_upgrade_failed(
         "Sessions could not be moved to protocol profiles and work as before; Transitus tries          again at the next start ({reason}){copy}"
     )
 }
+
+pub const EDITOR_SECTION_GENERAL: &str = "General";
+pub const EDITOR_SECTION_JUMP: &str = "Connect through";
+pub const EDITOR_SECTION_APPEARANCE: &str = "Appearance";
+pub const EDITOR_SECTION_NOTES: &str = "Notes";
+pub const EDITOR_SECTION_SCRIPTS: &str = "Scripts";
+pub const EDITOR_SECTION_ATTEMPTS: &str = "Connection";
+pub const EDITOR_SECTION_AUTHENTICATION: &str = "Authentication";
+pub const EDITOR_SECTION_ALGORITHMS: &str = "Algorithms";
+pub const EDITOR_SECTION_KERBEROS: &str = "Kerberos";
+pub const EDITOR_SECTION_PORT_KNOCKING: &str = "Port knocking";
+pub const EDITOR_SECTION_FORWARDING: &str = "Forwarding";
+pub const EDITOR_SECTION_FILE_TRANSFER: &str = "File transfer";
+pub const EDITOR_SECTION_TERMINAL: &str = "Terminal";
+pub const EDITOR_SECTION_SECURITY: &str = "Security";
+pub const EDITOR_SECTION_DISPLAY: &str = "Display";
+pub const EDITOR_SECTION_REDIRECTION: &str = "Redirection";
+pub const EDITOR_SECTION_SMART_CARD: &str = "Smart card and WebAuthn";
+pub const EDITOR_SECTION_PERFORMANCE: &str = "Performance";
+pub const EDITOR_SECTION_ACTION_BAR: &str = "Action bar";
+pub const EDITOR_SECTION_GATEWAY: &str = "RD Gateway";
+pub const EDITOR_SECTION_CLIPBOARD: &str = "Clipboard";
+pub const EDITOR_SECTION_PORT: &str = "Port";
+pub const EDITOR_SECTION_SECURITY_TRANSFER: &str = "Security and transfer";
+pub const EDITOR_SECTION_TAGS: &str = "Tags";

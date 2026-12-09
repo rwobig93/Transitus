@@ -1441,3 +1441,65 @@ mod tests {
         assert_eq!(state.save(&store), SaveOutcome::Failed);
     }
 }
+
+#[cfg(test)]
+mod section_tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::dialogs::session_editor::form::FieldPolicy;
+    use crate::dialogs::session_editor::sections::SectionId;
+
+    fn state() -> EditorState {
+        EditorState::new(
+            SessionForm::new_session(None, FieldPolicy::default()),
+            EditorContext::default(),
+        )
+    }
+
+    #[test]
+    fn toggling_opens_a_closed_section_and_closes_an_open_one() {
+        let mut state = state();
+
+        state.toggle_section(SectionId::Notes);
+        assert!(state.open_sections().contains(&SectionId::Notes));
+        state.toggle_section(SectionId::Notes);
+        assert!(!state.open_sections().contains(&SectionId::Notes));
+    }
+
+    #[test]
+    fn collapse_all_closes_every_section_and_expand_all_opens_every_one() {
+        let mut state = state();
+
+        state.collapse_all_sections();
+        assert!(state.open_sections().is_empty());
+        state.expand_all_sections();
+        assert_eq!(state.open_sections().len(), SectionId::ALL.len());
+    }
+
+    #[test]
+    fn the_initial_set_follows_collapse_by_default() {
+        let mut collapsed = state();
+        collapsed.set_collapse_sections(true);
+        let mut open = state();
+        open.set_collapse_sections(false);
+
+        assert_eq!(
+            collapsed.open_sections(),
+            &HashSet::from([SectionId::General])
+        );
+        assert_eq!(open.open_sections().len(), SectionId::ALL.len());
+    }
+
+    #[test]
+    fn section_changes_never_mark_the_form_dirty() {
+        let mut state = state();
+
+        state.toggle_section(SectionId::Notes);
+        state.collapse_all_sections();
+        state.expand_all_sections();
+
+        assert!(!state.form().is_dirty());
+        assert!(!state.scripts_dirty());
+    }
+}

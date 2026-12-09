@@ -6,6 +6,7 @@
 //! nobody touched read `<unchanged>`, a changed one carry a reset button, and a field the whole
 //! selection does not have disappear. The tabs build their rows the same way in both cases.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use iced::widget::text::IntoFragment;
@@ -16,6 +17,7 @@ use super::Message;
 use super::bulk::BulkForm;
 use super::form::{Edit, FieldId, FormError, SessionForm};
 use super::search::Hits;
+use super::sections::SectionId;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
@@ -23,7 +25,7 @@ use crate::widgets::annotated::annotate;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::tri_state::tri_state;
-use crate::widgets::ui::{ButtonKind, SectionHeader};
+use crate::widgets::ui::{ButtonKind, Collapsible, SectionHeader};
 
 /// Width of the label column of a field row; the control takes the rest of the line.
 pub const LABEL_WIDTH: f32 = 240.0;
@@ -178,6 +180,10 @@ pub struct FieldView<'f> {
     /// The search that narrows the rows and counts those it lets through; `None` shows every
     /// row.
     search: Option<&'f Hits>,
+    /// The expanded sections; `None` expands every one.
+    open: Option<&'f HashSet<SectionId>>,
+    /// Whether a search expands the sections it has hits in.
+    expand_on_search: bool,
 }
 
 impl<'f> FieldView<'f> {
@@ -187,6 +193,8 @@ impl<'f> FieldView<'f> {
             errors,
             bulk: None,
             search: None,
+            open: None,
+            expand_on_search: false,
         }
     }
 
@@ -250,6 +258,36 @@ impl<'f> FieldView<'f> {
     /// shows its heading only when one of them does.
     pub fn passed_since(&self, mark: usize) -> bool {
         self.search.is_none_or(|search| search.count() > mark)
+    }
+
+    /// These rows with `open` as the expanded sections; without it every section is expanded.
+    /// While searching, sections with hits also expand when `expand_on_search`.
+    pub fn with_sections(self, open: &'f HashSet<SectionId>, expand_on_search: bool) -> Self {
+        Self {
+            open: Some(open),
+            expand_on_search,
+            ..self
+        }
+    }
+
+    /// The `rows` of section `id` under a collapsible header. The rows are built whether or not
+    /// the section is expanded, so a search counts the hits inside a collapsed one; a search
+    /// with no hit in them leaves the section out.
+    pub fn section<'a>(
+        &self,
+        id: SectionId,
+        rows: impl FnOnce() -> Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let mark = self.mark();
+        let body = rows();
+        if !self.passed_since(mark) {
+            return space().into();
+        }
+        let expanded = (self.is_searching() && self.expand_on_search)
+            || self.open.is_none_or(|open| open.contains(&id));
+        Collapsible::new(id.title(), expanded, Message::ToggleSection(id))
+            .body(move || body)
+            .into()
     }
 
     /// `body` under the heading `title`; a search that passed none of its fields since `mark`
@@ -1070,5 +1108,89 @@ mod bulk_tests {
                 .with_bulk(Some(&bulk))
                 .is_bulk()
         );
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use iced::widget::space;
+
+    use super::super::form::FieldPolicy;
+    use super::*;
+    use crate::widgets::annotated::probe::collect;
+    use crate::widgets::field_filter::FieldFilter;
+    use crate::widgets::ui::Part;
+
+    fn marker<'a>() -> Element<'a, Message> {
+        container(space::horizontal()).height(10).into()
+    }
+
+    fn hits(query: &str) -> Hits {
+        let mut filter = FieldFilter::default();
+        filter.set(query);
+        Hits::of(&filter).expect("an active query")
+    }
+
+    fn section_of(fields: &FieldView<'_>, id: SectionId) -> Element<'static, Message> {
+        fields.section(id, || {
+            fields.row(FieldId::Name, "Name", String::new(), marker)
+        })
+    }
+
+    fn parts(view: Element<'_, Message>) -> Vec<Part> {
+        collect::<Part, Message>(view)
+    }
+
+    #[test]
+    fn a_section_is_open_only_when_listed_without_a_search() {
+        let form = SessionForm::new_session(None, FieldPolicy::default());
+        let open = HashSet::from([SectionId::General]);
+        let fields = FieldView::new(&form, &[]).with_sections(&open, true);
+
+        assert_eq!(
+            parts(section_of(&fields, SectionId::General)),
+            [Part::Collapsible("General".to_owned(), true)]
+        );
+        assert_eq!(
+            parts(section_of(&fields, SectionId::Notes)),
+            [Part::Collapsible("Notes".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn a_collapsed_section_counts_its_hits_and_a_search_expands_it_when_asked() {
+        let form = SessionForm::new_session(None, FieldPolicy::default());
+        let open = HashSet::new();
+        let search = hits("name");
+        let fields = FieldView::new(&form, &[])
+            .searching(Some(&search))
+            .with_sections(&open, true);
+
+        let view = section_of(&fields, SectionId::Notes);
+
+        assert_eq!(search.count(), 1);
+        assert_eq!(parts(view), [Part::Collapsible("Notes".to_owned(), true)]);
+        let search = hits("name");
+        let fields = FieldView::new(&form, &[])
+            .searching(Some(&search))
+            .with_sections(&open, false);
+        assert_eq!(
+            parts(section_of(&fields, SectionId::Notes)),
+            [Part::Collapsible("Notes".to_owned(), false)]
+        );
+        assert_eq!(search.count(), 1);
+    }
+
+    #[test]
+    fn a_section_without_hits_is_hidden_while_searching() {
+        let form = SessionForm::new_session(None, FieldPolicy::default());
+        let open = SectionId::initially_open(false);
+        let search = hits("zzzz");
+        let fields = FieldView::new(&form, &[])
+            .searching(Some(&search))
+            .with_sections(&open, true);
+
+        assert!(parts(section_of(&fields, SectionId::General)).is_empty());
+        assert_eq!(search.count(), 0);
     }
 }

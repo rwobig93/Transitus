@@ -120,6 +120,9 @@ impl SessionEnd {
 /// How long a failed call waits for the session task to record the server's disconnect message.
 const DISCONNECT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// Most of a server banner kept for the sign-in failure text.
+const MAX_BANNER_BYTES: usize = 4096;
+
 type EndListener = Box<dyn Fn(&SessionEnd) + Send + Sync>;
 
 /// State shared between a [`ClientHandler`] (owned by the russh session task) and the
@@ -137,6 +140,8 @@ pub(crate) struct SessionShared {
     /// Why agent forwarding is off, for the warning about an agent channel the server opens.
     pub agent_forwarding_off_by: Option<Restriction>,
     pub inbound: Option<Arc<dyn InboundChannels>>,
+    /// The last pre-authentication banner, cut to [`MAX_BANNER_BYTES`].
+    last_banner: Mutex<Option<String>>,
     end_reason: Mutex<Option<SessionEnd>>,
     ended: watch::Sender<Option<SessionEnd>>,
     listeners: Mutex<Vec<EndListener>>,
@@ -161,11 +166,24 @@ impl SessionShared {
             agent_forwarding,
             agent_forwarding_off_by: None,
             inbound,
+            last_banner: Mutex::new(None),
             end_reason: Mutex::new(None),
             ended: watch::channel(None).0,
             listeners: Mutex::new(Vec::new()),
             verifying: watch::channel(false).0,
         }
+    }
+
+    pub fn record_banner(&self, banner: &str) {
+        let mut end = banner.len().min(MAX_BANNER_BYTES);
+        while !banner.is_char_boundary(end) {
+            end -= 1;
+        }
+        *self.last_banner.lock_recover() = Some(banner[..end].to_owned());
+    }
+
+    pub fn last_banner(&self) -> Option<String> {
+        self.last_banner.lock_recover().clone()
     }
 
     pub fn subscribe_verifying(&self) -> watch::Receiver<bool> {
@@ -336,6 +354,7 @@ impl russh::client::Handler for ClientHandler {
         banner: &str,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.shared.record_banner(banner);
         let _ = self.shared.events.send(SshEvent::Banner(banner.to_owned()));
         Ok(())
     }

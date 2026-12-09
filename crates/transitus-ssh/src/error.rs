@@ -62,7 +62,12 @@ const DISCONNECT_MESSAGE_CHARS: usize = 300;
 /// `the server closed the connection during sign-in: disconnect 2 (protocol error): <message>`;
 /// the code part is left out when the server sent none. The message is the server's own, so
 /// control characters are dropped and its length is capped.
-fn disconnect_text(phase: ConnectPhase, code: Option<u32>, description: &str) -> String {
+fn disconnect_text(
+    phase: ConnectPhase,
+    code: Option<u32>,
+    description: &str,
+    banner: Option<&str>,
+) -> String {
     let during = match phase {
         ConnectPhase::SignIn => "sign-in",
         ConnectPhase::Handshake | ConnectPhase::Tcp => "the handshake",
@@ -83,7 +88,26 @@ fn disconnect_text(phase: ConnectPhase, code: Option<u32>, description: &str) ->
         (None, false) => format!(": {message}"),
         (None, true) => String::new(),
     };
-    format!("the server closed the connection during {during}{tail}")
+    let text = format!("the server closed the connection during {during}{tail}");
+    // The banner leads, as OpenSSH prints it before the failure.
+    match banner
+        .map(sanitised_banner)
+        .filter(|banner| !banner.is_empty())
+    {
+        Some(banner) => format!("server banner: {banner}\n{text}"),
+        None => text,
+    }
+}
+
+/// The server's banner as one line without control characters, capped at
+/// [`DISCONNECT_MESSAGE_CHARS`].
+fn sanitised_banner(banner: &str) -> String {
+    let line: String = banner
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(DISCONNECT_MESSAGE_CHARS)
+        .collect();
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Why the host key or the key exchange was refused, and the setting behind it when a policy
@@ -191,11 +215,13 @@ pub enum SshError {
     HandshakeClosed(russh::Error),
     /// The server sent `SSH_MSG_DISCONNECT` while the connection was being opened. `phase` is
     /// [`ConnectPhase::Handshake`] or [`ConnectPhase::SignIn`].
-    #[error("{}", disconnect_text(*.phase, *.code, .description))]
+    #[error("{}", disconnect_text(*.phase, *.code, .description, .banner.as_deref()))]
     ServerDisconnected {
         code: Option<u32>,
         description: String,
         phase: ConnectPhase,
+        /// The last pre-authentication banner the server sent, raw; bounded when shown.
+        banner: Option<String>,
     },
     #[error(transparent)]
     Auth(#[from] AuthError),
@@ -390,6 +416,7 @@ mod tests {
             code: Some(2),
             description: "Too many authentication failures".into(),
             phase: ConnectPhase::SignIn,
+            banner: None,
         };
         assert_eq!(
             sign_in.to_string(),
@@ -405,6 +432,7 @@ mod tests {
             code: Some(99),
             description: "a\u{1b}[2Jb\n".into(),
             phase: ConnectPhase::Handshake,
+            banner: None,
         };
         assert_eq!(
             handshake.to_string(),
@@ -417,11 +445,34 @@ mod tests {
             code: None,
             description: String::new(),
             phase: ConnectPhase::SignIn,
+            banner: None,
         };
         assert_eq!(
             bare.to_string(),
             "the server closed the connection during sign-in"
         );
+    }
+
+    #[test]
+    fn a_banner_leads_the_disconnect_text_sanitised_and_capped() {
+        let with = |banner: &str| SshError::ServerDisconnected {
+            code: Some(2),
+            description: "bye".into(),
+            phase: ConnectPhase::SignIn,
+            banner: Some(banner.to_owned()),
+        };
+        assert_eq!(
+            with("Authorised\u{1b}[2J use only\r\n").to_string(),
+            "server banner: Authorised [2J use only\n\
+             the server closed the connection during sign-in: disconnect 2 (protocol error): bye"
+        );
+        let long = with(&"x".repeat(5000)).to_string();
+        let banner_line = long.lines().next().unwrap();
+        assert_eq!(
+            banner_line.chars().count(),
+            "server banner: ".len() + DISCONNECT_MESSAGE_CHARS
+        );
+        assert!(!with(" \n ").to_string().contains("server banner"));
     }
 
     #[test]

@@ -28,6 +28,10 @@ struct Rejects;
 
 impl Handler for Rejects {
     type Error = russh::Error;
+
+    async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
+        Ok(Some("Authorised use only\n".into()))
+    }
 }
 
 /// While the client waits for the password, the server ends the connection; then it answers.
@@ -90,7 +94,9 @@ async fn a_disconnect_during_sign_in_reports_the_servers_code_and_message() {
             code,
             description,
             phase,
+            banner,
         } => {
+            assert_eq!(banner.as_deref(), Some("Authorised use only\n"));
             assert_eq!(*code, Some(2));
             assert_eq!(description, "Too many authentication failures");
             assert_eq!(*phase, ConnectPhase::SignIn);
@@ -99,7 +105,8 @@ async fn a_disconnect_during_sign_in_reports_the_servers_code_and_message() {
     }
     assert_eq!(
         err.to_string(),
-        "the server closed the connection during sign-in: disconnect 2 (protocol error): \
+        "server banner: Authorised use only\n\
+         the server closed the connection during sign-in: disconnect 2 (protocol error): \
          Too many authentication failures"
     );
     assert!(!err.retryable());

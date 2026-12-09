@@ -300,6 +300,7 @@ impl SshClient {
                                 code,
                                 description,
                                 phase: ConnectPhase::Handshake,
+                                banner: shared.last_banner(),
                             },
                             None => SshError::HandshakeClosed(err),
                         }
@@ -357,6 +358,7 @@ impl SshClient {
                         code,
                         description,
                         phase: ConnectPhase::SignIn,
+                        banner: self.shared.last_banner(),
                     },
                     None => err.into(),
                 });

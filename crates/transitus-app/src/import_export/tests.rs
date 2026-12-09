@@ -262,6 +262,10 @@ fn counts(bundle: &ImportBundle) -> Vec<(ItemKind, usize)> {
             entities.keepalive_profiles.len(),
         ),
         (
+            ItemKind::KeyMappingProfile,
+            entities.key_mapping_profiles.len(),
+        ),
+        (
             ItemKind::SshConfigProfile,
             entities.ssh_config_profiles.len(),
         ),
@@ -310,6 +314,7 @@ fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_s
         color_profiles: ids(1).into_iter().map(ColorProfileId).collect(),
         highlight_profiles: ids(1).into_iter().map(HighlightProfileId).collect(),
         keepalive_profiles: ids(1).into_iter().map(KeepaliveProfileId).collect(),
+        key_mapping_profiles: Vec::new(),
         ssh_config_profiles: ids(2).into_iter().map(SshConfigProfileId).collect(),
         protocol_profiles: ids(2)
             .into_iter()
@@ -416,6 +421,7 @@ fn unticking_categories_leaves_them_out_of_the_file_and_the_counts_match_the_pre
             (ItemKind::ColorProfile, 0),
             (ItemKind::HighlightProfile, 1),
             (ItemKind::KeepaliveProfile, 1),
+            (ItemKind::KeyMappingProfile, 0),
             (ItemKind::SshConfigProfile, 2),
             (ItemKind::ProtocolProfile, 2),
             (ItemKind::ButtonBar, 0),
@@ -434,7 +440,7 @@ fn unticking_categories_leaves_them_out_of_the_file_and_the_counts_match_the_pre
 #[test]
 fn every_combination_of_categories_previews_exactly_what_the_exporter_bundles() {
     let data = Data::new();
-    let toggled = &Category::ALL[..7];
+    let toggled = &Category::ALL[..8];
     for mask in 0u32..(1 << toggled.len()) {
         let mut categories = without(&[Category::Credentials]);
         for (bit, category) in toggled.iter().enumerate() {
@@ -910,9 +916,9 @@ fn the_export_mode_draws_its_controls_for_every_vault_state() {
                 .any(|(id, _)| *id == named(export_view::FIRST_ID)),
             "{vault:?}: {focusables:?}"
         );
-        // Two mode tabs, eleven checkboxes, two passphrase fields, Show, Close and Export, plus
+        // Two mode tabs, twelve checkboxes, two passphrase fields, Show, Close and Export, plus
         // the credentials box when the vault is unlocked or Unlock when it is locked.
-        let expected = if vault == VaultState::Missing { 18 } else { 19 };
+        let expected = if vault == VaultState::Missing { 19 } else { 20 };
         assert_eq!(focusables.len(), expected, "{vault:?}: {focusables:?}");
     }
 }

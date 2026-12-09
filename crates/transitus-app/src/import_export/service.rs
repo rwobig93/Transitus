@@ -52,6 +52,7 @@ pub enum Category {
     ColorProfiles,
     HighlightProfiles,
     KeepaliveProfiles,
+    KeyMappingProfiles,
     SshConfigProfiles,
     ProtocolProfiles,
     ButtonBars,
@@ -64,11 +65,12 @@ pub enum Category {
 
 impl Category {
     /// Every category in the order the window lists them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::FoldersAndSessions,
         Self::ColorProfiles,
         Self::HighlightProfiles,
         Self::KeepaliveProfiles,
+        Self::KeyMappingProfiles,
         Self::SshConfigProfiles,
         Self::ProtocolProfiles,
         Self::ButtonBars,
@@ -86,6 +88,7 @@ impl Category {
             ItemKind::ColorProfile => Self::ColorProfiles,
             ItemKind::HighlightProfile => Self::HighlightProfiles,
             ItemKind::KeepaliveProfile => Self::KeepaliveProfiles,
+            ItemKind::KeyMappingProfile => Self::KeyMappingProfiles,
             ItemKind::SshConfigProfile => Self::SshConfigProfiles,
             ItemKind::ProtocolProfile => Self::ProtocolProfiles,
             ItemKind::ButtonBar => Self::ButtonBars,
@@ -133,6 +136,10 @@ impl Categories {
                 .pick(Category::HighlightProfiles, everything.highlight_profiles),
             keepalive_profiles: self
                 .pick(Category::KeepaliveProfiles, everything.keepalive_profiles),
+            key_mapping_profiles: self.pick(
+                Category::KeyMappingProfiles,
+                everything.key_mapping_profiles,
+            ),
             ssh_config_profiles: self
                 .pick(Category::SshConfigProfiles, everything.ssh_config_profiles),
             protocol_profiles: self.pick(Category::ProtocolProfiles, everything.protocol_profiles),
@@ -188,12 +195,13 @@ pub struct Preview {
 
 impl Preview {
     /// Kinds in the order the window lists them.
-    const KINDS: [ItemKind; 13] = [
+    const KINDS: [ItemKind; 14] = [
         ItemKind::Folder,
         ItemKind::Session,
         ItemKind::ColorProfile,
         ItemKind::HighlightProfile,
         ItemKind::KeepaliveProfile,
+        ItemKind::KeyMappingProfile,
         ItemKind::SshConfigProfile,
         ItemKind::ProtocolProfile,
         ItemKind::ButtonBar,
@@ -257,6 +265,11 @@ impl Preview {
                     .collect(),
                 ItemKind::KeepaliveProfile => entities
                     .keepalive_profiles
+                    .iter()
+                    .map(|i| i.name.as_str())
+                    .collect(),
+                ItemKind::KeyMappingProfile => entities
+                    .key_mapping_profiles
                     .iter()
                     .map(|i| i.name.as_str())
                     .collect(),

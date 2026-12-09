@@ -86,7 +86,7 @@ impl SessionWarningWindows {
             container(WindowHeader::new(strings::SESSION_WARNINGS_TITLE))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            container(style::scroll(list))
+            container(style::scroll_form(list))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill)
                 .height(Length::Fill),

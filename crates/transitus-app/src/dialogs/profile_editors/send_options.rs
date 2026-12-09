@@ -187,7 +187,7 @@ impl SendOptions {
             container(WindowHeader::new(strings::SEND_OPTIONS_TITLE))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            container(style::scroll(cards))
+            container(style::scroll_form(cards))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill)
                 .height(Length::Fill),

@@ -230,7 +230,7 @@ impl SessionDetailsWindows {
                     .fold(column![].spacing(style::SPACE_SM), |all, (at, section)| {
                         all.push(Self::section_view(at, section, per_row))
                     });
-                container(style::scroll(sections))
+                container(style::scroll_form(sections))
                     .padding(style::SPACE_SM)
                     .width(Length::Fill)
                     .height(Length::Fill)

@@ -973,7 +973,7 @@ impl PromptQueue {
             content =
                 content.push(text(strings::prompt_more_waiting(self.items.len() - 1)).size(12));
         }
-        let dialog: Element<'_, Message> = container(style::scroll(content))
+        let dialog: Element<'_, Message> = container(style::scroll_form(content))
             .padding(16)
             .max_width(DIALOG_WIDTH)
             .max_height(600)

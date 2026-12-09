@@ -101,7 +101,7 @@ impl FailuresWindow {
             container(WindowHeader::new(strings::TRIGGER_FAILURES_TITLE))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            container(style::scroll(list.width(Length::Fill)))
+            container(style::scroll_form(list.width(Length::Fill)))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill)
                 .height(Length::Fill),

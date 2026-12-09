@@ -190,7 +190,7 @@ impl PasteReview {
                 .height(Length::Fixed(EDITOR_HEIGHT))
                 .into(),
             Text::ReadOnly { preview, .. } => container(
-                style::scroll(text(preview.as_str()).size(style::TEXT_SM)).width(Length::Fill),
+                style::scroll_form(text(preview.as_str()).size(style::TEXT_SM)).width(Length::Fill),
             )
             .height(Length::Fixed(EDITOR_HEIGHT))
             .padding(6)

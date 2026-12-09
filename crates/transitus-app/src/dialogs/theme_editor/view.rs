@@ -26,7 +26,7 @@ const ANSI_PER_COLUMN: u8 = (ANSI_COUNT / 2) as u8;
 impl ThemeEditor {
     /// The editor filling its window.
     pub(super) fn view(&self) -> Element<'_, Message> {
-        let scrolled = style::scroll(
+        let scrolled = style::scroll_form(
             column![
                 self.details(),
                 row![self.colors(), self.preview()].spacing(style::SPACE_MD),

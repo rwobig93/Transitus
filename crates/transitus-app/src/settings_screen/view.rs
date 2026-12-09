@@ -44,7 +44,7 @@ impl SettingsModel {
             );
         }
         right = right.push(
-            style::scroll(
+            style::scroll_form(
                 container(column(cards).spacing(style::SPACE_MD))
                     .padding(16)
                     .width(Length::Fill),
@@ -208,7 +208,7 @@ impl SettingsModel {
                 .on_press(Message::SectionSelected(section))
                 .into()
         });
-        let list = style::scroll(column(entries).spacing(TAB_GAP).padding(style::SPACE_SM));
+        let list = style::scroll_form(column(entries).spacing(TAB_GAP).padding(style::SPACE_SM));
         let search = key_hook(
             search_bar(
                 strings::SETTINGS_SEARCH_PLACEHOLDER,

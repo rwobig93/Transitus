@@ -742,6 +742,14 @@ pub fn scroll<'a, Message: 'a>(
     scrollable(content).style(scrollbar)
 }
 
+/// A vertical scrollable area for forms and dialogs: the rail is embedded so it takes layout
+/// space instead of floating over the rows.
+pub fn scroll_form<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Scrollable<'a, Message> {
+    scroll(content).spacing(SPACE_SM)
+}
+
 /// A scroll bar: a slim rail with a rounded thumb that takes the accent color under the pointer.
 pub fn scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let thumb = |color: Color| scrollable::Rail {

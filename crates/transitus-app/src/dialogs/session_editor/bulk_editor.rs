@@ -446,7 +446,7 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
         .with_bulk(Some(state.form()))
         .searching(hits.as_ref());
     let content = bulk_tab(state, &fields, ids, state.tab());
-    let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
+    let body = style::scroll_form(container(content).padding(iced::Padding::ZERO.left(8.0)).width(Length::Fill))
         .height(Length::Fill);
     let body = column![
         search::bar(state.search(), ids.search.clone()),

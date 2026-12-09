@@ -78,7 +78,7 @@ impl KeymapsWindow {
             container(WindowHeader::new(strings::KEYMAPS_TITLE))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            container(style::scroll(cards))
+            container(style::scroll_form(cards))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill)
                 .height(Length::Fill),

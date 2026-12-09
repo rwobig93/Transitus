@@ -200,7 +200,7 @@ impl LiveForwards {
             container(WindowHeader::new(strings::LIVE_FORWARDS_TITLE))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            container(style::scroll(body))
+            container(style::scroll_form(body))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill)
                 .height(Length::Fill),

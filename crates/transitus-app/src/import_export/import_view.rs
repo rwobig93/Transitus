@@ -153,7 +153,7 @@ impl ImportWizard {
             .id(IMPORT_ID)
             .on_press_maybe(editable.then_some(Message::Preview));
         column![
-            style::scroll(
+            style::scroll_form(
                 column![
                     text(strings::IMPORT_INTRO).style(secondary_text),
                     card.into_element()
@@ -246,7 +246,7 @@ impl ImportWizard {
             .id(IMPORT_ID)
             .on_press_maybe(review.can_import().then_some(Message::Import));
         column![
-            style::scroll(parts).height(Length::Fill),
+            style::scroll_form(parts).height(Length::Fill),
             notes,
             ButtonRow::new()
                 .push(back_button())

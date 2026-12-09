@@ -965,7 +965,7 @@ impl SourcesTab {
                     .height(Length::Fill)
                     .into()
             } else {
-                container(style::scroll(column(rows).spacing(4)))
+                container(style::scroll_form(column(rows).spacing(4)))
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into()

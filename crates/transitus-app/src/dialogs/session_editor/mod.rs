@@ -1153,7 +1153,7 @@ fn ready_view<'a>(
     let hits = Hits::of(state.search());
     let fields = FieldView::new(state.form(), &errors).searching(hits.as_ref());
     let content = editor_tab(state, &fields, ids, state.tab(), Some(state.notes()));
-    let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
+    let body = style::scroll_form(container(content).padding(iced::Padding::ZERO.left(8.0)).width(Length::Fill))
         .height(Length::Fill);
     let body = column![
         search::bar(state.search(), ids.search.clone()),

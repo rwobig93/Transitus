@@ -900,7 +900,7 @@ impl BulkWindow {
             container(WindowHeader::new(strings::BULK_HEADER))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            style::scroll(container(body).padding(style::SPACE_SM).width(Length::Fill))
+            style::scroll_form(container(body).padding(style::SPACE_SM).width(Length::Fill))
                 .height(Length::Fill),
             container(
                 ButtonRow::new()
@@ -972,7 +972,7 @@ impl BulkWindow {
                 strings::BULK_COL_RESULT,
                 strings::BULK_COL_TRIGGERS,
             ]),
-            container(style::scroll(rows.width(Length::Fill)))
+            container(style::scroll_form(rows.width(Length::Fill)))
                 .padding(style::SPACE_XS)
                 .height(Length::Fixed(TABLE_HEIGHT))
                 .style(style::card),

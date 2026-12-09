@@ -1283,7 +1283,7 @@ impl<E: ProfileEditor> Shell<E> {
                 .button(strings::PROFILES_NEW)
                 .width(Length::Fill)
                 .on_press(ShellMessage::New),
-            container(style::scroll(list)).height(Length::Fill),
+            container(style::scroll_form(list)).height(Length::Fill),
         ]
         .spacing(8)
         .width(Length::Fill)
@@ -1309,8 +1309,8 @@ impl<E: ProfileEditor> Shell<E> {
             },
         ]
         .spacing(12);
-        let body = style::scroll(
-            container(current.editor.view().map(ShellMessage::Edit)).padding([0.0, 8.0]),
+        let body = style::scroll_form(
+            container(current.editor.view().map(ShellMessage::Edit)).padding(iced::Padding::ZERO.left(8.0)),
         )
         .width(Length::Fill);
         let mut content = column![]

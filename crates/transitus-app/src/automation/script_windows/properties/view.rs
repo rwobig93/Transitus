@@ -30,7 +30,7 @@ impl PropertiesWindow {
             container(WindowHeader::new(self.details.display_name.as_str()))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            style::scroll(container(body).padding(style::SPACE_SM).width(Length::Fill))
+            style::scroll_form(container(body).padding(style::SPACE_SM).width(Length::Fill))
                 .height(Length::Fill),
             container(
                 ButtonRow::new()

@@ -362,7 +362,7 @@ impl RunWindow {
             container(header)
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            container(style::scroll(
+            container(style::scroll_form(
                 container(body)
                     .padding([0.0, style::SPACE_SM])
                     .width(Length::Fill)

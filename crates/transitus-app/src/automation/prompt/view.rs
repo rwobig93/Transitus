@@ -102,7 +102,7 @@ pub(super) fn dialog(item: &Item, waiting: usize) -> Element<'_, Message> {
         body = body.push(text(strings::prompt_more_waiting(waiting)).size(style::TEXT_SM));
     }
     let inner = column![
-        container(style::scroll(body)).max_height(BODY_MAX_HEIGHT),
+        container(style::scroll_form(body)).max_height(BODY_MAX_HEIGHT),
         parts.buttons
     ]
     .spacing(style::SPACE_MD)

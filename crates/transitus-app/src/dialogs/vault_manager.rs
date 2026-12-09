@@ -2017,7 +2017,7 @@ impl VaultManager {
         }
         // A form can be taller than a window made small.
         let content: Element<'_, Message> = match &open.view {
-            View::Form(_) | View::ChangePassword(_) | View::Picker(_) => style::scroll(content)
+            View::Form(_) | View::ChangePassword(_) | View::Picker(_) => style::scroll_form(content)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
@@ -2044,7 +2044,7 @@ impl VaultManager {
         };
         let content = sources.body();
         let content: Element<'_, Message> = if sources.is_editing() {
-            style::scroll(content)
+            style::scroll_form(content)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -2068,7 +2068,7 @@ impl VaultManager {
         };
         let content = secrets.body();
         let content: Element<'_, Message> = if secrets.is_editing() {
-            style::scroll(content)
+            style::scroll_form(content)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -2120,7 +2120,7 @@ impl VaultManager {
             content = content.push(if rows.is_empty() {
                 container(text(strings::VAULT_MANAGER_NO_MATCHES)).height(Length::Fill)
             } else {
-                container(style::scroll(column(rows).spacing(4)))
+                container(style::scroll_form(column(rows).spacing(4)))
                     .width(Length::Fill)
                     .height(Length::Fill)
             });
@@ -2232,7 +2232,7 @@ impl VaultManager {
         );
         let page: Element<'_, Message> = match form.page {
             FormPage::Details => Self::details_view(form).into(),
-            FormPage::Fields => style::scroll(Self::fields_view(form)).into(),
+            FormPage::Fields => style::scroll_form(Self::fields_view(form)).into(),
             FormPage::Tags => column![
                 form_rows::note(strings::VAULT_ENTRY_TAGS_NOTE),
                 form.tags
@@ -2240,7 +2240,7 @@ impl VaultManager {
             ]
             .spacing(10)
             .into(),
-            FormPage::Scripts => style::scroll(
+            FormPage::Scripts => style::scroll_form(
                 column![
                     form_rows::note(strings::VAULT_ENTRY_SCRIPTS_NOTE),
                     form.scripts.view(

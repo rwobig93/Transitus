@@ -395,7 +395,7 @@ impl ExportState {
             self.preview_card(),
         ]
         .spacing(style::SPACE_MD);
-        let scrolled = style::scroll(
+        let scrolled = style::scroll_form(
             column![
                 text(strings::EXPORT_INTRO).style(secondary_text),
                 choices,

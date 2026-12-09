@@ -805,7 +805,7 @@ impl HighlightEditor {
             ))
             .size(style::TEXT_SM)
             .style(crate::theme::secondary_text),
-            container(style::scroll(lines).width(Length::Fill))
+            container(style::scroll_form(lines).width(Length::Fill))
                 .padding(8)
                 .max_height(SAMPLE_HEIGHT)
                 .width(Length::Fill)

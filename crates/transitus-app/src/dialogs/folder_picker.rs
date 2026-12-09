@@ -165,7 +165,7 @@ impl FolderPicker {
         } else {
             column(rows).spacing(ROW_SPACING).width(Length::Fill).into()
         };
-        content = content.push(container(style::scroll(list)).max_height(LIST_HEIGHT));
+        content = content.push(container(style::scroll_form(list)).max_height(LIST_HEIGHT));
         content = content.push(
             ButtonRow::new()
                 .push(

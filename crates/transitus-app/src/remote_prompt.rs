@@ -266,7 +266,7 @@ pub fn dialog<'a, M: Clone + 'a>(
     if behind > 0 {
         content = content.push(text(strings::prompt_more_waiting(behind)).size(12));
     }
-    let card: Element<'a, M> = container(style::scroll(content))
+    let card: Element<'a, M> = container(style::scroll_form(content))
         .padding(16)
         .max_width(DIALOG_WIDTH)
         .max_height(640)

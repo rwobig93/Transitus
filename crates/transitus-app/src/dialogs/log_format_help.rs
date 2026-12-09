@@ -106,7 +106,7 @@ impl LogFormatHelp {
             container(WindowHeader::new(strings::LOG_FORMAT_HELP_TITLE))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            container(style::scroll(body))
+            container(style::scroll_form(body))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill)
                 .height(Length::Fill),

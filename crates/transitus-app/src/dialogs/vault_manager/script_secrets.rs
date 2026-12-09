@@ -538,7 +538,7 @@ impl ScriptSecrets {
             content = content.push(if rows.is_empty() {
                 container(text(strings::SCRIPT_SECRETS_NO_MATCHES)).height(Length::Fill)
             } else {
-                container(style::scroll(column(rows).spacing(4)))
+                container(style::scroll_form(column(rows).spacing(4)))
                     .width(Length::Fill)
                     .height(Length::Fill)
             });

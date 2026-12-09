@@ -776,7 +776,7 @@ impl Model {
             .width(Length::Fill)
             .padding(Padding::ZERO.right(style::SPACE_MD));
         let mut changelog = SectionCard::new(strings::UPDATE_NOTES_HEADING).push(
-            style::scroll(notes)
+            style::scroll_form(notes)
                 .width(Length::Fill)
                 .height(Length::Fill),
         );

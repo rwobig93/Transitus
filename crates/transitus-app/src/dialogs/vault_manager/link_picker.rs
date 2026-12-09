@@ -343,7 +343,7 @@ impl LinkPicker {
                 .on_press(Top::Picker(Message::Select(index)))
                 .into()
         });
-        container(style::scroll(column(rows).spacing(2)))
+        container(style::scroll_form(column(rows).spacing(2)))
             .width(Length::Fill)
             .height(Length::Fill)
             .into()

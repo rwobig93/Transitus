@@ -268,6 +268,7 @@ fn field<'a>(label: &'static str, input: Element<'a, Edit>) -> Element<'a, Edit>
 pub struct KeepaliveEditor {
     saved: Draft,
     draft: Draft,
+    read_only: bool,
 }
 
 impl KeepaliveEditor {
@@ -290,7 +291,12 @@ impl ProfileEditor for KeepaliveEditor {
         Self {
             saved: draft.clone(),
             draft,
+            read_only: false,
         }
+    }
+
+    fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
     }
 
     fn edit(&mut self, edit: Edit) {
@@ -338,16 +344,17 @@ impl ProfileEditor for KeepaliveEditor {
 
     fn view(&self) -> Element<'_, Edit> {
         let draft = &self.draft;
+        let editable = !self.read_only;
         let seconds = |value: &str, on_input: fn(String) -> Edit| {
             style::text_field(strings::KEEPALIVE_PLACEHOLDER_SECONDS, value)
-                .on_input(on_input)
+                .on_input_maybe(editable.then_some(on_input))
                 .width(100)
         };
 
         let protocol = column![
             key_check(draft.protocol_on)
                 .label(strings::KEEPALIVE_PROTOCOL)
-                .on_toggle(Edit::Protocol),
+                .on_toggle_maybe(editable.then_some(Edit::Protocol)),
             text(strings::KEEPALIVE_PROTOCOL_NOTE)
                 .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
@@ -363,7 +370,7 @@ impl ProfileEditor for KeepaliveEditor {
                 .push(field(
                     strings::KEEPALIVE_PROBE_COUNT,
                     style::text_field(strings::KEEPALIVE_PLACEHOLDER_PROBES, &draft.probe_count)
-                        .on_input(Edit::ProbeCount)
+                        .on_input_maybe(editable.then_some(Edit::ProbeCount))
                         .width(100)
                         .into(),
                 ));
@@ -372,7 +379,7 @@ impl ProfileEditor for KeepaliveEditor {
         let tcp = column![
             key_check(draft.tcp_on)
                 .label(strings::KEEPALIVE_TCP)
-                .on_toggle(Edit::Tcp),
+                .on_toggle_maybe(editable.then_some(Edit::Tcp)),
             text(strings::KEEPALIVE_TCP_NOTE)
                 .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
@@ -389,7 +396,7 @@ impl ProfileEditor for KeepaliveEditor {
         let custom = column![
             key_check(draft.custom_on)
                 .label(strings::KEEPALIVE_CUSTOM)
-                .on_toggle(Edit::Custom),
+                .on_toggle_maybe(editable.then_some(Edit::Custom)),
             text(strings::KEEPALIVE_CUSTOM_NOTE)
                 .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
@@ -400,9 +407,13 @@ impl ProfileEditor for KeepaliveEditor {
             custom_fields = custom_fields
                 .push(field(
                     strings::KEEPALIVE_PAYLOAD_KIND,
-                    key_select(PayloadKind::ALL, Some(draft.kind), Edit::CustomKind)
-                        .width(Length::Fill)
-                        .into(),
+                    if editable {
+                        key_select(PayloadKind::ALL, Some(draft.kind), Edit::CustomKind)
+                            .width(Length::Fill)
+                            .into()
+                    } else {
+                        text(draft.kind.to_string()).into()
+                    },
                 ))
                 .push(field(
                     strings::KEEPALIVE_PAYLOAD,
@@ -413,7 +424,7 @@ impl ProfileEditor for KeepaliveEditor {
                         },
                         &draft.payload,
                     )
-                    .on_input(Edit::CustomPayload)
+                    .on_input_maybe(editable.then_some(Edit::CustomPayload))
                     .into(),
                 ))
                 .push(field(

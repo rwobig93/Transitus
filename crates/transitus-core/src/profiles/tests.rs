@@ -647,7 +647,7 @@ fn save_validated_refuses_a_taken_name_and_an_invalid_profile_and_writes_nothing
         keepalives.store.save_validated(&invalid, &Veto(veto)),
         Err(SaveError::Invalid(vec!["no".to_owned()]))
     );
-    assert_eq!(names(&keepalives.store), ["Quiet"]);
+    assert_eq!(names(&keepalives.store), ["Network Gear", "Quiet"]);
 }
 
 #[test]
@@ -666,7 +666,7 @@ fn save_validated_writes_a_valid_profile_and_an_edit_of_a_stored_one() {
         .save_validated(&profile, &AcceptAll)
         .expect("edit under its own name");
 
-    assert_eq!(names(&keepalives.store), ["Quiet"]);
+    assert_eq!(names(&keepalives.store), ["Network Gear", "Quiet"]);
     assert_eq!(
         keepalives
             .store
@@ -806,6 +806,7 @@ fn builtin_cannot_be_shadowed<P: ProfileKind + Clone + PartialEq + std::fmt::Deb
 fn a_raw_save_of_a_builtin_is_refused_and_a_stray_file_with_its_id_changes_nothing() {
     builtin_cannot_be_shadowed(&common());
     builtin_cannot_be_shadowed(&SshProtocolProfile::builtin_profile());
+    builtin_cannot_be_shadowed(&KeepaliveProfile::builtins().remove(0));
 }
 
 #[test]
@@ -884,7 +885,7 @@ fn a_builtin_is_a_valid_replacement_and_its_users_are_listed() {
 }
 
 #[test]
-fn the_other_kinds_list_no_builtin() {
+fn the_kinds_without_builtins_list_none() {
     let data = Data::new();
     let colors = data.profiles::<ColorProfile>();
     let keepalives = data.profiles::<KeepaliveProfile>();
@@ -896,7 +897,7 @@ fn the_other_kinds_list_no_builtin() {
     add(&bars, "b");
 
     assert_eq!(names(&colors.store), ["c"]);
-    assert_eq!(names(&keepalives.store), ["k"]);
+    assert_eq!(names(&keepalives.store), ["k", "Network Gear"]);
     assert_eq!(names(&ssh.store), ["s"]);
     assert_eq!(names(&bars.store), ["b"]);
     assert!(ColorProfile::builtins().is_empty());

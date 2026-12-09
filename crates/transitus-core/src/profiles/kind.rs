@@ -5,9 +5,9 @@
 
 use std::fmt::Debug;
 
-use super::builtin;
 use super::defaults::{BarDefaults, DefaultFor, InProtocolProfiles};
 use super::usage::{BarUsage, ProtocolReferences, ReferencedUsage, Usage};
+use super::{builtin, builtin_keepalive};
 use crate::model::{
     AlgorithmChoice, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId, HighlightProfile,
     HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, ProfileChoice, ProfileProtocol,
@@ -263,6 +263,18 @@ impl ProfileKind for KeepaliveProfile {
             custom: None,
             schema_version: Self::SCHEMA_VERSION,
         }
+    }
+
+    fn builtins() -> Vec<Self> {
+        builtin_keepalive::all().to_vec()
+    }
+
+    fn builtin(id: Self::Id) -> Option<Self> {
+        builtin_keepalive::get(id).cloned()
+    }
+
+    fn is_builtin(id: Self::Id) -> bool {
+        builtin_keepalive::is_builtin(id)
     }
 
     fn referenced_by(session: &Session) -> Option<Self::Id> {

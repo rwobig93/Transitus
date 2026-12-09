@@ -15,6 +15,7 @@
 //!   editors dialog and the automation API both work on.
 
 pub mod builtin;
+pub mod builtin_keepalive;
 pub mod defaults;
 pub mod kind;
 pub mod protocol;

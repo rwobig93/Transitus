@@ -29,6 +29,7 @@ use crate::strings::{self, ScriptRunState};
 use crate::style::{self, PillKind};
 use crate::widgets::key_value_rows::KeyValueRows;
 use crate::widgets::readonly_text::ReadonlyText;
+use crate::widgets::resizable_text::{ResizableHeight, resizable_text};
 use crate::widgets::ui::{ButtonKind, ButtonRow, Collapsible, Pill, SectionHeader, WindowHeader};
 
 /// The Copy summary button.
@@ -36,7 +37,8 @@ pub const COPY_ID: &str = "script-run-copy";
 /// The Close button.
 pub const CLOSE_ID: &str = "script-run-close";
 
-/// The tallest an open text section grows; a longer text scrolls inside it.
+/// The height an open text section starts at, at most; a longer text scrolls inside it and the
+/// user can drag the box taller.
 const SECTION_MAX_HEIGHT: f32 = 320.0;
 /// The height of a text line of a section, with room for its padding added per section.
 const LINE_HEIGHT: f32 = style::TEXT_BASE * 1.4;
@@ -57,6 +59,12 @@ pub enum Message {
     Edit(text_editor::Action),
     /// An action of the text of a section of the script.
     EditSection(usize, text_editor::Action),
+    /// The grip under the output moved so many pixels since it was pressed.
+    ResizeOutput(f32),
+    OutputResized,
+    /// The grip under the text of a section moved so many pixels since it was pressed.
+    ResizeSection(usize, f32),
+    SectionResized(usize),
     /// Opens or closes a part.
     Toggle(SectionKey),
     CopyOutput,
@@ -197,8 +205,10 @@ pub struct RunWindow {
     /// The panel no longer lists the run.
     gone: bool,
     output: ReadonlyText,
+    output_height: ResizableHeight,
     /// The text of each section of the script's result, in order.
     sections: Vec<ReadonlyText>,
+    section_heights: Vec<ResizableHeight>,
     /// The summary as text, which Copy summary puts on the clipboard.
     summary: ReadonlyText,
     expanded: BTreeSet<SectionKey>,
@@ -213,7 +223,9 @@ impl RunWindow {
             snapshot: None,
             gone: false,
             output: ReadonlyText::default(),
+            output_height: ResizableHeight::default(),
             sections: Vec::new(),
+            section_heights: Vec::new(),
             summary: ReadonlyText::default(),
             expanded: BTreeSet::new(),
             chosen: false,
@@ -255,6 +267,8 @@ impl RunWindow {
             .map_or(&[][..], |result| &result.sections[..]);
         self.sections
             .resize_with(sections.len(), ReadonlyText::default);
+        self.section_heights
+            .resize_with(sections.len(), ResizableHeight::default);
         for (shown, section) in self.sections.iter_mut().zip(sections) {
             shown.set_text(section.text.clone().unwrap_or_default());
         }
@@ -300,6 +314,30 @@ impl RunWindow {
             Message::EditSection(position, action) => {
                 if let Some(section) = self.sections.get_mut(position) {
                     section.perform(action);
+                }
+                Update::none()
+            }
+            Message::ResizeOutput(delta) => {
+                let default = Self::default_height(&self.output);
+                self.output_height.drag(delta, default);
+                Update::none()
+            }
+            Message::OutputResized => {
+                self.output_height.end();
+                Update::none()
+            }
+            Message::ResizeSection(position, delta) => {
+                if let (Some(height), Some(section)) = (
+                    self.section_heights.get_mut(position),
+                    self.sections.get(position),
+                ) {
+                    height.drag(delta, Self::default_height(section));
+                }
+                Update::none()
+            }
+            Message::SectionResized(position) => {
+                if let Some(height) = self.section_heights.get_mut(position) {
+                    height.end();
                 }
                 Update::none()
             }
@@ -532,9 +570,19 @@ impl RunWindow {
                 } else {
                     Font::DEFAULT
                 };
-                content = content.push(Self::text_view(text, font, move |action| {
-                    Message::EditSection(position, action)
-                }));
+                let height = self
+                    .section_heights
+                    .get(position)
+                    .copied()
+                    .unwrap_or_default();
+                content = content.push(Self::text_view(
+                    text,
+                    height,
+                    font,
+                    move |action| Message::EditSection(position, action),
+                    move |delta| Message::ResizeSection(position, delta),
+                    Message::SectionResized(position),
+                ));
             }
             content.into()
         })
@@ -562,7 +610,14 @@ impl RunWindow {
                     .style(crate::theme::secondary_text)
                     .into()
             } else {
-                Self::text_view(&self.output, Font::MONOSPACE, Message::Edit)
+                Self::text_view(
+                    &self.output,
+                    self.output_height,
+                    Font::MONOSPACE,
+                    Message::Edit,
+                    Message::ResizeOutput,
+                    Message::OutputResized,
+                )
             }
         })
         .into()
@@ -587,15 +642,29 @@ impl RunWindow {
         .into()
     }
 
-    /// `shown` as an editor tall enough for its lines, at most [`SECTION_MAX_HEIGHT`].
+    /// The height a text box starts at: tall enough for its lines, at most [`SECTION_MAX_HEIGHT`].
+    fn default_height(shown: &ReadonlyText) -> f32 {
+        let lines = shown.text().lines().count().max(1) as f32;
+        (lines * LINE_HEIGHT + 2.0 * style::SPACE_SM).min(SECTION_MAX_HEIGHT)
+    }
+
+    /// `shown` as a scrollable box with a grip under it that resizes it.
     fn text_view<'a>(
         shown: &'a ReadonlyText,
+        height: ResizableHeight,
         font: Font,
         on_action: impl Fn(text_editor::Action) -> Message + 'a,
+        on_resizing: impl Fn(f32) -> Message + 'a,
+        on_resized: Message,
     ) -> Element<'a, Message> {
-        let lines = shown.text().lines().count().max(1) as f32;
-        let height = (lines * LINE_HEIGHT + 2.0 * style::SPACE_SM).min(SECTION_MAX_HEIGHT);
-        shown.view_with(on_action, Length::Fixed(height), font)
+        resizable_text(
+            shown,
+            height.shown(Self::default_height(shown)),
+            font,
+            on_action,
+            on_resizing,
+            on_resized,
+        )
     }
 
     /// The labelled values of a script's rows or section, to push more onto.
@@ -867,6 +936,28 @@ mod tests {
             ["[Toggle(Output)]", "[CopySummary]", "[Close]"],
             "no Copy output without output"
         );
+    }
+
+    #[test]
+    fn dragging_the_output_grip_resizes_it_and_a_reopened_window_starts_over() {
+        let (panel, _clock, mut window) = started();
+        let start = window
+            .output_height
+            .shown(RunWindow::default_height(&window.output));
+
+        let _ = window.update(Message::ResizeOutput(60.0));
+        let _ = window.update(Message::OutputResized);
+        let taller = window
+            .output_height
+            .shown(RunWindow::default_height(&window.output));
+        assert_eq!(taller, start + 60.0);
+
+        let mut reopened = RunWindow::new(ID);
+        reopened.sync(&panel);
+        let fresh = reopened
+            .output_height
+            .shown(RunWindow::default_height(&reopened.output));
+        assert_eq!(fresh, start);
     }
 
     #[test]

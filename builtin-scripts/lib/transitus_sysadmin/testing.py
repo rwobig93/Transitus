@@ -25,7 +25,7 @@ from typing import Any, ClassVar, Self
 from transitus import RpcError, SecretHandle
 
 # Local packages
-from .batch import BatchRead
+from .batch import TOOL_SCRIPT, BatchRead
 from .command import ENV_PREFIX, SBIN_PATH_WORD, Command, PrivilegeMode
 from .errors import RefusedError
 from .facts import HostProbe, TabFacts
@@ -1328,6 +1328,8 @@ class SimulatedLvmHost:
 			return self.__done(0, "", True)
 		if len(words) == 5 and words[1:4] == ("-c", 'command -v "$1"', "transitus-sh"):
 			return self.__command_v(("command", "-v", words[4]))
+		if len(words) > 4 and words[1:4] == ("-c", TOOL_SCRIPT, "transitus-sh"):
+			return self.__done(0, "".join(f"{tool}\n" for tool in words[4:] if tool in self.tools), False)
 		return None
 
 	def __command_v(self, words: tuple[str, ...]) -> Answer | None:

@@ -10,7 +10,7 @@ The scripts in `linux/` ship with every package, run through the Scripts panel o
 
 - `linux/` - the scripts, one file per task, named `NN-slug.py` (two digits, lowercase words with hyphens). `0x` is storage, `1x` identity and users, `2x` cleanup, `3x` reports and operations. Numbers have gaps (`33` is unused) and the identity `builtin:linux/<file>` of a shipped script never changes. The package stages `linux/*.py` and `inventory/*.py`, so a new file in either is shipped without a packaging change (`xtask/src/commands/package/builtin_scripts.rs`)
 - `inventory/` - the NetBox and Nautobot inventory sync scripts (`inventory_netbox.py`, `inventory_nautobot.py`), run as `builtin:inventory/<file>`. Each is self-contained: it uses only the `transitus` client, not `transitus_sysadmin`, and has its own tests in `sdk/python/tests/test_inventory_sync.py`. The package stages `inventory/*.py` too
-- `lib/transitus_sysadmin/` - the helper, staged next to the `transitus` client in `python-client`. `task.py` holds `SysadminTask` and `SysadminRunner` (the flow), `plan.py` the `Step` and `Plan` types, `command.py` `Command`, `privilege.py` the sudo handling, `facts.py` the probe, `params.py` the parameters, `validators.py` the input checks, `lvm.py` the disk-grow steps shared by `01-lvm-expand` and `02-lvm-add-disk`, `_binding.py` the only module that talks to the SDK. `testing.py` holds the test doubles and is not staged
+- `lib/transitus_sysadmin/` - the helper, staged next to the `transitus` client in `python-client`. `task.py` holds `SysadminTask` and `SysadminRunner` (the flow), `plan.py` the `Step` and `Plan` types, `command.py` `Command`, `privilege.py` the sudo handling, `facts.py` the probe, `params.py` the parameters, `validators.py` the input checks, `batch.py` the batched reads and the tool check, `lvm.py` the host snapshot, the state guard and the disk-grow steps shared by `01-lvm-expand` and `02-lvm-add-disk`, `_binding.py` the only module that talks to the SDK. `testing.py` holds the test doubles and is not staged
 - `tests/` - `core/` tests the helper, `harness/` tests the doubles, `e2e/` is the container lane, `fixtures/` holds recorded and authored command output, `test_<script>.py` tests one script, `test_script_lint.py` lints every script
 - `pyproject.toml` - ruff and mypy settings
 
@@ -88,7 +88,7 @@ How the runner calls a task:
 5. `probe(ctx)` reads the host into attributes of the task. Read-only commands only
 6. `build_plan(ctx)` returns a `Plan` of `Step` objects. A read-only task returns `Plan([])` and reports from `probe` and `post_summary`
 7. The dry run calls `check` and `preview` of every step. `mutates=False` commands only, or `refresh=True` metadata refreshes. A read-only task has no steps and prints no plan table
-8. `dry_run_only` stops here. Otherwise one `confirm` dialog shows the plan; a `destructive` step also asks for the text of `confirm_phrase`
+8. `dry_run_only` stops here. Otherwise one dialog shows the plan: `Planned changes:`, one numbered line per pending step and the plan's notes (undo hints and dry-run output stay in the run log). When a pending step is `destructive`, that same dialog is a text field that asks for its `confirm_phrase`; only a second destructive step with another phrase asks its own short typed dialog
 9. `apply` and `verify` run per pending step. The first failure stops the run and marks the rest `not run`
 10. `post_summary` and the summary run after success, failure and cancel. `sudo -k` runs when this run created the credentials
 
@@ -102,7 +102,8 @@ Rules for steps and commands:
 - A command that needs the user's secret (a join password) is built with `command.with_secret(ctx.ui.secret(...), prompt_regex)` and returned from `apply`; the runner has the host type it once at the prompt and reports a failure like any other command. A preview cannot carry a secret
 - Check every value that reaches a command with `Validators` (paths, devices, names, domains) or a `ParamSpec(kind=...)`
 - A step that changes something returns commands from `apply` and a `verify` that reads the result. `check` returns True when the work is already done, which makes a second run skip the step
-- Use `separate_confirm` for a step that needs its own yes (a package install) and `destructive` with `confirm_phrase` for data loss
+- Use `separate_confirm` for a step that needs its own yes (a package install): on the first pending step its question joins the plan dialog, on a later step it is asked right before that step. Use `destructive` with `confirm_phrase` for data loss
+- Read the host in as few round trips as possible: `BatchRead` runs read-only commands of one privilege in one command, and `ToolCheck` finds several programs with one plain `command -v` loop. Check only the tools the plan needs
 - Never ask for a password with a parameter. Use `ctx.ui.secret(...)` and pass the returned reference as `secret=` with an anchored `secret_prompt` regex. The lint test rejects `type = "secret"` parameters
 
 ## Manifest and parameter block

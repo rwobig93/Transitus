@@ -1,4 +1,0 @@
-command: re:^sh -c .command -v .\$1.. transitus-sh (growpart|partx|btrfs)$
-exit: 1
-source: authored
-

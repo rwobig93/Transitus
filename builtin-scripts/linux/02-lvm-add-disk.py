@@ -29,7 +29,8 @@
 """Adds one unused whole disk of the open SSH tab's host to an LVM volume group and grows a mounted logical volume and its filesystem
 into it. The disk is chosen from a list of the disks that are provably unused: no partitions, no signature (`wipefs -n`, `blkid -p`
 and lsblk), not mounted, not a physical volume, not in a software RAID array, no device-mapper holders, at least 1 GiB, and not the
-disk of / or /boot. Nothing is ever wiped: a disk with any signature is simply not offered, and pvcreate is told to answer no.
+disk of / or /boot; a single such disk is used without asking. Nothing is ever wiped: a disk with any signature is simply not offered,
+and pvcreate is told to answer no.
 
 It stops (exit code 2, nothing changed) when no disk qualifies, when the volume group reports a missing physical volume, or when it
 sits on encrypted, RAID or multipath devices (a plain disk would leave new data unencrypted or without redundancy). The disk path has
@@ -55,12 +56,12 @@ from transitus_sysadmin import (
 	RunReport,
 	SizeFormatter,
 	Step,
-	StepFailedError,
 	StepStatus,
 	SysadminRunner,
 	SysadminTask,
 	Table,
 	TaskContext,
+	ToolCheck,
 	ValidatorKind,
 	Validators,
 	require_api,
@@ -74,13 +75,16 @@ from transitus_sysadmin.lvm import (
 	GrowLvStep,
 	LvInfo,
 	LvmCommands,
+	LvmPlanContext,
 	LvmState,
 	LvmStateReader,
 	LvmStep,
+	Measured,
 	Member,
 	MountInfo,
 	PvCreateStep,
 	PvInfo,
+	ShortSize,
 	UnusedDiskFinder,
 	VgBackupStep,
 	VgExtendStep,
@@ -98,6 +102,8 @@ GROW_BY_FORMS = "`all` or a size such as `20G`, `512M` or `1.5GiB`"
 GROW_BY_PATTERN = r"all|[0-9]+(?:\.[0-9]+)?(?:B|K|M|G|T|P|KiB|MiB|GiB|TiB|PiB|kB|MB|GB|TB|PB)?"
 LVM2_TOOLS = ("pvcreate", "vgextend", "lvextend")
 PROBE_TOOLS = ("wipefs", "blkid")
+# Checked once with the first reads, before a volume is chosen, so the filesystem tools of every supported type are in it.
+TOOLS = (*LVM2_TOOLS, *PROBE_TOOLS, "vgcfgbackup", "fsadm", "resize2fs", "xfs_growfs", "btrfs")
 LVM2_INSTALL = {
 	PackageManager.DNF5: "dnf5 install -y lvm2",
 	PackageManager.DNF: "dnf install -y lvm2",
@@ -122,8 +128,7 @@ class LvChoice:
 	reasons: tuple[str, ...]
 
 	def label(self) -> str:
-		where = f"{self.fstype or 'filesystem'} on {self.mountpoint}" if self.mountpoint else "not mounted"
-		return f"{self.lv.path}  {SizeFormatter.format(self.lv.size)}  {where}"
+		return f"{self.lv.name}  {ShortSize.format(self.lv.size)}  {self.mountpoint or 'not mounted'}"
 
 
 class LvmAddDiskTask(SysadminTask):
@@ -135,6 +140,7 @@ class LvmAddDiskTask(SysadminTask):
 	def __init__(self, now: Callable[[], datetime] | None = None) -> None:
 		self.__now = now or (lambda: datetime.now(UTC))
 		self.__state: LvmState | None = None
+		self.__context: LvmPlanContext | None = None
 		self.__disk: DiskVerdict | None = None
 		self.__grow = GrowBy()
 		self.__backup_path = ""
@@ -150,18 +156,25 @@ class LvmAddDiskTask(SysadminTask):
 	def probe(self, ctx: TaskContext) -> None:
 		self.__grow = GrowBy.parse(ctx.params.require_text("grow_by"))
 		reader = LvmStateReader(ctx.run)
-		self.__check_lvm2(ctx, reader)
-		ctx.progress(None, "Reading the volume groups and logical volumes")
+		ctx.progress(None, "Reading the disks, volume groups and logical volumes")
+		check = ToolCheck.command(TOOLS)
+		reader.prefetch([*reader.base_reads(["/"]), LvmCommands.disk_models(), check])
+		result = reader.result(check)
+		if not result.ok:
+			raise RefusedError(f"the check for {', '.join(TOOLS)} failed (exit {result.exit_code}); nothing was changed")
+		tools = ToolCheck.parse(result.output, TOOLS)
+		self.__check_lvm2(ctx, tools)
 		blocks = reader.blocks()
+		reader.prefetch([*reader.lvm_reads(), *UnusedDiskFinder.probe_reads(blocks)])
 		pvs, vgs, lvs = reader.pvs(), reader.vgs(), reader.lvs()
 		vg = self.__choose_vg(ctx, ctx.params.text("vg"), vgs)
 		self.__check_group(vg, pvs, blocks)
 		choice = self.__choose_lv(ctx, ctx.params.text("lv"), vg, lvs, blocks)
+		reader.prefetch(reader.mount_reads([choice.mountpoint]))
 		mount = self.__mount_of(reader, choice)
 		df = reader.df(choice.mountpoint)
-		tools = reader.tools()
 		ctx.progress(None, "Surveying the disks")
-		disk = self.__choose_disk(ctx, vg)
+		disk = self.__choose_disk(ctx, vg, UnusedDiskFinder(reader).survey(vg.name))
 		ours = disk.pv is not None and disk.pv.vg == vg.name
 		member = Member(disk.device, disk.name, None, disk.pv_capacity, 0, 0, PvInfo(disk.device, vg.name, disk.pv_capacity if ours else 0, 0))
 		# The new disk is the one member: a physical volume that grows from nothing (or from what it already gives the group) to its
@@ -180,28 +193,33 @@ class LvmAddDiskTask(SysadminTask):
 		vg_needed = disk.pv is None or disk.pv.vg != state.vg.name
 		lv_needed = state.lv_grows(self.__grow)
 		fs_needed = state.fs_grows(self.__grow)
-		self.__backup_step = VgBackupStep(state, pv_needed or vg_needed or lv_needed, self.__backup_path)
+		# The state guard judges the disk again only when the plan writes it; a disk already in the group is checked as a member.
+		context = LvmPlanContext(state, new_disk=disk if pv_needed or vg_needed else None)
+		self.__context = context
+		self.__backup_step = VgBackupStep(context, pv_needed or vg_needed or lv_needed, self.__backup_path)
 		growing: list[LvmStep] = [
-			PvCreateStep(state, pv_needed),
-			VgExtendStep(state, vg_needed, labelled=disk.pv is not None),
-			GrowLvStep(state, lv_needed, self.__grow),
+			PvCreateStep(context, pv_needed),
+			VgExtendStep(context, vg_needed, labelled=disk.pv is not None),
+			GrowLvStep(context, lv_needed, self.__grow),
 		]
 		if not state.use_fsadm or fs_needed:
-			growing.append(FilesystemGrowStep(state, fs_needed, self.__grow))
+			growing.append(FilesystemGrowStep(context, fs_needed, self.__grow))
 		# One typed confirmation of the disk path, on the first step that changes the disk or the volumes.
 		for step in growing:
 			if step.needed:
 				step.mark_destructive()
 				break
 		steps: list[Step] = [self.__backup_step, *growing]
-		return Plan(steps, notes=self.__describe(state, disk))
+		return Plan(steps, notes=[f"Disk: {disk.label()} ({disk.state_text()})", "Taking the disk out again needs pvmove and vgreduce"])
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
 		state = self.__state
 		if state is None:
 			return
 		applied = any(result.status is StepStatus.APPLIED for result in report.results)
-		sizes, vg_after = self.__sizes(ctx, state, after=applied)
+		# The checks after each change measured the volumes they touched; the summary reads nothing more.
+		measured = self.__context.measured if applied and self.__context is not None else None
+		sizes, vg_after = self.__sizes(state, measured)
 		report.notes.append(sizes)
 		assert state.vg is not None
 		report.add_row("Disk", state.disk_device)
@@ -217,15 +235,15 @@ class LvmAddDiskTask(SysadminTask):
 				f"`pvmove {state.disk_device}` (needs that much free space on the other disks), then `vgreduce {state.vg.name} {state.disk_device}`"
 			)
 
-	def __check_lvm2(self, ctx: TaskContext, reader: LvmStateReader) -> None:
-		missing = [tool for tool in LVM2_TOOLS if not reader.has_tool(tool)]
+	@staticmethod
+	def __check_lvm2(ctx: TaskContext, tools: frozenset[str]) -> None:
+		missing = [tool for tool in LVM2_TOOLS if tool not in tools]
 		if missing:
 			manager = ctx.facts.package_manager
 			hint = LVM2_INSTALL.get(manager, "install the lvm2 package") if manager is not None else "install the lvm2 package"
 			raise RefusedError(f"`{missing[0]}` is not installed, so there is no LVM to add a disk to. Install lvm2 as root ({hint}) and run this script again")
-		for index, tool in enumerate(PROBE_TOOLS):
-			ctx.progress(index / len(PROBE_TOOLS), f"Checking that `{tool}` is installed")
-			if not reader.has_tool(tool):
+		for tool in PROBE_TOOLS:
+			if tool not in tools:
 				raise RefusedError(f"`{tool}` is not installed, so this script cannot prove that a disk is blank; install util-linux")
 
 	@staticmethod
@@ -240,7 +258,7 @@ class LvmAddDiskTask(SysadminTask):
 			group = groups[0]
 			ctx.out(f"Volume group: {group.name} (the only one)")
 		else:
-			options = [Choice(row.name, f"{row.name}  {SizeFormatter.format(row.size)}, {SizeFormatter.format(row.free)} free") for row in groups]
+			options = [Choice(row.name, f"{row.name}  {ShortSize.format(row.size)}  {ShortSize.format(row.free)} free") for row in groups]
 			value = ListPicker.one(ctx, "vg", None, options, question="Which volume group gets the new disk?", title="Add a disk to LVM")
 			group = next(row for row in groups if row.name == value)
 		Validators.vg_lv(group.name)
@@ -316,8 +334,7 @@ class LvmAddDiskTask(SysadminTask):
 		return mount
 
 	@staticmethod
-	def __choose_disk(ctx: TaskContext, group: VgInfo) -> DiskVerdict:
-		verdicts = UnusedDiskFinder(ctx.run).survey(group.name)
+	def __choose_disk(ctx: TaskContext, group: VgInfo, verdicts: list[DiskVerdict]) -> DiskVerdict:
 		offered = [verdict for verdict in verdicts if verdict.offered]
 		for verdict in verdicts:
 			if not verdict.offered:
@@ -325,9 +342,14 @@ class LvmAddDiskTask(SysadminTask):
 		if not offered:
 			causes = "; ".join(f"{verdict.device}: {verdict.reasons[0]}" for verdict in verdicts) or "lsblk lists no disks"
 			raise RefusedError(f"no disk can be added to volume group {group.name} ({causes}). Attach a new blank disk and run this script again")
-		options = [Choice(verdict.device, verdict.label(), verdict.state_text()) for verdict in offered]
-		value = ctx.ui.select(f"Which disk should be added to volume group {group.name}?", options, title="Add a disk to LVM")
-		chosen = next((verdict for verdict in offered if verdict.device == value), None)
+		# A sole disk is used without asking: the plan dialog still asks for its path to be typed.
+		chosen: DiskVerdict | None = offered[0]
+		if len(offered) == 1:
+			ctx.out(f"Disk: {offered[0].label()} (the only one that can be added)")
+		else:
+			options = [Choice(verdict.device, verdict.label(), verdict.state_text()) for verdict in offered]
+			value = ctx.ui.select(f"Which disk should be added to volume group {group.name}?", options, title="Add a disk to LVM")
+			chosen = next((verdict for verdict in offered if verdict.device == value), None)
 		if chosen is None:
 			raise CancelledError("no disk was chosen; nothing was changed")
 		LvmCommands.whole_disk(chosen.device)
@@ -344,20 +366,9 @@ class LvmAddDiskTask(SysadminTask):
 		if (adds_disk or grows) and not state.has("vgcfgbackup"):
 			raise RefusedError("`vgcfgbackup` is not installed, so the volume group metadata cannot be saved before the change; install lvm2 completely")
 
-	def __describe(self, state: LvmState, disk: DiskVerdict) -> list[str]:
-		assert state.vg is not None and state.lv is not None
-		fmt = SizeFormatter.format
-		growth = state.lv_growth(self.__grow)
-		return [
-			f"Disk: {disk.label()} - {disk.state_text()}",
-			f"Volume group {state.vg.name}: {fmt(state.vg.size)}, {fmt(state.vg.free)} free now, ~{fmt(state.vg_free_after())} free once the disk is in it",
-			f"Logical volume {state.lv.path} ({state.fstype} on {state.target}): {fmt(state.lv.size)} -> ~{fmt(state.lv.size + growth)} ({self.__grow.text()})",
-			"Removing the disk again needs pvmove and vgreduce; this script cannot undo adding it",
-		]
-
 	@staticmethod
-	def __sizes(ctx: TaskContext, before: LvmState, *, after: bool) -> tuple[str, int | None]:
-		"""The sizes table for the console, and the VG size after the change when `after` and the VG is still found."""
+	def __sizes(before: LvmState, measured: Measured | None) -> tuple[str, int | None]:
+		"""The sizes table for the console from what the checks measured, and the VG size after the change when it was measured."""
 		assert before.vg is not None and before.lv is not None
 		vg, lv, disk = before.vg, before.lv, before.disk_device
 		pv = before.members[0].pv
@@ -369,21 +380,18 @@ class LvmAddDiskTask(SysadminTask):
 			(f"filesystem {before.target} (df)", before.df.size),
 		]
 		fmt = SizeFormatter.format
-		if not after:
+		if measured is None:
 			table = Table(["Layer", "Size"])
 			for name, size in old:
 				table.add(name, "-" if size is None else fmt(size))
 			return "Sizes now:\n" + table.render(), None
-		reader = LvmStateReader(ctx.run, StepFailedError)
-		pv_now = next((row for row in reader.pvs() if row.device == disk), None)
-		vg_now = next((row for row in reader.vgs() if row.name == vg.name), None)
-		lv_now = next((row for row in reader.lvs() if row.path == lv.path), None)
+		pv_now, vg_now, lv_now = measured.pvs.get(disk), measured.vgs.get(vg.name), measured.lvs.get(lv.path)
 		new: list[int | None] = [
 			pv_now.size if pv_now is not None else None,
 			vg_now.size if vg_now is not None else None,
 			vg_now.free if vg_now is not None else None,
 			lv_now.size if lv_now is not None else None,
-			reader.df(before.target).size,
+			measured.df.get(before.target, before.df).size,
 		]
 		table = Table(["Layer", "Before", "After"])
 		for (name, size), now in zip(old, new, strict=True):

@@ -1,0 +1,13 @@
+command: re:^sh -c .for t in .* transitus-sh [a-z0-9_ ]+$
+exit: 0
+source: authored
+
+pvcreate
+vgextend
+lvextend
+wipefs
+blkid
+fsadm
+resize2fs
+xfs_growfs
+vgcfgbackup

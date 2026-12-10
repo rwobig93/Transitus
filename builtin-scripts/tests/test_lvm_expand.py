@@ -6,6 +6,7 @@ simulator's own sizes."""
 
 # Python native packages
 import json
+import shlex
 import unittest
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -15,7 +16,7 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, RefusedError, ResultStatus, SysadminRunner, ValidationError
+from transitus_sysadmin import BatchRead, Command, CommandResult, ExitCode, RefusedError, ResultStatus, SysadminRunner, ToolCheck, ValidationError
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.lvm import BlockTree, GrowBy, LvmCommands, PartedDisk
 from transitus_sysadmin.params import DRY_RUN_DESCRIPTION, DRY_RUN_LABEL
@@ -100,6 +101,35 @@ def mutating(harness: Harness) -> list[str]:
 
 def log_text(harness: Harness) -> str:
 	return "\n".join(harness.output)
+
+
+def reads_before_change(harness: Harness) -> list[str]:
+	"""The read-only commands up to the first change, each part of a batched read as its own line."""
+	lines: list[str] = []
+	for call in harness.remote.calls:
+		if call.mutates:
+			break
+		parts = BatchRead.split(tuple(shlex.split(call.display)))
+		lines += [shlex.join(words) for _, words in parts] if parts is not None else [call.display]
+	return lines
+
+
+def md_array(sim: SimulatedLvmHost) -> Callable[[Invocation], Answer | None]:
+	"""Answers `lsblk` like the simulator, plus two disks whose partitions hold the software RAID array md0."""
+
+	def override(invocation: Invocation) -> Answer | None:
+		if invocation.words != SimulatedLvmHost.LSBLK:
+			return None
+		answer = sim(invocation)
+		assert answer is not None
+		tree = json.loads(answer.result.output)
+		array = {"name": "md0", "kname": "md0", "type": "raid1", "size": GIB, "fstype": "ext4", "mountpoint": "/srv", "pkname": None}
+		for disk in ("sdy", "sdz"):
+			member = {"name": f"{disk}1", "kname": f"{disk}1", "type": "part", "size": GIB, "fstype": "linux_raid_member", "mountpoint": None, "pkname": disk, "children": [array]}
+			tree["blockdevices"].append({"name": disk, "kname": disk, "type": "disk", "size": GIB, "fstype": None, "mountpoint": None, "pkname": None, "children": [member]})
+		return Answer(CommandResult(0, json.dumps(tree)), mutates=False)
+
+	return override
 
 
 class UnattendedUi(FakeUi):
@@ -422,6 +452,7 @@ class RefusalTests(LvmExpandCase):
 			overrides.append(self.retyped(rig.sim, kind))
 		if mdstat is not None:
 			rig.host.mdstat = mdstat
+			overrides.append(md_array(rig.sim))
 		harness = rig.session(overrides=overrides)
 		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), argv)
 		self.assertRefused(harness, code, cause)
@@ -445,10 +476,19 @@ class RefusalTests(LvmExpandCase):
 
 	def test_a_healthy_md_array_does_not_stop_a_plain_disk(self) -> None:
 		rig = Rig()
-		rig.host.mdstat = "Personalities : [raid1]\nmd0 : active raid1 sdb1[1] sdc1[0]\n      1046528 blocks super 1.2 [2/2] [UU]\n"
+		rig.host.mdstat = "Personalities : [raid1]\nmd0 : active raid1 sdy1[1] sdz1[0]\n      1046528 blocks super 1.2 [2/2] [UU]\n"
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run(harness=Rig.confirmed(rig.session(overrides=[md_array(rig.sim)])))
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertIn("cat /proc/mdstat", reads_before_change(harness))
+
+	def test_mdstat_is_read_only_when_lsblk_shows_software_raid(self) -> None:
+		rig = Rig()
+		rig.host.mdstat = "Personalities : [raid1]\nmd0 : active raid1 sdy1[1] sdz1[0]\n      1046528 blocks super 1.2 [2/1] [U_]\n"
 		rig.sim.grow_disk("sda", 10 * GIB)
 		code, harness = rig.run()
 		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertNotIn("cat /proc/mdstat", reads_before_change(harness))
 
 	def test_a_missing_physical_volume_is_refused(self) -> None:
 		rig = Rig()
@@ -605,10 +645,14 @@ class ChooseTargetTests(LvmExpandCase):
 		self.assertEqual(mutating(harness), ["vgcfgbackup -f " + BACKUP + " rhel", "lvextend -r -l +100%FREE /dev/rhel/var"])
 		options = harness.ui.prompts[0].options
 		self.assertEqual([option.value for option in options], ["/", "/var"])
-		self.assertIn("ext4", options[0].label or "")
-		self.assertIn("xfs", options[1].label or "")
-		self.assertIn("/dev/rhel/var", options[1].label or "")
-		self.assertIn("can gain 11.0 GiB", options[1].label or "")
+		self.assertEqual([option.label for option in options], ["/  4G  +11G", "/var  4G  +11G"])
+		# The chosen volume's state comes from the survey's snapshot: nothing is read again for it.
+		reads = reads_before_change(harness)
+		self.assertEqual(reads.count(shlex.join(SimulatedLvmHost.LSBLK)), 1)
+		for tool in ("pvs", "vgs", "lvs"):
+			report = shlex.join((tool, *SimulatedLvmHost.LVM_REPORT, SimulatedLvmHost.LVM_COLUMNS[tool]))
+			# Once for the survey and the chosen volume, once for the state guard right before the first change.
+			self.assertEqual(reads.count(report), 2, report)
 
 	def test_one_candidate_is_used_without_asking(self) -> None:
 		rig = Rig()
@@ -681,15 +725,24 @@ class ConfirmationTests(LvmExpandCase):
 		self.assertEqual((typed.dialog, typed.pattern), ("text", "^/dev/sda$"))
 		self.assertIn("Type /dev/sda", typed.text)
 
-	def test_the_confirmation_dialog_names_the_layers_and_the_size_change(self) -> None:
+	def test_the_confirmation_dialog_is_one_short_list_of_the_changes(self) -> None:
 		rig = self.grown_rig()
 		harness = rig.session()
 		Rig.confirmed(harness)
 		harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
-		confirm = harness.ui.prompts[0]
+		(confirm,) = harness.ui.prompts
 		self.assertEqual((confirm.dialog, confirm.pattern), ("text", "^/dev/sda$"))
-		for text in ("/dev/sda2", "/dev/rhel/root", "xfs filesystem on /", "[destructive]", "30.0 GiB", "disk /dev/sda"):
-			self.assertIn(text, confirm.text)
+		self.assertEqual(
+			confirm.text,
+			"Planned changes:\n"
+			"1. Rescan /dev/sda -> re-read its size (now 30.0 GiB)\n"
+			"2. Grow partition /dev/sda2 -> ~29.0 GiB (now 19.0 GiB) [destructive]\n"
+			"3. Resize physical volume /dev/sda2 -> ~29.0 GiB (now 19.0 GiB)\n"
+			f"4. Back up the metadata of volume group rhel -> {BACKUP}\n"
+			"5. Grow logical volume /dev/rhel/root and its filesystem -> ~29.0 GiB (now 19.0 GiB)\n"
+			"Note: Layers: /dev/sda (30.0 GiB) > /dev/sda2 > rhel/root > xfs on /\n\n"
+			"Type /dev/sda to go ahead.",
+		)
 
 	def test_a_plan_with_nothing_but_a_rescan_is_not_destructive(self) -> None:
 		rig = Rig()
@@ -755,12 +808,68 @@ class ResultTests(LvmExpandCase):
 		self.assertNotIn("Metadata backup", rows)
 
 	def test_each_layer_read_is_reported_as_progress_in_order(self) -> None:
+		for argv, read in (([], "Looking for mounted logical volumes that can grow"), (["target=/"], "Reading the filesystem, partitions and volumes of /")):
+			with self.subTest(argv=argv):
+				rig = Rig()
+				rig.sim.grow_disk("sda", 10 * GIB)
+				_, harness = rig.run(*argv)
+				messages = [message for _, message in harness.progress]
+				wanted = ["Probing the host", read, "Checking the request and the tools"]
+				self.assertEqual([message for message in messages if message in wanted], wanted)
+
+
+class CommandCountTests(LvmExpandCase):
+	"""How many commands a run types into the tab: the reads are batched, the tool check is one plain command limited to what the plan
+	needs, one state guard runs before the first change and the summary reads nothing more."""
+
+	@staticmethod
+	def tool_checks(harness: Harness) -> list[str]:
+		return [call.display for call in harness.remote.calls if ToolCheck.command(["x"]).words[2] in call.display]
+
+	def test_a_grown_disk_takes_eighteen_commands(self) -> None:
 		rig = Rig()
 		rig.sim.grow_disk("sda", 10 * GIB)
-		_, harness = rig.run()
-		messages = [message for _, message in harness.progress]
-		wanted = ["Probing the host", "Reading the filesystem, partitions and volumes of /", "Checking the request and the tools"]
-		self.assertEqual([message for message in messages if message in wanted], wanted)
+		code, harness = rig.run("target=/")
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		# Host probe, sudo check, two snapshot reads, tool check, two previews, state guard, then 6 changes and 4 checks after them.
+		self.assertEqual(len(harness.remote.calls), 18, "\n".join(call.display for call in harness.remote.calls))
+		self.assertEqual(len([call for call in harness.remote.calls if call.mutates]), 6)
+		(check,) = self.tool_checks(harness)
+		self.assertTrue(check.endswith("transitus-sh growpart parted partprobe partx vgcfgbackup fsadm xfs_growfs"), check)
+		self.assertFalse([call for call in harness.remote.calls if 'command -v "$1"' in call.display])
+		self.assertEqual(log_text(harness).count("Sizes before and after:"), 1)
+
+	def test_the_survey_adds_one_read(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(len(harness.remote.calls), 19)
+
+	def test_nothing_to_grow_reads_twice_and_checks_no_tool(self) -> None:
+		code, harness = Rig().run("target=/", answers=False)
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(len(harness.remote.calls), 4)
+		self.assertEqual(self.tool_checks(harness), [])
+
+	def test_a_volume_that_changed_after_the_plan_stops_the_run_before_any_change(self) -> None:
+		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
+		sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
+		sim.add_pv(sim.add_partition("sda")).add_vg("rhel", "sda2").add_lv("rhel", "root", 10 * GIB, fstype="xfs", mountpoint="/")
+		rig = Rig(sim)
+		reads: list[int] = []
+
+		def grown_meanwhile(invocation: Invocation) -> Answer | None:
+			if invocation.words[:1] == ("lvs",):
+				reads.append(1)
+				if len(reads) == 2:
+					sim(Invocation(f"lvextend -L +1024m {ROOT_LV}", ("lvextend", "-L", "+1024m", ROOT_LV)))
+			return None
+
+		code, harness = rig.run(harness=Rig.confirmed(rig.session(overrides=[grown_meanwhile])))
+		self.assertEqual(code, ExitCode.FAILED, log_text(harness))
+		self.assertEqual(mutating(harness), [])
+		self.assertIn(f"logical volume {ROOT_LV} changed since the plan was made; nothing was changed", log_text(harness))
 
 
 class FailureTests(LvmExpandCase):
@@ -998,7 +1107,8 @@ class ParserTests(unittest.TestCase):
 			LvmCommands.report("lvs"),
 			LvmCommands.parted_print("/dev/sda"),
 			LvmCommands.mdstat(),
-			LvmCommands.tool("growpart"),
+			LvmCommands.mdstat(needs_root=True),
+			LvmCommands.lsblk(needs_root=True),
 			LvmCommands.df("/"),
 			LvmCommands.growpart("/dev/sda", 2, dry_run=True),
 			LvmCommands.pvresize("/dev/sda2", test=True),

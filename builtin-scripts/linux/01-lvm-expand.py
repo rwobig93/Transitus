@@ -43,6 +43,7 @@ is larger than its physical volume, or the filesystem is behind its volume) and 
 # Python native packages
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 
 # Local packages
@@ -58,26 +59,31 @@ from transitus_sysadmin import (
 	RunReport,
 	SizeFormatter,
 	Step,
-	StepFailedError,
 	StepStatus,
 	SysadminRunner,
 	SysadminTask,
 	Table,
 	TaskContext,
+	ToolCheck,
 	ValidatorKind,
 	Validators,
 	require_api,
 )
 from transitus_sysadmin.lvm import (
+	FSADM_TYPES,
+	GROW_THRESHOLD,
+	PARTITION_TOOLS,
 	ExpandFinder,
 	FilesystemGrowStep,
 	GrowBy,
 	GrowLvStep,
 	InstallPackageStep,
 	LvmCommands,
+	LvmPlanContext,
 	LvmState,
 	LvmStateReader,
 	LvmStep,
+	Measured,
 	PartitionGrowStep,
 	PvResizeStep,
 	RescanStep,
@@ -113,6 +119,7 @@ class LvmExpandTask(SysadminTask):
 	def __init__(self, now: Callable[[], datetime] | None = None) -> None:
 		self.__now = now or (lambda: datetime.now(UTC))
 		self.__state: LvmState | None = None
+		self.__context: LvmPlanContext | None = None
 		self.__grow = GrowBy()
 		self.__rescan = "auto"
 		self.__method = "growpart"
@@ -130,19 +137,25 @@ class LvmExpandTask(SysadminTask):
 	def probe(self, ctx: TaskContext) -> None:
 		self.__grow = GrowBy.parse(ctx.params.require_text("grow_by"))
 		self.__rescan = ctx.params.require_text("rescan")
-		target = ctx.params.text("target") or self.__choose_target(ctx)
-		ctx.progress(None, f"Reading the filesystem, partitions and volumes of {target}")
-		state = LvmStateReader(ctx.run).read(target)
-		self.__state = state
+		reader = LvmStateReader(ctx.run)
+		target = ctx.params.text("target")
+		if target:
+			ctx.progress(None, f"Reading the filesystem, partitions and volumes of {target}")
+			state = reader.read(target)
+		else:
+			state = self.__choose_target(ctx, reader)
 		ctx.progress(None, "Checking the request and the tools")
 		self.__check_request(state)
-		self.__check_tools(ctx, state)
+		state = self.__check_tools(ctx, state)
+		self.__state = state
 		stamp = self.__now().strftime("%Y%m%d-%H%M%S")
 		self.__backup_path = Validators.abs_path(f"{BACKUP_FOLDER}/transitus-vg-{state.vg.name}-{stamp}.vg") if state.vg else ""
 
 	def build_plan(self, ctx: TaskContext) -> Plan:
 		state = self.__state
 		assert state is not None
+		context = LvmPlanContext(state)
+		self.__context = context
 		partitions = [member for member in state.members if member.number is not None]
 		parts_needed = {member.device: state.partition_grows(member) for member in partitions}
 		pvs_needed = {member.device: state.pv_grows(member) for member in state.members} if state.uses_lvm else {}
@@ -152,18 +165,18 @@ class LvmExpandTask(SysadminTask):
 		steps: list[Step] = []
 		growing: list[LvmStep] = []
 		if self.__package is not None:
-			steps.append(InstallPackageStep(state, any(parts_needed.values()), *self.__package))
+			steps.append(InstallPackageStep(context, any(parts_needed.values()), *self.__package))
 		if self.__rescan != "never":
-			steps.append(RescanStep(state, self.__rescan == "always" or disk_grows))
+			steps.append(RescanStep(context, self.__rescan == "always" or disk_grows, measure=not disk_grows))
 		for member in partitions:
-			growing.append(PartitionGrowStep(state, parts_needed[member.device], member, self.__method))
+			growing.append(PartitionGrowStep(context, parts_needed[member.device], member, self.__method))
 		for member in state.members if state.uses_lvm else ():
-			growing.append(PvResizeStep(state, pvs_needed[member.device], member))
+			growing.append(PvResizeStep(context, pvs_needed[member.device], member))
 		if state.uses_lvm:
-			self.__backup_step = VgBackupStep(state, lv_needed, self.__backup_path)
-			growing += [self.__backup_step, GrowLvStep(state, lv_needed, self.__grow)]
-		if not state.uses_lvm or not state.use_fsadm or fs_needed:
-			growing.append(FilesystemGrowStep(state, fs_needed, self.__grow))
+			self.__backup_step = VgBackupStep(context, lv_needed, self.__backup_path)
+			growing += [self.__backup_step, GrowLvStep(context, lv_needed, self.__grow)]
+		if fs_needed or not state.uses_lvm:
+			growing.append(FilesystemGrowStep(context, fs_needed, self.__grow))
 		steps += growing
 		# One typed confirmation of the disk path, on the first step that changes the disk or the volumes.
 		for step in growing:
@@ -177,17 +190,17 @@ class LvmExpandTask(SysadminTask):
 		if state is None:
 			return
 		applied = any(result.status is StepStatus.APPLIED for result in report.results)
-		after: LvmState | None = None
-		if applied:
-			after = LvmStateReader(ctx.run, StepFailedError).read(state.target)
-		report.notes.append(self.__sizes(state, after))
+		# The checks after each change measured the layers they touched; the summary reads nothing more.
+		measured = self.__context.measured if applied and self.__context is not None else None
+		report.notes.append(self.__sizes(state, measured))
 		report.add_row("Target", f"{state.target} ({state.lv.path})" if state.lv else state.target)
-		report.add_change_row("Size", SizeFormatter.format(state.df.size), None if after is None else SizeFormatter.format(after.df.size))
+		after = None if measured is None else SizeFormatter.format(measured.df.get(state.target, state.df).size)
+		report.add_change_row("Size", SizeFormatter.format(state.df.size), after)
 		backup = self.__backup_step
 		if backup is not None and any(result.title == backup.title and result.status is StepStatus.APPLIED for result in report.results):
 			report.notes.append(f"LVM metadata backup: {backup.path} (LVM also keeps its own copies in /etc/lvm/backup)")
 			report.add_row("Metadata backup", backup.path)
-		if after is not None and self.__more_to_grow(after):
+		if measured is not None and self.__kernel_grew(state, measured):
 			report.next_actions.append("run this script again: the kernel now shows more space to grow")
 		elif report.outcome == Outcome.NOTHING_TO_DO and self.__rescan == "auto":
 			report.next_actions.append(
@@ -195,9 +208,9 @@ class LvmExpandTask(SysadminTask):
 			)
 
 	@staticmethod
-	def __choose_target(ctx: TaskContext) -> str:
+	def __choose_target(ctx: TaskContext, reader: LvmStateReader) -> LvmState:
 		ctx.progress(None, "Looking for mounted logical volumes that can grow")
-		candidates = ExpandFinder(ctx.run).survey()
+		candidates = ExpandFinder(reader).survey()
 		for row in candidates:
 			if not row.offered:
 				ctx.out(f"Not offered: {row.mountpoint} ({row.lv_path}): {'; '.join(row.reasons)}")
@@ -208,11 +221,15 @@ class LvmExpandTask(SysadminTask):
 				+ ("; ".join(f"{row.mountpoint}: {row.reasons[0]}" for row in candidates) or "there is no mounted logical volume")
 				+ ". Enlarge the disk in the hypervisor or add a disk to the volume group, then run this script again"
 			)
+		chosen = offered[0]
 		if len(offered) == 1:
-			ctx.out(f"Mount point: {offered[0].label()} (the only one that can grow)")
-			return offered[0].mountpoint
-		options = [Choice(row.mountpoint, row.label()) for row in offered]
-		return ListPicker.one(ctx, "target", None, options, question="Which filesystem should be grown?", title="Grow a filesystem")
+			ctx.out(f"Mount point: {chosen.label()} (the only one that can grow)")
+		else:
+			options = [Choice(row.mountpoint, row.label()) for row in offered]
+			value = ListPicker.one(ctx, "target", None, options, question="Which filesystem should be grown?", title="Grow a filesystem")
+			chosen = next(row for row in offered if row.mountpoint == value)
+		assert chosen.state is not None
+		return chosen.state
 
 	def __check_request(self, state: LvmState) -> None:
 		if not state.uses_lvm:
@@ -221,7 +238,12 @@ class LvmExpandTask(SysadminTask):
 			return
 		self.__grow.require_fit(state.vg_free_after())
 
-	def __check_tools(self, ctx: TaskContext, state: LvmState) -> None:
+	def __check_tools(self, ctx: TaskContext, state: LvmState) -> LvmState:
+		"""The state with the tools its plan needs, found by one check (none when nothing grows); refuses when one is missing."""
+		needed = self.__needed_tools(state)
+		if not needed:
+			return state
+		state = replace(state, tools=ToolCheck.found(ctx, needed))
 		grows_fs = state.lv_grows(self.__grow) or state.fs_grows(self.__grow)
 		tool = LvmCommands.filesystem_tool(state.fstype)
 		if grows_fs and not state.has(tool):
@@ -229,7 +251,7 @@ class LvmExpandTask(SysadminTask):
 		if state.lv_grows(self.__grow) and not state.has("vgcfgbackup"):
 			raise RefusedError("`vgcfgbackup` is not installed, so the volume group metadata cannot be saved before the change; install lvm2 completely")
 		if not any(state.partition_grows(member) for member in state.members) or state.has("growpart"):
-			return
+			return state
 		manager = ctx.facts.package_manager
 		package = GROWPART_PACKAGES.get(ctx.facts.family)
 		if package is not None and manager is not None and (manager is PackageManager.APT or manager in RPM_MANAGERS):
@@ -238,45 +260,60 @@ class LvmExpandTask(SysadminTask):
 			self.__method = "parted"
 		else:
 			raise RefusedError("neither `growpart` nor `parted` is available to grow the partition, and growpart cannot be installed on this host")
+		return state
+
+	def __needed_tools(self, state: LvmState) -> list[str]:
+		tools: list[str] = []
+		if any(state.partition_grows(member) for member in state.members):
+			tools += PARTITION_TOOLS
+		if state.lv_grows(self.__grow):
+			tools += ["vgcfgbackup", *(["fsadm"] if state.fstype in FSADM_TYPES else [])]
+		if state.lv_grows(self.__grow) or state.fs_grows(self.__grow):
+			tools.append(LvmCommands.filesystem_tool(state.fstype))
+		return tools
 
 	@staticmethod
 	def __describe(state: LvmState) -> str:
-		layers = [f"disk {state.disk_device} ({SizeFormatter.format(state.disk_size)})"]
-		layers += [f"partition {member.device}" if member.number is not None else f"whole-disk {member.device}" for member in state.members]
-		if state.vg is not None and state.lv is not None:
-			layers += [f"volume group {state.vg.name}", f"logical volume {state.lv.path}"]
-		layers.append(f"{state.fstype} filesystem on {state.target}")
+		layers = [f"{state.disk_device} ({SizeFormatter.format(state.disk_size)})"]
+		parts = [member.device for member in state.members if member.device != state.disk_device]
+		if parts:
+			layers.append(" + ".join(parts))
+		if state.lv is not None:
+			layers.append(f"{state.lv.vg}/{state.lv.name}")
+		layers.append(f"{state.fstype} on {state.target}")
 		return "Layers: " + " > ".join(layers)
 
 	@staticmethod
-	def __more_to_grow(state: LvmState) -> bool:
-		everything = GrowBy()
-		return any(state.partition_grows(member) or state.pv_grows(member) for member in state.members) or state.lv_grows(everything) or state.fs_grows(everything)
+	def __kernel_grew(state: LvmState, measured: Measured) -> bool:
+		"""Whether a rescan showed space the plan could not use: the disk grew, but the plan grew no partition or physical volume."""
+		grew = measured.kernel.get(state.disk_name, state.disk_size) - state.disk_size >= GROW_THRESHOLD
+		return grew and not any(state.partition_grows(member) or state.pv_grows(member) for member in state.members)
 
 	@staticmethod
-	def __sizes(before: LvmState, after: LvmState | None) -> str:
-		def layers(state: LvmState) -> list[tuple[str, int]]:
-			rows = [(f"disk {state.disk_device}", state.disk_size)]
-			rows += [(f"partition {member.device}", member.size) for member in state.members if member.number is not None]
-			rows += [(f"PV {member.pv.device}", member.pv.size) for member in state.members if member.pv is not None]
-			if state.vg is not None:
-				rows.append((f"VG {state.vg.name} free", state.vg.free))
-			if state.lv is not None:
-				rows.append((f"LV {state.lv.path}", state.lv.size))
-			rows.append((f"filesystem {state.target} (df)", state.df.size))
-			return rows
-
+	def __sizes(state: LvmState, measured: Measured | None) -> str:
+		known = measured or Measured()
+		rows = [(f"disk {state.disk_device}", state.disk_size, known.kernel.get(state.disk_name, state.disk_size))]
+		rows += [(f"partition {member.device}", member.size, known.kernel.get(member.kname, member.size)) for member in state.members if member.number is not None]
+		for member in state.members:
+			if member.pv is not None:
+				now = known.pvs.get(member.pv.device)
+				rows.append((f"PV {member.pv.device}", member.pv.size, member.pv.size if now is None else now.size))
+		if state.vg is not None:
+			group = known.vgs.get(state.vg.name)
+			rows.append((f"VG {state.vg.name} free", state.vg.free, state.vg.free if group is None else group.free))
+		if state.lv is not None:
+			volume = known.lvs.get(state.lv.path)
+			rows.append((f"LV {state.lv.path}", state.lv.size, state.lv.size if volume is None else volume.size))
+		rows.append((f"filesystem {state.target} (df)", state.df.size, known.df.get(state.target, state.df).size))
 		fmt = SizeFormatter.format
-		old = layers(before)
-		if after is None:
+		if measured is None:
 			table = Table(["Layer", "Size"])
-			for name, size in old:
+			for name, size, _ in rows:
 				table.add(name, fmt(size))
 			return "Sizes now:\n" + table.render()
-		new = dict(layers(after))
 		table = Table(["Layer", "Before", "After"])
-		for name, size in old:
-			table.add(name, fmt(size), fmt(new[name]) if name in new else "-")
+		for name, size, now_size in rows:
+			table.add(name, fmt(size), fmt(now_size))
 		return "Sizes before and after:\n" + table.render()
 
 

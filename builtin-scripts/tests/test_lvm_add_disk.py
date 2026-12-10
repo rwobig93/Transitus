@@ -18,7 +18,7 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, RefusedError, ResultStatus, SysadminRunner, ValidationError
 from transitus_sysadmin._binding import SdkBinding
-from transitus_sysadmin.lvm import DiskVerdict, GrowBy, LvmCommands, UnusedDiskFinder
+from transitus_sysadmin.lvm import DiskVerdict, GrowBy, LvmCommands, LvmStateReader, UnusedDiskFinder
 from transitus_sysadmin.params import DRY_RUN_DESCRIPTION, DRY_RUN_LABEL
 from transitus_sysadmin.testing import (
 	GIB,
@@ -93,7 +93,8 @@ class Rig:
 		return harness
 
 	@staticmethod
-	def confirmed(harness: Harness, disk: str | None = DISK, typed: str | None = DISK) -> Harness:
+	def confirmed(harness: Harness, disk: str | None = None, typed: str | None = DISK) -> Harness:
+		"""Scripts the typed disk path and, for a host with more than one unused disk, the disk to pick."""
 		if disk is not None:
 			harness.ui.answer("select", disk, matching=WHICH_DISK)
 		if typed is not None:
@@ -139,6 +140,23 @@ class Patch:
 			for index in path[1:]:
 				node = node["children"][index]
 			node.update(fields)
+			return Answer(CommandResult(0, json.dumps(tree)), mutates=False)
+
+		return override
+
+	@staticmethod
+	def md_array(sim: SimulatedLvmHost) -> Override:
+		"""`lsblk` as the simulator answers it, plus a disk `sdz` whose partition holds the software RAID array md0, so /proc/mdstat is read."""
+
+		def override(invocation: Invocation) -> Answer | None:
+			if invocation.words != SimulatedLvmHost.LSBLK:
+				return None
+			answer = sim(invocation)
+			assert answer is not None
+			tree = json.loads(answer.result.output)
+			array = {"name": "md0", "kname": "md0", "type": "raid1", "size": GIB, "fstype": None, "mountpoint": None, "pkname": "sdz1"}
+			member = {"name": "sdz1", "kname": "sdz1", "type": "part", "size": GIB, "fstype": "linux_raid_member", "mountpoint": None, "pkname": "sdz", "children": [array]}
+			tree["blockdevices"].append({"name": "sdz", "kname": "sdz", "type": "disk", "size": 2 * GIB, "fstype": None, "mountpoint": None, "pkname": None, "children": [member]})
 			return Answer(CommandResult(0, json.dumps(tree)), mutates=False)
 
 		return override
@@ -230,16 +248,23 @@ class AddDiskTests(LvmAddDiskCase):
 		self.assertIn("Sizes before and after:", text)
 		self.assertIn(f"vgreduce rhel {DISK}", text)
 		self.assertIn("Outcome: applied", text)
-		(select,) = first.ui.prompts[:1]
-		self.assertEqual([option.value for option in select.options], [DISK])
-		self.assertIn("QEMU HARDDISK", select.options[0].label or "")
-		(typed,) = [prompt for prompt in first.ui.prompts if prompt.dialog == "text"]
-		self.assertEqual(typed.pattern, "^/dev/sdb$")
-		self.assertIn("pvmove and vgreduce", typed.text)
+		# The only unused disk is used without a picker; the one dialog asks for its path.
+		self.assertIn(f"Disk: {DISK}  10G  QEMU HARDDISK (the only one that can be added)", text)
+		(typed,) = first.ui.prompts
+		self.assertEqual((typed.dialog, typed.pattern), ("text", "^/dev/sdb$"))
+		self.assertEqual(
+			typed.text,
+			"Planned changes:\n"
+			f"1. Back up the metadata of volume group rhel -> {BACKUP}\n"
+			f"2. {PV_TITLE} -> ~10.0 GiB [destructive]\n"
+			f"3. {VG_TITLE} -> ~10.0 GiB free (now 0 B)\n"
+			f"4. Grow logical volume {ROOT_LV} and its filesystem -> ~29.0 GiB (now 19.0 GiB)\n"
+			f"Note: Disk: {DISK}  10G  QEMU HARDDISK (blank)\n"
+			"Note: Taking the disk out again needs pvmove and vgreduce\n\n"
+			f"Type {DISK} to go ahead.",
+		)
 
-		harness = rig.session()
-		harness.ui.answer("select", DISK, matching=WHICH_DISK)
-		code, second = rig.run(harness=harness)
+		code, second = rig.run(harness=rig.session())
 		self.assertEqual(code, ExitCode.OK, log_text(second))
 		self.assertEqual(mutating(second), [])
 		self.assertEqual(second.log.prompts("confirm"), [])
@@ -351,7 +376,7 @@ class OfferedDiskTests(LvmAddDiskCase):
 		for override in overrides:
 			table.add_handler(override)
 		table.add_handler(tools).add_handler(sim)
-		verdicts = UnusedDiskFinder(FakeRemote(table).run).survey(vg)
+		verdicts = UnusedDiskFinder(LvmStateReader(FakeRemote(table).run)).survey(vg)
 		return next(verdict for verdict in verdicts if verdict.device == device)
 
 	@staticmethod
@@ -366,7 +391,7 @@ class OfferedDiskTests(LvmAddDiskCase):
 	def test_a_blank_disk_is_offered_with_its_size_and_model(self) -> None:
 		verdict = self.verdict(self.host())
 		self.assertTrue(verdict.offered, verdict.reasons)
-		self.assertEqual(verdict.label(), "/dev/sdb  10.0 GiB  QEMU HARDDISK")
+		self.assertEqual(verdict.label(), "/dev/sdb  10G  QEMU HARDDISK")
 		self.assertIn("blank", verdict.state_text())
 
 	def test_a_signature_lsblk_shows_is_refused(self) -> None:
@@ -401,12 +426,18 @@ class OfferedDiskTests(LvmAddDiskCase):
 		self.assertOnlyReason(self.verdict(sim, Patch.lsblk(sim, "sdb", fstype=None)), "it is a physical volume of volume group data")
 
 	def test_a_software_raid_member_is_refused(self) -> None:
-		mdstat = "Personalities : [raid1]\nmd0 : active raid1 sdc[1] sdb[0]\n      10476544 blocks super 1.2 [2/2] [UU]\n\nunused devices: <none>\n"
-		self.assertOnlyReason(self.verdict(self.host(), mdstat=mdstat), "software RAID array")
+		sim = self.host()
+		mdstat = "Personalities : [raid1]\nmd0 : active raid1 sdz1[1] sdb[0]\n      10476544 blocks super 1.2 [2/2] [UU]\n\nunused devices: <none>\n"
+		self.assertOnlyReason(self.verdict(sim, Patch.md_array(sim), mdstat=mdstat), "software RAID array")
 
 	def test_a_raid_member_by_partition_name_is_refused_and_a_similar_name_is_not(self) -> None:
-		self.assertOnlyReason(self.verdict(self.host(), mdstat="md0 : active raid1 sdb1[0] sdc1[1]\n"), "software RAID array")
-		self.assertTrue(self.verdict(self.host(), mdstat="md0 : active raid1 sdbb[0] sdc[1]\n").offered)
+		sim = self.host()
+		self.assertOnlyReason(self.verdict(sim, Patch.md_array(sim), mdstat="md0 : active raid1 sdb1[0] sdz1[1]\n"), "software RAID array")
+		self.assertTrue(self.verdict(sim, Patch.md_array(sim), mdstat="md0 : active raid1 sdbb[0] sdz1[1]\n").offered)
+
+	def test_mdstat_is_not_read_when_lsblk_shows_no_software_raid(self) -> None:
+		verdict = self.verdict(self.host(), Patch.answer(("cat", "/proc/mdstat"), CommandResult(0, "md0 : active raid1 sdb[0] sdc[1]\n")))
+		self.assertTrue(verdict.offered, verdict.reasons)
 
 	def test_the_disk_of_the_root_filesystem_is_refused(self) -> None:
 		sim = self.host()
@@ -460,8 +491,9 @@ class SafetyTests(LvmAddDiskCase):
 		rig = Rig()
 		code, harness = rig.run(overrides=[Patch.answer(("wipefs", "-n", DISK), blank, found)])
 		self.assertEqual(code, ExitCode.FAILED, log_text(harness))
-		self.assertEqual(mutating(harness), [FIRST_RUN[0]])
-		self.assertIn(f"{DISK} changed since the plan was made (wipefs -n finds a xfs signature)", log_text(harness))
+		# The state guard judges the disk again right before the first change, so not even the metadata backup runs.
+		self.assertEqual(mutating(harness), [])
+		self.assertIn(f"{DISK} changed since the plan was made (wipefs -n finds a xfs signature); nothing was changed", log_text(harness))
 		self.assertNotIn(f"pvcreate -qq {DISK}", ran(harness))
 
 	def test_a_physical_volume_taken_by_another_group_after_the_plan_is_not_extended(self) -> None:
@@ -470,11 +502,11 @@ class SafetyTests(LvmAddDiskCase):
 		root, added = rig.sim.pv_size("sda2"), rig.sim.pv_size("sdb")
 		words = ("pvs", *SimulatedLvmHost.LVM_REPORT, SimulatedLvmHost.LVM_COLUMNS["pvs"])
 		free, taken = (CommandResult(0, f"  /dev/sda2|rhel|{root}|0\n  {DISK}|{group}|{added}|{added}\n") for group in ("", "data"))
-		# The probe and the survey see a PV in no group; by the time vgextend would run, another group holds it.
-		code, harness = rig.run(overrides=[Patch.answer(words, free, free, taken)])
+		# The probe and the survey see a PV in no group; by the time the plan's first change would run, another group holds it.
+		code, harness = rig.run(overrides=[Patch.answer(words, free, taken)])
 		self.assertEqual(code, ExitCode.FAILED, log_text(harness))
-		self.assertEqual(mutating(harness), [FIRST_RUN[0]])
-		self.assertIn(f"{DISK} is in volume group data, not a physical volume in no group", log_text(harness))
+		self.assertEqual(mutating(harness), [])
+		self.assertIn(f"{DISK} changed since the plan was made (it is a physical volume of volume group data;", log_text(harness))
 
 	def test_a_group_on_encrypted_raid_or_multipath_devices_is_refused(self) -> None:
 		for kind, cause in (("crypt", "encrypted (LUKS)"), ("raid1", "software RAID"), ("mpath", "multipath")):
@@ -638,13 +670,22 @@ class ResultTests(LvmAddDiskCase):
 		self.assertEqual(rows["VG size"], "19.0 GiB")
 		self.assertNotIn("Metadata backup", rows)
 
-	def test_the_survey_reports_progress_per_probe_tool_and_then_without_a_fraction(self) -> None:
+	def test_the_reads_and_the_survey_are_reported_as_progress(self) -> None:
 		_, harness = Rig().run()
-		steps = [(fraction, message) for fraction, message in harness.progress if message is not None and ("is installed" in message or "disks" in message)]
-		self.assertEqual(
-			steps,
-			[(0.0, "Checking that `wipefs` is installed"), (0.5, "Checking that `blkid` is installed"), (None, "Surveying the disks")],
-		)
+		steps = [(fraction, message) for fraction, message in harness.progress if message is not None and "disks" in message]
+		self.assertEqual(steps, [(None, "Reading the disks, volume groups and logical volumes"), (None, "Surveying the disks")])
+
+
+class CommandCountTests(LvmAddDiskCase):
+	def test_adding_a_disk_takes_fourteen_commands_and_reads_each_report_once_for_the_plan(self) -> None:
+		code, harness = Rig().run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		# Host probe, sudo check, two snapshot reads (tools, wipefs and blkid in them), pvcreate --test, state guard, then 4 changes and
+		# 4 checks after them; the summary reads nothing more.
+		self.assertEqual(len(harness.remote.calls), 14, "\n".join(call.display for call in harness.remote.calls))
+		self.assertEqual(mutating(harness), FIRST_RUN)
+		self.assertFalse([call for call in harness.remote.calls if 'command -v "$1"' in call.display])
+		self.assertEqual([call.display for call in harness.remote.calls if call.display.startswith(("wipefs", "blkid", "lsblk", "findmnt", "cat"))], [])
 
 
 class ParameterTests(LvmAddDiskCase):
@@ -667,13 +708,13 @@ class ParameterTests(LvmAddDiskCase):
 		rig = self.two_groups_with_two_volumes()
 		harness = rig.session()
 		harness.ui.answer("select", "/dev/data/logs", matching="Which logical volume")
-		rig.confirmed(harness)
+		rig.confirmed(harness, disk=DISK)
 		code, harness = rig.run("vg=data", harness=harness)
 		self.assertEqual(code, ExitCode.OK, log_text(harness))
 		self.assertEqual(mutating(harness)[-1], "lvextend -r -l +100%FREE /dev/data/logs")
 		lvs = harness.ui.prompts[0]
 		self.assertEqual([option.value for option in lvs.options], ["/dev/data/vol", "/dev/data/logs"])
-		code, given = rig.run("vg=data", "lv=vol", harness=rig.confirmed(rig.session()))
+		code, given = rig.run("vg=data", "lv=vol", harness=rig.confirmed(rig.session(), disk=DISK))
 		self.assertEqual(code, ExitCode.OK, log_text(given))
 		self.assertEqual([prompt.text for prompt in given.ui.prompts if "Which logical volume" in prompt.text], [])
 
@@ -734,16 +775,15 @@ class FixtureTests(LvmAddDiskCase):
 				harness = Harness(distro=distro, uid=1000)
 				harness.table.with_sudo_cached()
 				FixtureSet.load(distro, "lvm-add-disk").install(harness.table)
-				harness.ui.answer("select", disk)
 				code = harness.run(LvmAddDiskTask(lambda: FIXED_NOW), ["dry_run_only=true"])
 				self.assertEqual(code, ExitCode.OK, log_text(harness))
 				self.assertEqual(mutating(harness), [])
 				harness.log.assert_pure_before_confirm()
-				(select,) = harness.ui.prompts
-				self.assertEqual([option.value for option in select.options], [disk])
+				self.assertEqual(harness.ui.prompts, [])
 				text = log_text(harness)
-				self.assertIn(f"Volume group {vg}", text)
-				self.assertIn(f"Logical volume {lv}", text)
+				self.assertIn(f"Disk: {disk}  ", text)
+				self.assertIn(f"to volume group {vg}", text)
+				self.assertIn(f"Grow logical volume {lv}", text)
 				self.assertIn(f"pvcreate --test {disk}", ran(harness))
 				self.assertIn("it holds /", text)
 				self.assertIn("Outcome: dry run only, nothing was changed", text)
@@ -754,7 +794,7 @@ class SdkRouteTests(unittest.TestCase):
 		rig = Rig()
 		df = rig.sim.df_size("/")
 		table = CommandTable().with_sudo_cached().add_handler(rig.host).add_handler(rig.sim)
-		ui = FakeUi().answer("select", DISK).answer("confirm", True).answer("text", DISK)
+		ui = FakeUi().answer("text", DISK)
 		client = FakeTransitusClient(table, ui, probe=ProbeOutput("rhel9", 1000))
 		lines: list[str] = []
 		binding = SdkBinding(cast(TransitusClient, client), SSH_TAB.tab)

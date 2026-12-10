@@ -48,7 +48,7 @@ Every script follows the same steps in this order:
 | Probe | One read-only command batch reads the distribution, the user, the tools on the host, the kernel and the shell. A shell that is not POSIX is refused |
 | Parameters | Values are checked before the first command that uses them. Paths, names, devices and sizes that do not fit are refused, nothing is run |
 | Dry run | The plan lists each step with what it would do. Steps that can preview themselves run a read-only form of the command (`growpart --dry-run`, `pvresize --test`, `lvextend -t`, `find` listings) and show the output |
-| Confirmation | One dialog shows the plan. Plans that delete data or grant access carry the danger flag, and a destructive step also asks you to type a phrase (table below) |
+| Confirmation | One dialog lists the planned changes, one line per step, with short notes. Plans that delete data or grant access carry the danger flag, and when a step is destructive the same dialog asks you to type a phrase (table below). A package install the plan needs first is asked about in that dialog too |
 | Apply | Steps run in order. The run stops at the first failure, and the steps never reached are marked `not run` |
 | Verify | Each step checks its result after the change, for example the kernel size of a grown partition |
 | Summary | Outcome, a table of the steps with their time, before and after numbers, a reboot note and the manual actions that remain |
@@ -136,7 +136,7 @@ Run any script from the Scripts panel with **Run (Prompt All)**, or name its par
 
 | Parameter | Label | Default | Accepted |
 | --- | --- | --- | --- |
-| `target` | Mount point | empty: pick | A mount point such as `/` or `/var` |
+| `target` | Mount point | empty: pick (one that can grow is used) | A mount point such as `/` or `/var`. The picker shows each mount point with its size and what it can gain, such as `/var  8G  +4G` |
 | `grow_by` | Grow by | `all` | `all`, or a size of at least 16 MiB such as `10G`, `512M`, `1.5GiB` |
 | `rescan` | Rescan the disk | `auto` | `auto` (only when a partition or physical volume has to grow), `always`, `never` |
 | `dry_run_only` | Dry run only | off | `true`, `false` |
@@ -157,6 +157,8 @@ transitus-cli run-script builtin:linux/01-lvm-expand.py --tab "web01" --arg targ
 ```bash
 transitus-cli run-script builtin:linux/02-lvm-add-disk.py --tab "db01" --arg vg=vg_data --arg lv=data --arg grow_by=all
 ```
+
+The disk is picked from the unused disks, and a single unused disk is used without asking. Either way the plan dialog asks you to type its path, and right before the first change both LVM scripts read the disks and volumes again and stop, nothing changed, if anything differs from the plan
 
 ### 10-ad-join
 

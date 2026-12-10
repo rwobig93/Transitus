@@ -60,6 +60,9 @@ const BUTTON_WIDTH: f32 = 40.0;
 /// The room the three buttons take at the right end of a bar.
 const CONTROLS_WIDTH: f32 = 3.0 * BUTTON_WIDTH;
 const ICON_SIZE: f32 = 16.0;
+/// Top padding that lowers the title's capitals to the icon's centre line: a text line box is
+/// centred on the font's ascent and descent, so its capitals sit above the middle of the box.
+const TITLE_DROP: f32 = 2.0;
 const GLYPH_SIZE: f32 = 14.0;
 /// The height of a toolbar icon button, which the caption buttons share.
 const CAPTION_HEIGHT: f32 = 28.0;
@@ -485,9 +488,15 @@ impl AppName {
 fn identity<'a, M: 'a>(title: String) -> Element<'a, M> {
     row![
         app_icon(),
-        text(title)
-            .size(style::TEXT_BASE)
-            .wrapping(text::Wrapping::None)
+        container(
+            text(title)
+                .size(style::TEXT_BASE)
+                .wrapping(text::Wrapping::None)
+        )
+        .padding(Padding {
+            top: TITLE_DROP,
+            ..Padding::ZERO
+        })
     ]
     .spacing(style::SPACE_SM)
     .padding([0.0, style::SPACE_SM])

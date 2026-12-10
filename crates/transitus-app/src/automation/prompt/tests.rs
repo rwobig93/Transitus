@@ -10,7 +10,7 @@ use transitus_script::api::{
 };
 
 use super::draft::{Draft, Entry, Standing};
-use super::view::banner_text;
+use super::view::{Block, banner_text};
 use super::*;
 use crate::dialogs::keys::harness::Ui;
 
@@ -957,4 +957,32 @@ fn the_checked_count_message_names_the_bounds() {
         strings::script_prompt_checked(4, None, Some(3)),
         "4 checked, choose at most 3"
     );
+}
+
+#[test]
+fn a_plan_message_reads_as_heading_steps_and_notes() {
+    let message = "The script will:\n1. Open the tab\n2. Send the command\n\nNote: this takes a while\n\nPlain closing words\non two lines\n\n(press Escape to stop)";
+    assert_eq!(
+        Block::parse(message),
+        vec![
+            Block::Heading("The script will:".into()),
+            Block::Step("1.".into(), "Open the tab".into()),
+            Block::Step("2.".into(), "Send the command".into()),
+            Block::Note("Note: this takes a while".into()),
+            Block::Paragraph("Plain closing words\non two lines".into()),
+            Block::Note("(press Escape to stop)".into()),
+        ]
+    );
+}
+
+#[test]
+fn a_message_without_structure_stays_paragraphs() {
+    assert_eq!(
+        Block::parse("Delete it?\n\nThis cannot be undone. Really."),
+        vec![
+            Block::Paragraph("Delete it?".into()),
+            Block::Paragraph("This cannot be undone. Really.".into()),
+        ]
+    );
+    assert!(Block::parse("  \n\n").is_empty());
 }

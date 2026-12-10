@@ -24,9 +24,16 @@ use crate::widgets::key_hook::key_hook;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
-const DIALOG_WIDTH: f32 = 540.0;
-const BODY_MAX_HEIGHT: f32 = 420.0;
-const PADDING: f32 = 16.0;
+/// The dialog fills the window up to this width.
+const DIALOG_MAX_WIDTH: f32 = 720.0;
+const BODY_MAX_HEIGHT: f32 = 520.0;
+const PADDING: f32 = 20.0;
+const CHECK_SIZE: f32 = 16.0;
+const CHECK_GAP: f32 = 8.0;
+/// Where a checklist label starts, so a description lines up under it.
+const CHECK_LABEL_OFFSET: f32 = CHECK_SIZE + CHECK_GAP;
+/// The width of the number column of a step line.
+const STEP_NUMBER_WIDTH: f32 = 24.0;
 /// The longest script name the banner shows, in characters.
 const MAX_BANNER_LABEL: usize = 60;
 
@@ -45,6 +52,97 @@ pub(super) fn banner_text(origin: &CallOrigin) -> String {
 
 fn plain_lines(text: &str) -> String {
     PlainText::clean(text, true)
+}
+
+/// One block of a message, as the text structure of a plan reads.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Block {
+    /// A line ending in `:` that opens a section.
+    Heading(String),
+    /// A numbered step, `N. text`.
+    Step(String, String),
+    /// A `Note:` line or a parenthesised hint.
+    Note(String),
+    Paragraph(String),
+}
+
+impl Block {
+    fn of_line(line: &str) -> Self {
+        let line = line.trim();
+        if let Some((number, rest)) = line.split_once(". ")
+            && !number.is_empty()
+            && number.len() <= 3
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Self::Step(format!("{number}."), rest.trim().to_owned());
+        }
+        if line.len() >= 5 && line.is_char_boundary(5) && line[..5].eq_ignore_ascii_case("note:") {
+            return Self::Note(line.to_owned());
+        }
+        if line.ends_with(':') {
+            return Self::Heading(line.to_owned());
+        }
+        if line.starts_with('(') && line.ends_with(')') {
+            return Self::Note(line.to_owned());
+        }
+        Self::Paragraph(line.to_owned())
+    }
+
+    /// Splits `message` on blank lines; consecutive plain lines stay one paragraph.
+    pub(super) fn parse(message: &str) -> Vec<Self> {
+        let mut blocks: Vec<Self> = Vec::new();
+        let mut joined = false;
+        for line in message.lines() {
+            if line.trim().is_empty() {
+                joined = false;
+                continue;
+            }
+            match (Self::of_line(line), blocks.last_mut()) {
+                (Self::Paragraph(next), Some(Self::Paragraph(last))) if joined => {
+                    last.push('\n');
+                    last.push_str(&next);
+                }
+                (block, _) => {
+                    joined = matches!(block, Self::Paragraph(_));
+                    blocks.push(block);
+                }
+            }
+        }
+        blocks
+    }
+
+    fn view<'a>(self) -> Element<'a, Message> {
+        match self {
+            Self::Heading(line) => text(line)
+                .size(style::TEXT_BASE)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::DEFAULT
+                })
+                .into(),
+            Self::Step(number, line) => row![
+                text(number)
+                    .size(style::TEXT_BASE)
+                    .width(Length::Fixed(STEP_NUMBER_WIDTH)),
+                text(line).size(style::TEXT_BASE).width(Length::Fill),
+            ]
+            .into(),
+            Self::Note(line) => text(line)
+                .size(style::TEXT_SM)
+                .style(crate::theme::secondary_text)
+                .into(),
+            Self::Paragraph(line) => text(line).size(style::TEXT_BASE).into(),
+        }
+    }
+}
+
+/// The message as paragraphs, headings, step rows and notes.
+fn message_view<'a>(message: &str) -> Element<'a, Message> {
+    let mut blocks = Column::new().spacing(style::SPACE_SM).width(Length::Fill);
+    for block in Block::parse(message) {
+        blocks = blocks.push(block.view());
+    }
+    blocks.into()
 }
 
 /// What a kind of question draws: its content, which scrolls, and its buttons.
@@ -95,7 +193,7 @@ pub(super) fn dialog(item: &Item, waiting: usize) -> Element<'_, Message> {
         .map(plain_lines)
         .filter(|message| !message.trim().is_empty())
     {
-        head = head.push(text(message));
+        head = head.push(message_view(&message));
     }
     let mut body = column![head, parts.content].spacing(style::SPACE_MD);
     if waiting > 0 {
@@ -108,7 +206,8 @@ pub(super) fn dialog(item: &Item, waiting: usize) -> Element<'_, Message> {
     .spacing(style::SPACE_MD)
     .padding(PADDING);
     let card = container(column![banner, inner])
-        .width(Length::Fixed(DIALOG_WIDTH))
+        .width(Length::Fill)
+        .max_width(DIALOG_MAX_WIDTH)
         .style(style::card);
     ModalKeys::new(prompt.method())
         .cancel(Message::Cancel)
@@ -209,7 +308,7 @@ fn select<'a>(
             .or_else(|| shown.iter().find(|option| option.disabled != Some(true)))
             .map(|option| option.value.as_str())
     };
-    let mut list = Column::new().spacing(style::SPACE_XS).width(Length::Fill);
+    let mut list = Column::new().spacing(style::SPACE_SM).width(Length::Fill);
     for option in &shown {
         let is_picked = Some(option.value.as_str()) == picked;
         let mut label = column![text(labelled(option.label.as_deref(), &option.value))];
@@ -257,10 +356,12 @@ fn select<'a>(
 
 fn checklist<'a>(request: &'a ChecklistRequest, flags: &[bool], can_accept: bool) -> Parts<'a> {
     let mut focus = FocusSlot::new(FOCUS_ID);
-    let mut list = Column::new().spacing(style::SPACE_XS);
+    let mut list = Column::new().spacing(style::SPACE_SM);
     for (index, (option, checked)) in request.options.iter().zip(flags).enumerate() {
         let enabled = option.disabled != Some(true);
         let mut check = key_check(*checked)
+            .size(CHECK_SIZE)
+            .spacing(CHECK_GAP)
             .label(labelled(option.label.as_deref(), &option.value))
             .on_toggle_maybe(enabled.then_some(move |on| Message::Toggle(index, on)));
         if enabled && let Some(id) = focus.take() {
@@ -269,7 +370,7 @@ fn checklist<'a>(request: &'a ChecklistRequest, flags: &[bool], can_accept: bool
         let mut entry = column![check];
         if let Some(description) = option.description.as_deref().map(plain) {
             entry = entry.push(row![
-                space().width(24),
+                space().width(CHECK_LABEL_OFFSET),
                 text(description).size(style::TEXT_SM)
             ]);
         }

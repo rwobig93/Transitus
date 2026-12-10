@@ -686,7 +686,7 @@ pub fn tab_button(theme: &Theme, status: button::Status, active: bool) -> button
 }
 
 /// A tab of the bottom strip, a pill: the active one in the accent color, the others in the
-/// inactive pill look. The active one also shows by its underline bar.
+/// inactive pill look. The pill fill is the only active cue, with no underline bar.
 pub fn drawer_tab(theme: &Theme, status: button::Status, active: bool) -> button::Style {
     let kind = if active {
         PillKind::Active

@@ -14,7 +14,7 @@ use crate::theme::Derived;
 use crate::widgets::focus_report::focus_report;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{ControlName, focus_tip, named_icon_button};
-use crate::widgets::selection_cue::{underlined, underlined_fit};
+use crate::widgets::selection_cue::underlined;
 use crate::widgets::ui::{ButtonKind, DrawerHeader};
 use crate::{layout, strings, style};
 
@@ -362,8 +362,9 @@ fn tab_button<'a, M: Clone + Send + 'static>(
     .width(Length::Shrink)
     .position(position);
     let button = if drawer {
-        let control = control.style(move |theme, status| style::drawer_tab(theme, status, active));
-        underlined_fit(control, active)
+        control
+            .style(move |theme, status| style::drawer_tab(theme, status, active))
+            .into()
     } else {
         let control = control.style(if stands_out {
             ButtonKind::Primary.style()
@@ -810,8 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drawer_tab_has_no_marker_and_a_bar_exactly_when_it_is_active() {
-        use crate::widgets::selection_cue::Shape::Bar;
+    fn a_drawer_tab_has_no_marker_and_no_bar_even_when_it_is_active() {
         use crate::widgets::selection_cue::probe::cues;
 
         let host = Blank("log");
@@ -827,14 +827,9 @@ mod tests {
             }))
         };
 
-        assert_eq!(cue(false, false), [(Bar, false)]);
-        assert_eq!(cue(false, true), [(Bar, true)]);
-        assert_eq!(cue(true, true), [(Bar, true)]);
-        assert_eq!(
-            cue(true, false),
-            [(Bar, false)],
-            "opening alone is not active"
-        );
+        for (open, active) in [(false, false), (false, true), (true, true), (true, false)] {
+            assert!(cue(open, active).is_empty(), "open {open}, active {active}");
+        }
     }
 
     #[test]
@@ -1161,21 +1156,21 @@ mod tests {
     }
 
     #[test]
-    fn after_a_blur_the_active_bottom_tab_keeps_its_bar() {
+    fn the_bottom_strip_has_no_bar_before_or_after_a_blur() {
         use crate::panels::BlurCause;
         use crate::widgets::selection_cue::Shape::Bar;
         use crate::widgets::selection_cue::probe::flags;
 
-        let lit = |panels: &Panels<Message>| {
-            flags(slots_of(panels).bottom.take().expect("strip"), Bar).contains(&true)
+        let bars = |panels: &Panels<Message>| {
+            flags(slots_of(panels).bottom.take().expect("strip"), Bar).len()
         };
         for cause in [BlurCause::WindowUnfocus, BlurCause::EmptyClick] {
             let mut panels = drawer_panels();
             let _ = panels.update(Message::TabClicked(PanelId::new("log")));
-            assert!(lit(&panels), "baseline");
+            assert_eq!(bars(&panels), 0, "baseline");
 
             let _ = panels.blur(cause, None);
-            assert!(lit(&panels), "{cause:?}: the active tab stays lit");
+            assert_eq!(bars(&panels), 0, "{cause:?}");
         }
     }
 

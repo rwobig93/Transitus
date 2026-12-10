@@ -362,6 +362,7 @@ impl SettingsModel {
             Message::EditorCollapseSectionsToggled(on) => Edit::EditorCollapseSections(on),
             Message::EditorExpandOnSearchToggled(on) => Edit::EditorExpandOnSearch(on),
             Message::CloseTabOnDisconnectToggled(on) => Edit::CloseTabOnDisconnect(on),
+            Message::ClearScrollbackOnReconnectToggled(on) => Edit::ClearScrollbackOnReconnect(on),
             Message::UiFontFamilySelected(family) => Edit::UiFontFamily(family),
             Message::TerminalFontFamilySelected(family) => Edit::TerminalFontFamily(family),
             Message::BoldIsBrightToggled(on) => Edit::BoldIsBright(on),

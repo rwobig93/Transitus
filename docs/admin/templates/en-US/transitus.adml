@@ -226,6 +226,15 @@ If you enable this setting, matching sections expand while a search is typed, an
 If you disable this setting, matching sections stay as they are and users cannot change it.
 
 If you do not configure this setting, users choose in Settings, and the default is that matching sections expand.</string>
+      <string id="ClearScrollbackOnReconnect">Clear terminal scrollback on reconnect</string>
+      <string id="ClearScrollbackOnReconnect_Help">Controls whether reconnecting an existing terminal tab first erases its scrollback history.
+
+If you enable this setting, every reconnect of a terminal tab (Retry, Reconnect, a host-wide retry and an automatic reconnect after a lost connection) clears the history, and users cannot change it. The visible screen stays, and the first connect of a tab never clears. The Settings window shows the row as locked.
+
+If you disable this setting, reconnecting keeps the history and users cannot change it.
+
+If you do not configure this setting, users choose in Settings, and the default is that the history is kept.</string>
+
       <string id="SshHostKeyTofu">SSH unknown host keys</string>
       <string id="SshHostKeyTofu_Help">Controls whether users may trust an SSH host key that is not in a known hosts file yet.
 

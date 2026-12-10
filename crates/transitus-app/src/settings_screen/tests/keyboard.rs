@@ -37,11 +37,12 @@ const CONTROLS: [(SettingsSection, usize); 11] = [
     // two editor section switches and
     // the folder state list, then the send
     // line ending list and the send and connect confirmation threshold fields, each with
-    // its Apply button, then the close tab on disconnect switch, then the session history
+    // its Apply button, then the close tab on disconnect and clear scrollback on reconnect
+    // switches, then the session history
     // size field with its Apply button and the clear on exit switch, then the mark
     // downloads switch, then the zoom reset switch and the minimum, maximum and percent
     // fields with their Apply buttons.
-    (SettingsSection::Panels, 23),
+    (SettingsSection::Panels, 24),
     // The Open protocol profiles button, the three host key lists, the PKCS#11 field and its
     // Apply button, then the OSC 52 list.
     (SettingsSection::Protocols, 7),

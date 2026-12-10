@@ -439,6 +439,41 @@ async fn serial_connects_passes_bytes_and_shows_reconnecting_after_an_unplug() {
     wait_until(|| h.windows.live_tracker().live() == 0).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_reconnect_clears_the_scrollback_history_when_the_setting_is_on() {
+    let ports = FakeBackend::new();
+    ports.plug(SERIAL_PORT);
+    let mut h = system_harness(None, ports.clone());
+    h.effective.clear_scrollback_on_reconnect = true;
+
+    let tab = connect(&mut h, serial_spec());
+    states_until(&mut h, tab, is_connected).await;
+    let mut device = ports.take_peer(SERIAL_PORT).expect("device side");
+    let text: String = (0..200).map(|n| format!("line {n}\r\n")).collect();
+    device
+        .write_all(text.as_bytes())
+        .await
+        .expect("device writes");
+    wait_for_screen(&mut h, tab, "line 199").await;
+    let history = |h: &mut Harness| {
+        h.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .history_lines()
+    };
+    assert!(history(&mut h) > 100, "the first connect keeps the history");
+
+    ports.unplug(SERIAL_PORT);
+    states_until(&mut h, tab, |s| *s == ConnectionState::Reconnecting).await;
+    ports.plug(SERIAL_PORT);
+    states_until(&mut h, tab, is_connected).await;
+    assert_eq!(history(&mut h), 0, "the automatic reconnect drops it");
+    assert!(screen(&mut h, tab).contains("line 199"));
+
+    close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+}
+
 fn saved(name: &str, protocol: ProtocolConfig) -> Session {
     Session {
         accent: None,
@@ -1059,6 +1094,41 @@ async fn disconnect_keeps_the_tab_and_reconnect_starts_a_new_connection() {
     assert_eq!(transport.connects(), 2);
     assert!(h.sessions.send(tab, b"again"));
     wait_until(|| transport.written().ends_with(b"again")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_clears_the_scrollback_history_only_when_the_setting_is_on() {
+    let transport = RecordingTransport::new();
+    let mut h = Harness::new(Recording(transport.clone()));
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+    let history = |h: &mut Harness| {
+        h.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .history_lines()
+    };
+
+    let text: String = (0..200).map(|n| format!("line {n}\r\n")).collect();
+    transport.peer().send(text.as_bytes()).await;
+    wait_for_screen(&mut h, tab, "line 199").await;
+    let kept = history(&mut h);
+    assert!(kept > 100, "the first connect keeps what the host sent");
+
+    bar(&mut h, tab, BarAction::Disconnect);
+    bar(&mut h, tab, BarAction::Reconnect);
+    states_until(&mut h, tab, is_connected).await;
+    assert_eq!(history(&mut h), kept, "off: a reconnect keeps the history");
+
+    h.effective.clear_scrollback_on_reconnect = true;
+    bar(&mut h, tab, BarAction::Disconnect);
+    bar(&mut h, tab, BarAction::Reconnect);
+    states_until(&mut h, tab, is_connected).await;
+    assert_eq!(history(&mut h), 0, "on: a reconnect drops the history");
+    assert!(
+        screen(&mut h, tab).contains("line 199"),
+        "the visible screen stays"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

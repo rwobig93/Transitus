@@ -98,6 +98,7 @@ pub enum SettingKey {
     CollapseSessionListOnOpen,
     EditorCollapseSections,
     EditorExpandOnSearch,
+    ClearScrollbackOnReconnect,
     HistoryMax,
     HistoryClearOnExit,
     MarkDownloads,
@@ -159,6 +160,9 @@ pub struct PortableSettings {
     /// An export written before this setting existed imports it as on, the app's default.
     #[serde(default = "editor_expand_on_search_default")]
     pub editor_expand_on_search: bool,
+    /// An export written before this setting existed imports it as off, the app's default.
+    #[serde(default = "clear_scrollback_on_reconnect_default")]
+    pub clear_scrollback_on_reconnect: bool,
     /// An export written before this setting existed imports the app's default.
     #[serde(default = "history_max_default")]
     pub history_max: u16,
@@ -251,6 +255,9 @@ setting_keys! {
     EditorExpandOnSearch, "editor_expand_on_search", editor_expand_on_search,
         |l: &LockedFields| l.editor_expand_on_search,
         |s: &PortableSettings| show_bool(s.editor_expand_on_search);
+    ClearScrollbackOnReconnect, "clear_scrollback_on_reconnect", clear_scrollback_on_reconnect,
+        |l: &LockedFields| l.clear_scrollback_on_reconnect,
+        |s: &PortableSettings| show_bool(s.clear_scrollback_on_reconnect);
     HistoryMax, "history_max", history_max, |_: &LockedFields| false,
         |s: &PortableSettings| format!("{} sessions", s.history_max);
     HistoryClearOnExit, "history_clear_on_exit", history_clear_on_exit,
@@ -313,6 +320,10 @@ fn editor_expand_on_search_default() -> bool {
     UserSettings::default().editor_expand_on_search
 }
 
+fn clear_scrollback_on_reconnect_default() -> bool {
+    UserSettings::default().clear_scrollback_on_reconnect
+}
+
 fn history_max_default() -> u16 {
     UserSettings::DEFAULT_HISTORY_MAX
 }
@@ -373,7 +384,7 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 21] = [
+    pub const INCLUDED: [&'static str; 22] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
@@ -386,6 +397,7 @@ impl PortableSettings {
         "collapse_session_list_on_open",
         "editor_collapse_sections",
         "editor_expand_on_search",
+        "clear_scrollback_on_reconnect",
         "history_max",
         "history_clear_on_exit",
         "mark_downloads",
@@ -448,6 +460,7 @@ impl PortableSettings {
             collapse_session_list_on_open: user.collapse_session_list_on_open,
             editor_collapse_sections: user.editor_collapse_sections,
             editor_expand_on_search: user.editor_expand_on_search,
+            clear_scrollback_on_reconnect: user.clear_scrollback_on_reconnect,
             history_max: user.history_max,
             history_clear_on_exit: user.history_clear_on_exit,
             mark_downloads: user.mark_downloads,
@@ -531,6 +544,7 @@ impl PortableSettings {
         user.collapse_session_list_on_open = portable.collapse_session_list_on_open;
         user.editor_collapse_sections = portable.editor_collapse_sections;
         user.editor_expand_on_search = portable.editor_expand_on_search;
+        user.clear_scrollback_on_reconnect = portable.clear_scrollback_on_reconnect;
         user.history_max = portable.history_max;
         user.history_clear_on_exit = portable.history_clear_on_exit;
         user.mark_downloads = portable.mark_downloads;

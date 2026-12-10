@@ -120,6 +120,7 @@ pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
         SettingKey::CollapseSessionListOnOpen => "Collapse session list on open",
         SettingKey::EditorCollapseSections => "Collapse editor sections",
         SettingKey::EditorExpandOnSearch => "Expand sections that match a search",
+        SettingKey::ClearScrollbackOnReconnect => "Clear session scrollback on reconnect",
         SettingKey::HistoryMax => "Session history size",
         SettingKey::HistoryClearOnExit => "Clear session history on exit",
         SettingKey::MarkDownloads => "Mark downloaded files",

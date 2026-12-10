@@ -565,6 +565,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `EditorCollapseSections` (DWORD, 1 starts editor sections other than General collapsed, 0
 /// locks that off; other values are rejected), `EditorExpandOnSearch` (DWORD, 1 expands the
 /// sections matching an editor search, 0 locks that off; other values are rejected),
+/// `ClearScrollbackOnReconnect` (DWORD, 1 clears a terminal tab's scrollback history on
+/// reconnect, 0 locks that off; other values are rejected),
 /// `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
 /// locks the prompt on), `SshStrictKexRequired` (DWORD, 1 refuses servers without strict KEX)
 /// and `SshAllowLegacyHostKeyAlgorithms` (DWORD, 0 forbids legacy host key algorithms, 1 allows
@@ -754,6 +756,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         registry_flag(source, &mut issues, "CollapseSessionListOnOpen");
     let editor_collapse_sections = registry_flag(source, &mut issues, "EditorCollapseSections");
     let editor_expand_on_search = registry_flag(source, &mut issues, "EditorExpandOnSearch");
+    let clear_scrollback_on_reconnect =
+        registry_flag(source, &mut issues, "ClearScrollbackOnReconnect");
     let connect_confirm_above = registry_dword(source, &mut issues, "ConnectConfirmAbove")
         .and_then(|raw| match validate_connect_confirm_above(raw) {
             Ok(sessions) => Some(sessions),
@@ -837,6 +841,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             collapse_session_list_on_open,
             editor_collapse_sections,
             editor_expand_on_search,
+            clear_scrollback_on_reconnect,
             ssh_host_key,
             ssh_ca_hosts_require_certificate,
             ssh_known_hosts_files,

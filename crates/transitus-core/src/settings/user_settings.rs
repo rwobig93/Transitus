@@ -91,6 +91,11 @@ pub struct UserSettings {
     /// policy value wins and locks it. A file written before this setting existed loads as on.
     #[serde(default = "default_editor_expand_on_search")]
     pub editor_expand_on_search: bool,
+    /// Whether a reconnect of an existing terminal tab clears its scrollback history first. Off
+    /// by default; an admin policy value wins and locks it. A file written before this setting
+    /// existed loads as off.
+    #[serde(default)]
+    pub clear_scrollback_on_reconnect: bool,
     /// How many sessions the session list's history keeps, newest first. No admin policy governs
     /// it. A file written without it loads [`UserSettings::DEFAULT_HISTORY_MAX`]; resolution
     /// clamps it to 1-[`crate::settings::MAX_HISTORY_MAX`].
@@ -355,6 +360,7 @@ impl Default for UserSettings {
             collapse_session_list_on_open: default_collapse_session_list_on_open(),
             editor_collapse_sections: default_editor_collapse_sections(),
             editor_expand_on_search: default_editor_expand_on_search(),
+            clear_scrollback_on_reconnect: false,
             history_max: default_history_max(),
             history_clear_on_exit: default_history_clear_on_exit(),
             mark_downloads: default_mark_downloads(),
@@ -1761,6 +1767,7 @@ mod tests {
             collapse_session_list_on_open: false,
             editor_collapse_sections: false,
             editor_expand_on_search: false,
+            clear_scrollback_on_reconnect: true,
             history_max: 64,
             history_clear_on_exit: false,
             mark_downloads: false,
@@ -1850,6 +1857,7 @@ mod tests {
             collapse_session_list_on_open: false,
             editor_collapse_sections: false,
             editor_expand_on_search: false,
+            clear_scrollback_on_reconnect: true,
             history_max: 1,
             history_clear_on_exit: false,
             mark_downloads: false,

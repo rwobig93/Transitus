@@ -474,11 +474,15 @@ pub const EDITOR_EXPAND_ON_SEARCH_ENABLE: &str =
 pub const DESC_EDITOR_EXPAND_ON_SEARCH: &str = "Opens the collapsed sections that contain a match for what you type in an editor's search box. Off leaves them collapsed";
 pub const LABEL_DRAWER_OPEN_ON: &str = "Extensibility opens on";
 pub const DESC_DRAWER_OPEN_ON: &str = "The bottom drawer (Send to sessions, button bars, scripts, SFTP). Hover opens it at its tab, Click waits for a click";
-pub const SECTION_TABS: &str = "Tabs";
+pub const SECTION_TABS: &str = "Session tab";
 pub const LABEL_CLOSE_TAB_ON_DISCONNECT: &str = "Close tab on disconnect";
 pub const CLOSE_TAB_ON_DISCONNECT_ENABLE: &str = "Close a session tab when its session disconnects";
 pub const DESC_CLOSE_TAB_ON_DISCONNECT: &str =
     "Closes a session tab after its session ends. A tab whose connect failed stays open";
+pub const LABEL_CLEAR_SCROLLBACK_ON_RECONNECT: &str = "Clear session scrollback on reconnect";
+pub const CLEAR_SCROLLBACK_ON_RECONNECT_ENABLE: &str =
+    "Clear a terminal tab's scrollback history each time it reconnects";
+pub const DESC_CLEAR_SCROLLBACK_ON_RECONNECT: &str = "Clears the scrollback history of a terminal tab on every reconnect, including automatic ones. The visible screen stays. Off keeps the history";
 pub const SECTION_SESSION_HISTORY: &str = "Session history";
 pub const LABEL_HISTORY_MAX: &str = "Sessions to keep";
 pub const DESC_HISTORY_MAX: &str =

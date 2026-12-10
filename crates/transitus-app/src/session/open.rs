@@ -752,15 +752,24 @@ impl Sessions {
         windows: &mut WindowModes,
     ) -> Effects {
         if self.read_saved_again(tab, effective, locked) {
-            self.restart(tab, windows)
+            self.restart(tab, effective, windows)
         } else {
             Effects::none()
         }
     }
 
     /// Starts a new connection for the tab with the spec it has, in the colors and with the
-    /// highlight rules its profiles hold now.
-    pub(super) fn restart(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+    /// highlight rules its profiles hold now. With `clear_scrollback_on_reconnect` on, the
+    /// terminal's history and the output still waiting to be parsed are dropped first.
+    pub(super) fn restart(
+        &mut self,
+        tab: TabId,
+        effective: &EffectiveSettings,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        if effective.clear_scrollback_on_reconnect {
+            self.clear_scrollback(tab, windows);
+        }
         self.apply_title_rule(tab, windows);
         if let Some(entry) = self.entries.get(&tab)
             && let Some(terminal) = windows.terminal_mut(tab)
@@ -776,6 +785,23 @@ impl Sessions {
         };
         entry.connection.reconnect();
         self.start(tab, windows)
+    }
+
+    /// Drops the tab's scrollback history (the visible screen stays) and the output of an earlier
+    /// connection that is not parsed yet, so it is not added after the clear.
+    pub(super) fn clear_scrollback(&mut self, tab: TabId, windows: &mut WindowModes) {
+        if let Some(entry) = self.entries.get_mut(&tab) {
+            for generation in entry.backlog.clear() {
+                if generation == entry.generation
+                    && let Some(live) = &entry.live
+                {
+                    live.pump.consumed();
+                }
+            }
+        }
+        if let Some(terminal) = windows.terminal_mut(tab) {
+            terminal.clear_scrollback();
+        }
     }
 
     /// Gives the tab of a saved session the spec the store holds now. False when the session

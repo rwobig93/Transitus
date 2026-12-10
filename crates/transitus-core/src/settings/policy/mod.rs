@@ -316,6 +316,10 @@ pub struct AdminPolicy {
     /// user.
     pub editor_expand_on_search: Option<bool>,
 
+    /// Whether a reconnect of an existing terminal tab clears its scrollback history. Absent
+    /// leaves it to the user.
+    pub clear_scrollback_on_reconnect: Option<bool>,
+
     /// SSH host key checking, each field managed on its own: `tofu = Some(false)` refuses unknown
     /// hosts instead of asking, `strict_kex_required = Some(true)` refuses servers without strict
     /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
@@ -512,6 +516,10 @@ fn merge_admin_policy(
         editor_expand_on_search: merge_field(
             base.editor_expand_on_search,
             overlay.editor_expand_on_search,
+        ),
+        clear_scrollback_on_reconnect: merge_field(
+            base.clear_scrollback_on_reconnect,
+            overlay.clear_scrollback_on_reconnect,
         ),
         connect_confirm_above: merge_field(
             base.connect_confirm_above,

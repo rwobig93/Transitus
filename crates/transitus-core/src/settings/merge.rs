@@ -199,6 +199,9 @@ pub struct EffectiveSettings {
     /// An editor search expands the sections that match it: the policy value when set (it wins
     /// either way), else the user's switch.
     pub editor_expand_on_search: bool,
+    /// A reconnect of an existing terminal tab clears its scrollback history first: the policy
+    /// value when set (it wins either way), else the user's switch.
+    pub clear_scrollback_on_reconnect: bool,
     /// How many sessions the session list's history keeps, the user's value clamped to
     /// 1-[`MAX_HISTORY_MAX`]; no admin policy sets it.
     pub history_max: u16,
@@ -338,6 +341,8 @@ pub struct LockedFields {
     pub editor_collapse_sections: bool,
     /// The admin policy manages `editor_expand_on_search`.
     pub editor_expand_on_search: bool,
+    /// The admin policy manages `clear_scrollback_on_reconnect`.
+    pub clear_scrollback_on_reconnect: bool,
     /// The admin policy manages whether unknown SSH hosts prompt (`ssh_host_key_tofu`).
     pub ssh_host_key_tofu: bool,
     /// The admin policy manages whether servers without strict KEX are refused.
@@ -432,6 +437,11 @@ pub fn resolve_settings(
         policy.editor_expand_on_search.as_ref(),
         user.map(|u| &u.editor_expand_on_search),
         &default.editor_expand_on_search,
+    );
+    let (clear_scrollback_on_reconnect, clear_scrollback_on_reconnect_locked) = resolve_field(
+        policy.clear_scrollback_on_reconnect.as_ref(),
+        user.map(|u| &u.clear_scrollback_on_reconnect),
+        &default.clear_scrollback_on_reconnect,
     );
     // A user path the loader would look up in its search order is not used; `load_effective`
     // reports it.
@@ -601,6 +611,7 @@ pub fn resolve_settings(
             collapse_session_list_on_open,
             editor_collapse_sections,
             editor_expand_on_search,
+            clear_scrollback_on_reconnect,
             history_max: user
                 .unwrap_or(default)
                 .history_max
@@ -666,6 +677,7 @@ pub fn resolve_settings(
             collapse_session_list_on_open: collapse_session_list_on_open_locked,
             editor_collapse_sections: editor_collapse_sections_locked,
             editor_expand_on_search: editor_expand_on_search_locked,
+            clear_scrollback_on_reconnect: clear_scrollback_on_reconnect_locked,
             ssh_host_key_tofu: policy.ssh_host_key.tofu.is_some(),
             ssh_host_key_strict_kex: policy.ssh_host_key.strict_kex_required.is_some(),
             ssh_host_key_legacy: policy.ssh_host_key.allow_legacy_hostkey_algos.is_some(),
@@ -700,6 +712,7 @@ mod tests {
             collapse_session_list_on_open: true,
             editor_collapse_sections: true,
             editor_expand_on_search: true,
+            clear_scrollback_on_reconnect: false,
             history_max: 7,
             history_clear_on_exit: false,
             mark_downloads: false,
@@ -1105,6 +1118,33 @@ mod tests {
         let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &default);
         assert!(effective.editor_collapse_sections);
         assert!(effective.editor_expand_on_search);
+    }
+
+    #[test]
+    fn the_clear_scrollback_switch_follows_the_user_and_the_policy_wins_and_locks_it() {
+        let default = UserSettings::default();
+        for user_value in [false, true] {
+            let user = UserSettings {
+                clear_scrollback_on_reconnect: user_value,
+                ..UserSettings::default()
+            };
+            let (effective, locked) =
+                resolve_settings(&AdminPolicy::default(), Some(&user), &default);
+            assert_eq!(effective.clear_scrollback_on_reconnect, user_value);
+            assert!(!locked.clear_scrollback_on_reconnect);
+
+            for policy_value in [false, true] {
+                let policy = AdminPolicy {
+                    clear_scrollback_on_reconnect: Some(policy_value),
+                    ..AdminPolicy::default()
+                };
+                let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+                assert_eq!(effective.clear_scrollback_on_reconnect, policy_value);
+                assert!(locked.clear_scrollback_on_reconnect);
+            }
+        }
+        let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(!effective.clear_scrollback_on_reconnect);
     }
 
     #[test]

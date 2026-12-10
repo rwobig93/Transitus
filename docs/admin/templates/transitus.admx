@@ -394,6 +394,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="ClearScrollbackOnReconnect" class="Machine" displayName="$(string.ClearScrollbackOnReconnect)" explainText="$(string.ClearScrollbackOnReconnect_Help)" key="SoftwarePoliciesTransitus" valueName="ClearScrollbackOnReconnect">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="SshHostKeyTofu" class="Machine" displayName="$(string.SshHostKeyTofu)" explainText="$(string.SshHostKeyTofu_Help)" key="Software\Policies\Transitus" valueName="SshHostKeyTofu">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

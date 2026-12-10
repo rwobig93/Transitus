@@ -1691,7 +1691,7 @@ impl Terminal {
 
     /// Drops the history, keeping the screen. The view follows the output again and the
     /// selection goes, as its rows may have been history.
-    fn clear_scrollback(&mut self) {
+    pub fn clear_scrollback(&mut self) {
         self.parser.scrollback_mut().clear();
         self.drop_history_views();
     }

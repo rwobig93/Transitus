@@ -318,6 +318,12 @@ impl SettingsModel {
                     .on_toggle(Message::CloseTabOnDisconnectToggled)
                     .into()
             }
+            (RowId::ClearScrollbackOnReconnect, true) => {
+                key_check(self.effective.clear_scrollback_on_reconnect)
+                    .label(strings::CLEAR_SCROLLBACK_ON_RECONNECT_ENABLE)
+                    .on_toggle(Message::ClearScrollbackOnReconnectToggled)
+                    .into()
+            }
             _ => return None,
         };
         Some(control)

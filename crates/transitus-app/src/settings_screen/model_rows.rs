@@ -20,6 +20,7 @@ impl SettingsModel {
             RowId::LocalApi => self.locked.local_api_enabled,
             RowId::ConnectConfirm => self.locked.connect_confirm_above,
             RowId::CloseTabOnDisconnect => self.locked.close_tab_on_disconnect,
+            RowId::ClearScrollbackOnReconnect => self.locked.clear_scrollback_on_reconnect,
             RowId::CollapseSessionListOnOpen => self.locked.collapse_session_list_on_open,
             RowId::EditorCollapseSections => self.locked.editor_collapse_sections,
             RowId::EditorExpandOnSearch => self.locked.editor_expand_on_search,
@@ -608,16 +609,30 @@ impl SettingsModel {
         ]
     }
 
-    /// The Tabs card of the Panels section.
+    /// The Session tab card of the Panels section.
     pub(super) fn tab_rows(&self) -> Vec<Row> {
-        let state = self.row_state(RowId::CloseTabOnDisconnect);
-        vec![Row::new(
-            RowId::CloseTabOnDisconnect,
-            strings::LABEL_CLOSE_TAB_ON_DISCONNECT,
-            strings::on_off_label(self.effective.close_tab_on_disconnect).to_owned(),
-            state,
-            (state == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY),
-        )]
+        let switch_row = |id, label, on| {
+            let state = self.row_state(id);
+            Row::new(
+                id,
+                label,
+                strings::on_off_label(on).to_owned(),
+                state,
+                (state == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY),
+            )
+        };
+        vec![
+            switch_row(
+                RowId::CloseTabOnDisconnect,
+                strings::LABEL_CLOSE_TAB_ON_DISCONNECT,
+                self.effective.close_tab_on_disconnect,
+            ),
+            switch_row(
+                RowId::ClearScrollbackOnReconnect,
+                strings::LABEL_CLEAR_SCROLLBACK_ON_RECONNECT,
+                self.effective.clear_scrollback_on_reconnect,
+            ),
+        ]
     }
 
     /// The Session history card of the Panels section.

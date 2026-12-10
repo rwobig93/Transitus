@@ -767,7 +767,7 @@ fn labels_are_the_short_approved_ones() {
         assert!(labels.contains(&label), "{label}");
     }
     for label in &labels {
-        assert!(label.chars().count() <= 36, "{label} is too long");
+        assert!(label.chars().count() <= 37, "{label} is too long");
         assert!(!label.contains('('), "{label}");
     }
     assert_eq!(

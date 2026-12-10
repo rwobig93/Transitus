@@ -585,6 +585,26 @@ fn scroll_metrics_follow_the_viewport_and_hide_without_history() {
 }
 
 #[test]
+fn clearing_the_scrollback_drops_history_keeps_the_screen_and_follows_the_output() {
+    let mut terminal = terminal(10, 20);
+    terminal.feed(&lines(50));
+    terminal.scroll_display(-5);
+    let screen = |terminal: &Terminal| -> Vec<String> {
+        (0..10)
+            .map(|r| terminal.parser.grid().row(r).expect("row").text())
+            .collect()
+    };
+    let before = screen(&terminal);
+    assert!(terminal.scroll_metrics().is_some());
+
+    terminal.clear_scrollback();
+    assert!(terminal.parser.scrollback().is_empty());
+    assert_eq!(terminal.scroll_metrics(), None, "no history to scroll");
+    assert_eq!(screen(&terminal), before, "the visible screen stays");
+    assert_eq!(terminal.scroll_anchor, None);
+}
+
+#[test]
 fn scroll_metrics_keep_the_top_inside_the_history_while_old_rows_are_evicted() {
     let mut terminal = terminal(10, 20);
     terminal.set_scrollback(ScrollbackConfig::for_lines(20));

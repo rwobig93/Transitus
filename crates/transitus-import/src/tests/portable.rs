@@ -429,6 +429,7 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         collapse_session_list_on_open: false,
         editor_collapse_sections: false,
         editor_expand_on_search: false,
+        clear_scrollback_on_reconnect: true,
         history_max: 50,
         history_clear_on_exit: false,
         mark_downloads: false,
@@ -853,6 +854,35 @@ fn an_export_without_the_editor_section_switches_imports_them_as_on_and_a_curren
 }
 
 #[test]
+fn an_export_without_the_clear_scrollback_switch_imports_it_as_off_and_a_current_one_applies() {
+    let mut json =
+        serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
+    assert_eq!(json["clear_scrollback_on_reconnect"], true);
+    json.as_object_mut()
+        .expect("object")
+        .remove("clear_scrollback_on_reconnect");
+    let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
+    assert!(!old.clear_scrollback_on_reconnect);
+
+    let mut user = UserSettings::default();
+    PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &LockedFields::default());
+    assert!(user.clear_scrollback_on_reconnect);
+
+    let locked = LockedFields {
+        clear_scrollback_on_reconnect: true,
+        ..LockedFields::default()
+    };
+    let mut user = UserSettings::default();
+    let result = PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &locked);
+    assert!(!user.clear_scrollback_on_reconnect);
+    assert!(
+        result
+            .locked
+            .contains(&SettingKey::ClearScrollbackOnReconnect)
+    );
+}
+
+#[test]
 fn an_export_without_the_history_settings_imports_the_defaults_and_a_current_one_applies() {
     let mut json =
         serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
@@ -965,6 +995,7 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
         collapse_session_list_on_open: _,
         editor_collapse_sections: _,
         editor_expand_on_search: _,
+        clear_scrollback_on_reconnect: _,
         history_max: _,
         history_clear_on_exit: _,
         mark_downloads: _,

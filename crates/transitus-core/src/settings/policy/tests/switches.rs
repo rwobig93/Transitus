@@ -1429,6 +1429,27 @@ fn editor_section_switches_map_from_a_dword_of_0_or_1_and_a_toml_boolean() {
 }
 
 #[test]
+fn clear_scrollback_on_reconnect_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+    let registry = |value: u32| {
+        map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("ClearScrollbackOnReconnect", value)]),
+        })
+    };
+    assert_eq!(registry(1).0.clear_scrollback_on_reconnect, Some(true));
+    assert_eq!(registry(0).0.clear_scrollback_on_reconnect, Some(false));
+    let (policy, issues) = registry(2);
+    assert_eq!(policy.clear_scrollback_on_reconnect, None);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].key, "ClearScrollbackOnReconnect");
+
+    let (policy, issues) =
+        parse_policy_toml("clear_scrollback_on_reconnect = true\n", "test.toml").expect("toml");
+    assert_eq!(policy.clear_scrollback_on_reconnect, Some(true));
+    assert!(issues.is_empty());
+}
+
+#[test]
 fn a_later_policy_file_overrides_collapse_session_list_on_open() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(

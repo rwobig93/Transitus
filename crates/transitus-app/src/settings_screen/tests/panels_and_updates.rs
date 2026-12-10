@@ -57,8 +57,15 @@ fn the_panels_section_has_a_panels_card_and_a_send_to_sessions_card() {
         assert!(listed.contains(row), "{row:?}");
     }
     assert!(!RowId::SEND.iter().any(|row| RowId::PANELS.contains(row)));
-    assert_eq!(RowId::TABS, [RowId::CloseTabOnDisconnect]);
+    assert_eq!(
+        RowId::TABS,
+        [
+            RowId::CloseTabOnDisconnect,
+            RowId::ClearScrollbackOnReconnect
+        ]
+    );
     assert!(listed.contains(&RowId::CloseTabOnDisconnect));
+    assert!(listed.contains(&RowId::ClearScrollbackOnReconnect));
     assert_eq!(
         RowId::HISTORY,
         [RowId::HistoryMax, RowId::HistoryClearOnExit]
@@ -170,6 +177,38 @@ fn the_close_tab_row_is_off_by_default_and_persists_on_and_off() {
         !SettingsModel::load(dir.path())
             .effective()
             .close_tab_on_disconnect
+    );
+}
+
+#[test]
+fn the_clear_scrollback_row_is_off_by_default_persists_and_honours_a_policy_lock() {
+    let (mut model, dir) = saving_model();
+    assert_eq!(strings::SECTION_TABS, "Session tab");
+    let row = find(&model, RowId::ClearScrollbackOnReconnect);
+    assert_eq!(row.label, "Clear session scrollback on reconnect");
+    assert_eq!(row.state, RowState::Editable);
+    assert_eq!(row.value, "Off");
+    assert!(row.description.is_some());
+
+    model.update(Message::ClearScrollbackOnReconnectToggled(true));
+    let reloaded = SettingsModel::load(dir.path());
+    assert!(reloaded.effective().clear_scrollback_on_reconnect);
+    assert_eq!(
+        find(&reloaded, RowId::ClearScrollbackOnReconnect).value,
+        "On"
+    );
+
+    model.locked = LockedFields {
+        clear_scrollback_on_reconnect: true,
+        ..LockedFields::default()
+    };
+    let row = find(&model, RowId::ClearScrollbackOnReconnect);
+    assert_eq!(row.state, RowState::AdminLocked);
+    assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
+    model.update(Message::ClearScrollbackOnReconnectToggled(false));
+    assert!(
+        model.effective().clear_scrollback_on_reconnect,
+        "a locked row does not take the edit"
     );
 }
 

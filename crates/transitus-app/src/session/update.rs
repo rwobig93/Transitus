@@ -8,6 +8,7 @@ use transitus_ssh::events::SshEvent;
 use transitus_ssh::hostkey::ChangedHostKey;
 use transitus_term::parser::TermEvent;
 
+use super::connect::ConnectionState;
 use super::forwards::ForwardEvent;
 use super::prompt::{self, Outcome};
 use super::pump::{Chunk, PumpEvent};
@@ -31,7 +32,7 @@ impl Sessions {
                 tab,
                 generation,
                 event,
-            } => self.on_pump(tab, generation, event, windows),
+            } => self.on_pump(tab, generation, event, effective, windows),
             Message::Drain { tab } => self.drain_output(tab, windows),
             Message::ZoomSettled { tab, stamp } => {
                 self.save_zoom(tab, stamp, effective, locked, windows);
@@ -155,7 +156,7 @@ impl Sessions {
             .collect();
         tabs.into_iter().fold(Effects::none(), |effects, tab| {
             if self.read_saved_again(tab, effective, locked) {
-                effects.and(self.restart(tab, windows))
+                effects.and(self.restart(tab, effective, windows))
             } else {
                 effects
             }
@@ -167,6 +168,7 @@ impl Sessions {
         tab: TabId,
         generation: u64,
         event: PumpEvent,
+        effective: &EffectiveSettings,
         windows: &mut WindowModes,
     ) -> Effects {
         let Some(entry) = self.entries.get_mut(&tab) else {
@@ -175,6 +177,7 @@ impl Sessions {
         if entry.generation != generation || entry.live.is_none() {
             return Effects::none();
         }
+        let reconnecting = *entry.connection.state() == ConnectionState::Reconnecting;
         match event {
             PumpEvent::Output(Chunk(bytes)) => {
                 entry.on_output(bytes, generation);
@@ -183,7 +186,17 @@ impl Sessions {
                 }
             }
             PumpEvent::Idle => entry.flush_log(),
-            PumpEvent::Transport(event) => entry.on_transport(tab, &event),
+            PumpEvent::Transport(event) => {
+                entry.on_transport(tab, &event);
+                // The lifecycle reconnected after a loss: the output of the lost connection is
+                // history by now.
+                if reconnecting
+                    && effective.clear_scrollback_on_reconnect
+                    && *entry.connection.state() == ConnectionState::Connected
+                {
+                    self.clear_scrollback(tab, windows);
+                }
+            }
             PumpEvent::Ssh(event) => entry.on_ssh(&event),
             PumpEvent::RemoteEcho(echo) => entry.status.set_remote_echo(echo),
             PumpEvent::Ended => entry.on_pump_ended(tab),

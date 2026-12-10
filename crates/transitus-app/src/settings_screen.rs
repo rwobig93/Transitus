@@ -254,6 +254,7 @@ pub enum Message {
     EditorCollapseSectionsToggled(bool),
     EditorExpandOnSearchToggled(bool),
     CloseTabOnDisconnectToggled(bool),
+    ClearScrollbackOnReconnectToggled(bool),
     /// A family row was picked; the empty family is the default.
     UiFontFamilySelected(String),
     TerminalFontFamilySelected(String),

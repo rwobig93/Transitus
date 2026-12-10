@@ -504,11 +504,11 @@ fn identity<'a, M: 'a>(title: String) -> Element<'a, M> {
     .into()
 }
 
-/// The window icon's art, uploaded once (a handle made per frame would upload it each time).
+/// The title bar icon's art, uploaded once (a handle made per frame would upload it each time).
 fn app_icon<'a, M: 'a>() -> Element<'a, M> {
     static HANDLE: OnceLock<Option<image::Handle>> = OnceLock::new();
     let handle = HANDLE.get_or_init(|| {
-        windows::app_icon_rgba()
+        windows::title_icon_rgba()
             .map(|rgba| image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels.clone()))
     });
     match handle {
@@ -718,6 +718,30 @@ mod tests {
         assert!(
             top_margin.abs_diff(bottom_margin) <= 1,
             "ink spans rows {top}..={bottom} of {height}"
+        );
+    }
+
+    #[test]
+    fn the_title_bar_icon_is_not_near_black() {
+        let theme = crate::theme::ThemeCatalog::builtin().themes()[0].iced();
+        let (width, height) = (400, SLIM_HEIGHT as u32);
+        let image = crate::panels::row_cues::paint::render(
+            TitleBar::slim::<Message>("Settings".into()),
+            &theme,
+            iced::Size::new(width, height),
+            theme.palette().background,
+        );
+        let fill = image.rgb(width - 2, height / 2);
+        let luma = |[r, g, b]: [u8; 3]| u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b);
+        let brightest = (0..32)
+            .flat_map(|x| (1..height - 1).map(move |y| (x, y)))
+            .map(|(x, y)| luma(image.rgb(x, y)))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            brightest > luma(fill) + 1000,
+            "the icon area has no bright pixels ({brightest} vs fill {})",
+            luma(fill)
         );
     }
 

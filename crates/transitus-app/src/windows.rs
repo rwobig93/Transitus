@@ -964,6 +964,21 @@ pub fn app_icon_rgba() -> Option<&'static Rgba> {
         .as_ref()
 }
 
+/// The hand-sized 32 px icon art for the title bar, which draws it at 16 logical px; the 256 px
+/// window icon shrunk that far (no mipmaps) samples mostly the dark gaps between its dots.
+pub fn title_icon_rgba() -> Option<&'static Rgba> {
+    static PIXELS: OnceLock<Option<Rgba>> = OnceLock::new();
+    PIXELS
+        .get_or_init(|| {
+            let pixels = decode_rgba(include_bytes!("../../../packaging/icons/transitus-32.png"));
+            if let Err(error) = &pixels {
+                tracing::warn!(%error, "the title bar icon could not be decoded");
+            }
+            pixels.ok()
+        })
+        .as_ref()
+}
+
 /// The window icon every window shares (see [`app_icon_rgba`]).
 fn app_icon() -> Option<window::Icon> {
     let rgba = app_icon_rgba()?;

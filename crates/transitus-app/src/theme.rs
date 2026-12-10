@@ -534,6 +534,8 @@ impl Derived {
     const INACTIVE_MIX: f32 = 0.22;
     /// How far primary moves toward danger for the default running pill fill.
     const RUNNING_MIX: f32 = 0.5;
+    /// How far the active tab tint moves from the inactive tab fill toward primary.
+    const TAB_TINT_MIX: f32 = 0.30;
     /// How far a pill fill moves toward the body text while hovered.
     const PILL_HOVER_MIX: f32 = 0.12;
     /// Starting alphas of the section title glass: the text-colored frost at the top and the
@@ -772,6 +774,28 @@ impl Derived {
             Self::toward(strongest, theme.palette().text, apart)
         };
         palette::Pair::new(fill, background.strong.text)
+    }
+
+    /// The fill of an active tab told apart by an accent tint: `background.weak` moved toward
+    /// `primary` by [`Self::TAB_TINT_MIX`], backed off until the body text reaches the text floor
+    /// on it. A high-contrast theme keeps the inverted [`Self::tab_fill`].
+    pub fn tab_tint(theme: &iced::Theme) -> palette::Pair {
+        let level = Level::of(theme);
+        if level.high {
+            return Self::tab_fill(theme, true);
+        }
+        let palette = theme.palette();
+        let weak = theme.extended_palette().background.weak.color;
+        let primary = theme.extended_palette().primary.base.color;
+        let min = level.text + Self::MARGIN;
+        let fill = (0..=Self::STEPS)
+            .map(|step| {
+                let mix = Self::TAB_TINT_MIX * (1.0 - f32::from(step) / f32::from(Self::STEPS));
+                Self::blend(weak, primary, mix)
+            })
+            .find(|&color| palette.text.relative_contrast(color) >= min)
+            .unwrap_or(weak);
+        palette::Pair::new(fill, palette.text)
     }
 
     /// The fill of an inactive pill (a drawer tab that is not selected), hovered or not:

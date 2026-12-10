@@ -11,7 +11,7 @@
 use iced::widget::pane_grid::{Axis, Pane};
 use iced::widget::text::IntoFragment;
 use iced::widget::{Row, Space, container, mouse_area, stack, text, tooltip};
-use iced::{Alignment, Border, Element, Length, Point, Size, Theme, border, window};
+use iced::{Alignment, Border, Element, Font, Length, Point, Size, Theme, border, font, window};
 use transitus_core::model::SessionAccent;
 
 use super::Message;
@@ -43,8 +43,14 @@ const STATUS_STRIPE_WIDTH: f32 = 4.0;
 /// Height of the bar a session color draws along the top edge of its tab.
 const ACCENT_BAR_HEIGHT: f32 = 3.0;
 
-/// Width of the status colored border around a tab.
+/// Width of the border around the active tab.
 const STATUS_BORDER_WIDTH: f32 = 1.0;
+
+/// The font of the active tab's title.
+const ACTIVE_TITLE_FONT: Font = Font {
+    weight: font::Weight::Bold,
+    ..Font::DEFAULT
+};
 
 /// Width of the ring around the tab a dragged tab would drop onto.
 const DROP_RING_WIDTH: f32 = 2.0;
@@ -450,7 +456,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
         if tab.bell() {
             face = face.push(indicator(strings::TAB_BELL_GLYPH, strings::TAB_BELL_HINT));
         }
-        face = face.push(title_label(tab));
+        face = face.push(title_label(tab, active));
         if tab.broadcast_member() {
             face = face.push(indicator(
                 strings::TAB_BROADCAST_GLYPH,
@@ -563,11 +569,16 @@ fn tip_label<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
 
 /// The tab's text, followed in the secondary style by the title its host set when the tab shows
 /// the session name with it. Clipped to the tab width, with the whole text in a tip.
-fn title_label(tab: &Tab) -> Element<'_, Message> {
-    let line = |content: String| {
-        text(content)
+fn title_label(tab: &Tab, active: bool) -> Element<'_, Message> {
+    let line = move |content: String| {
+        let line = text(content)
             .size(TAB_TEXT_SIZE)
-            .wrapping(text::Wrapping::None)
+            .wrapping(text::Wrapping::None);
+        if active {
+            line.font(ACTIVE_TITLE_FONT)
+        } else {
+            line
+        }
     };
     let parts = tab.label_parts();
     let mut label = Row::new().push(line(parts.main.to_owned()));
@@ -668,9 +679,9 @@ fn stripe_style(theme: &Theme, status: TabStatus) -> container::Style {
     }
 }
 
-/// The shared tab look with a border in the status color on inactive tabs (the active one is told
-/// apart by its fill alone); an inactive tab under the pointer or as a drop slot takes the hover
-/// fill, and a drop slot under a dragged tab also takes a ring that replaces the border.
+/// The shared tab look: the active tab has a 1px primary border and an inactive one none (its
+/// status shows in the left stripe); an inactive tab under the pointer or as a drop slot takes the
+/// hover fill, and a drop slot under a dragged tab also takes a ring that replaces the border.
 fn tab_style(
     theme: &Theme,
     active: bool,
@@ -683,8 +694,12 @@ fn tab_style(
         tab.border.color = theme.extended_palette().primary.strong.color;
         tab.border.width = DROP_RING_WIDTH;
     } else {
-        tab.border.color = Derived::tab_status(theme, status);
-        tab.border.width = if active { 0.0 } else { STATUS_BORDER_WIDTH };
+        tab.border.color = if active {
+            theme.extended_palette().primary.strong.color
+        } else {
+            Derived::tab_status(theme, status)
+        };
+        tab.border.width = if active { STATUS_BORDER_WIDTH } else { 0.0 };
     }
     tab
 }
@@ -695,28 +710,6 @@ mod tests {
 
     use super::super::content::{Content, LiveTracker, TitleRule};
     use super::*;
-
-    #[test]
-    fn active_and_inactive_tabs_differ_by_the_contrast_floor_in_every_built_in_theme() {
-        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
-            let theme = app_theme.iced();
-            for status in STATUSES {
-                let fill = |active| match tab_style(&theme, active, false, false, status).background
-                {
-                    Some(iced::Background::Color(color)) => color,
-                    other => panic!("tab fill is a color, got {other:?}"),
-                };
-
-                let ratio = fill(true).relative_contrast(fill(false));
-
-                assert!(
-                    ratio >= crate::theme::floor::TAB,
-                    "{} {status:?}: active vs inactive tab fill {ratio:.2}",
-                    app_theme.id
-                );
-            }
-        }
-    }
 
     /// The selection cues of the tab bar of a three tab tile, in tree order.
     fn bar_cues(active: usize) -> Vec<(crate::widgets::selection_cue::Shape, bool)> {
@@ -741,20 +734,22 @@ mod tests {
     }
 
     #[test]
-    fn the_active_tab_has_no_border_and_an_inactive_one_keeps_its_status_border() {
+    fn the_active_tab_has_a_primary_border_and_an_inactive_one_has_no_border() {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             for status in STATUSES {
                 let border =
                     |active, drop_slot| tab_style(&theme, active, drop_slot, false, status).border;
+                let id = &app_theme.id;
 
+                let active = border(true, false);
+                assert_eq!(active.width, STATUS_BORDER_WIDTH, "{id} {status:?}");
                 assert_eq!(
-                    border(true, false).width,
-                    0.0,
-                    "{} {status:?}",
-                    app_theme.id
+                    active.color,
+                    theme.extended_palette().primary.strong.color,
+                    "{id} {status:?}"
                 );
-                assert_eq!(border(false, false).width, STATUS_BORDER_WIDTH);
+                assert_eq!(border(false, false).width, 0.0, "{id} {status:?}");
                 assert_eq!(
                     border(true, true).width,
                     DROP_RING_WIDTH,
@@ -762,6 +757,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_active_tab_fill_shows_against_the_inactive_tab_and_the_strip_in_every_built_in_theme() {
+        use crate::theme::floor;
+
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let strip = theme.palette().background;
+            let high = app_theme.id.starts_with("high-contrast");
+            let min = if high { floor::HIGH_TAB } else { 1.1 };
+            for status in STATUSES {
+                let fill = |active| match tab_style(&theme, active, false, false, status).background
+                {
+                    Some(iced::Background::Color(color)) => color,
+                    other => panic!("tab fill is a color, got {other:?}"),
+                };
+                let id = &app_theme.id;
+
+                let against_inactive = fill(true).relative_contrast(fill(false));
+                let against_strip = fill(true).relative_contrast(strip);
+
+                assert!(
+                    against_inactive >= min,
+                    "{id}: vs inactive {against_inactive:.2}"
+                );
+                assert!(against_strip >= min, "{id}: vs strip {against_strip:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_active_title_text_keeps_the_text_floor_on_the_tint_in_every_built_in_theme() {
+        use crate::contrast::Floors;
+
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let floors = if app_theme.id.starts_with("high-contrast") {
+                Floors::HIGH_CONTRAST
+            } else {
+                Floors::BUILT_IN
+            };
+            let tint = Derived::tab_tint(&theme);
+            assert!(
+                tint.text.relative_contrast(tint.color) >= floors.text,
+                "{}",
+                app_theme.id
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_active_title_is_bold() {
+        assert_eq!(ACTIVE_TITLE_FONT.weight, font::Weight::Bold);
+        assert_ne!(Font::DEFAULT.weight, font::Weight::Bold);
     }
 
     #[test]
@@ -1168,7 +1218,7 @@ mod tests {
 
     fn texts_of(tab: &Tab) -> Vec<String> {
         let mut texts = Texts(Vec::new());
-        crate::panels::focus_probe::Probe::new(title_label(tab)).operate(&mut texts);
+        crate::panels::focus_probe::Probe::new(title_label(tab, false)).operate(&mut texts);
         texts.0
     }
 
@@ -1306,8 +1356,7 @@ mod tests {
                 // Plain inactive, plain active and an inactive tab under the pointer.
                 for (active, pointer) in [(false, false), (true, false), (false, true)] {
                     let tab = tab_style(&theme, active, false, pointer, status);
-                    assert_eq!(tab.border.color, stripe, "{status:?} border");
-                    let width = if active { 0.0 } else { STATUS_BORDER_WIDTH };
+                    let width = if active { STATUS_BORDER_WIDTH } else { 0.0 };
                     assert_eq!(tab.border.width, width, "{status:?} border width");
                     let Some(iced::Background::Color(fill)) = tab.background else {
                         panic!("tab fill is a color");
@@ -1469,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_shows_directly_below_the_active_tab_with_no_cue_line() {
+    fn the_page_shows_directly_below_the_active_tab_border() {
         use crate::panels::row_cues::paint::rgb8;
 
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
@@ -1479,20 +1528,18 @@ mod tests {
             let column: Vec<[u8; 3]> = (0..BAR_SIZE.height)
                 .map(|y| image.rgb(BAR_SECOND_X, y))
                 .collect();
-            let body = rgb8(Derived::tab_fill(&theme, true).color);
+            let body = rgb8(Derived::tab_tint(&theme).color);
             let bottom = column
                 .iter()
                 .rposition(|pixel| *pixel == body)
                 .expect("the tab body");
 
-            // The row right below the body blends its anti-aliased edge into the page.
+            // The two rows right below the body are the border and its anti-aliased edge.
             let page = rgb8(theme.palette().background);
             assert!(
-                column[bottom + 2..].iter().all(|pixel| *pixel == page),
+                column[bottom + 3..].iter().all(|pixel| *pixel == page),
                 "{id}: only the page shows below the active tab: {column:?}"
             );
-            let cue = rgb8(crate::widgets::selection_cue::bar_color(&theme, true));
-            assert!(!column.contains(&cue), "{id}: no cue line in the column");
         }
     }
 
@@ -1504,7 +1551,7 @@ mod tests {
             let theme = app_theme.iced();
             let id = &app_theme.id;
             let inactive = rgb8(Derived::tab_fill(&theme, false).color);
-            let active = rgb8(Derived::tab_fill(&theme, true).color);
+            let active = rgb8(Derived::tab_tint(&theme).color);
             let hover = rgb8(Derived::hover_fill(&theme));
             let (first, second) = (BAR_FIRST_X, BAR_SECOND_X);
             let over_first = Some(Point::new(first as f32, 20.0));

@@ -652,11 +652,14 @@ pub fn row(theme: &Theme, hovered: bool) -> container::Style {
     }
 }
 
-/// One tab of a tab strip, rounded at the top; an inactive tab under the pointer takes the hover
-/// fill.
+/// One tab of a tab strip, rounded at the top; the active tab takes the accent tint and an
+/// inactive tab under the pointer the hover fill.
 pub fn tab(theme: &Theme, active: bool, hovered: bool) -> container::Style {
-    let (background, text) = if active || !hovered {
-        let pair = Derived::tab_fill(theme, active);
+    let (background, text) = if active {
+        let pair = Derived::tab_tint(theme);
+        (pair.color, pair.text)
+    } else if !hovered {
+        let pair = Derived::tab_fill(theme, false);
         (pair.color, pair.text)
     } else {
         (Derived::hover_fill(theme), theme.palette().text)

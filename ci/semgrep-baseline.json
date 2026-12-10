@@ -64,7 +64,7 @@
         "builtin-scripts/inventory/inventory_netbox.py": 1,
         "builtin-scripts/lib/transitus_sysadmin/sections.py": 1,
         "builtin-scripts/lib/transitus_sysadmin/testing.py": 1,
-        "builtin-scripts/linux/21-docker-cleanup.py": 5
+        "builtin-scripts/linux/21-docker-cleanup.py": 7
       }
     },
     "missing-user-entrypoint": {      "disposition": "accept",

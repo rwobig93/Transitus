@@ -56,9 +56,8 @@ class UsersListTask(SysadminTask):
 		user = ctx.params.text("user")
 		reader = HostReader(ctx)
 		accounts = [reader.target(user)] if user is not None else reader.accounts()
-		self.__states = [reader.state(account, files=True) for account in accounts]
-		settings = {account.name: reader.key_file_setting(account.name) for account in accounts}
-		self.__listed_settings = {name: setting for name, setting in settings.items() if setting is not None and not setting.uses_default_files}
+		self.__states = reader.states(accounts, files=True, sshd=True)
+		self.__listed_settings = {state.account.name: state.key_setting for state in self.__states if state.key_setting is not None and not state.key_setting.uses_default_files}
 
 	def build_plan(self, ctx: TaskContext) -> Plan:
 		table = Table(["User", "UID", "Home", "Shell", "Password", "Groups", "Keys"])

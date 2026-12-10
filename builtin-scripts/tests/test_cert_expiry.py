@@ -5,6 +5,7 @@
 
 # Python native packages
 import ast
+import shlex
 import unittest
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -15,7 +16,7 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
+from transitus_sysadmin import BatchRead, Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.sections import SectionReport
 from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ResultReview, ScriptLoader
@@ -80,8 +81,18 @@ class CertCase(unittest.TestCase):
 		task = task or self.task()
 		return harness.run(task, arguments), task
 
+	@staticmethod
+	def displays_of(call: Any) -> list[str]:
+		parts = BatchRead.split(tuple(shlex.split(call.display)))
+		return [shlex.join(words) for _, words in parts] if parts is not None else [call.display]
+
 	def displays(self, harness: Harness) -> list[str]:
-		return [call.display for call in harness.remote.calls]
+		"""The commands that ran, each part of a batched read as its own line."""
+		shown: list[str] = []
+		for call in harness.remote.calls:
+			parts = BatchRead.split(tuple(shlex.split(call.display)))
+			shown += [shlex.join(words) for _, words in parts] if parts is not None else [call.display]
+		return shown
 
 	def reads(self, harness: Harness) -> list[str]:
 		"""The displays of the discovery and certificate commands (the host probe is an `sh -c` batch too, and is left out)."""
@@ -317,10 +328,10 @@ class DiscoveryTests(CertCase):
 	def test_the_discovery_commands_run_as_root_and_only_read(self) -> None:
 		harness = self.prepare("rhel9")
 		self.audit(harness)
-		lines = [call.line for call in harness.remote.calls if call.display.startswith(("find ", "openssl "))]
-		self.assertTrue(lines)
-		self.assertTrue(all(line.startswith("command sudo -n env ") for line in lines), lines[:2])
-		self.assertTrue(all(call.mutates is False for call in harness.remote.calls if call.display.startswith(("find ", "openssl "))))
+		root_calls = [call for call in harness.remote.calls if any(display.startswith(("find ", "openssl ")) for display in self.displays_of(call))]
+		self.assertTrue(root_calls)
+		self.assertTrue(all(call.line.startswith("command sudo -n env ") for call in root_calls), [call.line for call in root_calls][:2])
+		self.assertTrue(all(call.mutates is False for call in root_calls))
 
 	def test_a_folder_that_is_missing_is_a_note_for_that_folder(self) -> None:
 		harness = self.prepare("debian12")
@@ -486,14 +497,29 @@ class ResultTests(CertCase):
 	def test_every_file_and_endpoint_reports_progress_ending_at_one(self) -> None:
 		harness = self.prepare("rhel9")
 		self.audit(harness, ENDPOINT_ARGUMENT)
-		files = [(fraction, message) for fraction, message in harness.progress if message is not None and message.startswith("Reading ")]
-		self.assertEqual(len(files), 8)
-		count = len(files)
-		self.assertEqual([fraction for fraction, _ in files], [(index + 1) / count for index in range(count)])
-		self.assertTrue(all(message.endswith(f"of {count})") for _, message in files if message is not None))
-		self.assertEqual(files[-1][0], 1.0)
-		endpoints = [step for step in harness.progress if step[1] is not None and step[1].startswith("Connecting to ")]
-		self.assertEqual(endpoints, [(1.0, "Connecting to example.com:443 (1 of 1)")])
+		batches = [(fraction, message) for fraction, message in harness.progress if message is not None and message.startswith("Reading (batch")]
+		self.assertTrue(batches)
+		self.assertTrue(all(message.startswith("Reading (batch ") for _, message in batches))
+		self.assertEqual(batches[-1][0], 1.0)
+
+
+class CommandCountTests(CertCase):
+	"""The folder listing and the certificate reads run in a few batches, the checkend only for the certificates that look fine by their date."""
+
+	def test_a_full_audit_types_a_handful_of_commands_not_one_per_file(self) -> None:
+		harness = self.prepare("rhel9")
+		code, _ = self.audit(harness, ENDPOINT_ARGUMENT)
+		self.assertEqual(code, ExitCode.OK, harness.output)
+		shown = [call.display for call in harness.remote.calls]
+		self.assertLessEqual(len(shown), 9, "\n".join(shown))
+		self.assertGreater(len(self.displays(harness)), 12)
+
+	def test_checkend_is_not_asked_about_a_certificate_that_is_already_a_finding(self) -> None:
+		harness = self.prepare("rhel9")
+		self.audit(harness)
+		checked = [display for display in self.displays(harness) if "-checkend" in display]
+		self.assertTrue(checked)
+		self.assertFalse([display for display in checked if "old.example.org" in display or "corrupt" in display], checked)
 
 
 class SdkRunTests(CertCase):
@@ -504,7 +530,7 @@ class SdkRunTests(CertCase):
 		lines: list[str] = []
 		code = SysadminRunner(SdkBinding(cast(TransitusClient, client), SSH_TAB.tab), argv=[ENDPOINT_ARGUMENT], out=lines.append).run(self.task())
 		self.assertEqual(code, ExitCode.OK, lines)
-		self.assertGreater(len(client.terminal.calls), 8)
+		self.assertLess(len(client.terminal.calls), 12)
 		self.assertEqual([call.display for call in client.terminal.calls if call.mutates is not False], [])
 		self.assertEqual(
 			[

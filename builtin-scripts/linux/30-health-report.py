@@ -60,6 +60,8 @@ from pathlib import Path
 
 # Local packages
 from transitus_sysadmin import (
+	BatchOutput,
+	BatchRead,
 	Command,
 	CommandResult,
 	ParamSpec,
@@ -70,6 +72,7 @@ from transitus_sysadmin import (
 	RunReport,
 	SizeFormatter,
 	SizeParser,
+	StepFailedError,
 	SysadminRunner,
 	SysadminTask,
 	Table,
@@ -78,10 +81,11 @@ from transitus_sysadmin import (
 	ValidatorKind,
 	Validators,
 	require_api,
+	tail,
 )
 from transitus_sysadmin.command import LONG_TIMEOUT_S, NOT_FOUND
 from transitus_sysadmin.reboot import RebootProbe, RebootState
-from transitus_sysadmin.sections import Finding, Probe, RootQuestion, RootText, Section, SectionReport, Severity
+from transitus_sysadmin.sections import Finding, RootQuestion, RootText, Section, SectionReport, Severity
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
@@ -106,6 +110,57 @@ UNKNOWN_HOST = "host"
 # region Classes
 
 
+class Reads:
+	"""What the batched reads of the report printed, by part name: the report's quick read-only commands run in one round trip without root
+	and one with it, and each section judges its parts the way it would a command of its own."""
+
+	def __init__(self) -> None:
+		self.__commands: dict[str, Command] = {}
+		self.__outputs: list[BatchOutput] = []
+
+	def load(self, ctx: TaskContext, parts: Sequence[tuple[str, Command]]) -> None:
+		"""Runs the parts, the ones that need root in a batch of their own."""
+		for needs_root in (False, True):
+			chosen = [(name, command) for name, command in parts if command.needs_root == needs_root]
+			if not chosen:
+				continue
+			batch = BatchRead(needs_root=needs_root)
+			for name, command in chosen:
+				batch.add(name, command)
+				self.__commands[name] = command
+			self.__outputs.append(batch.run(ctx))
+
+	def result(self, name: str) -> CommandResult | None:
+		return next((result for output in self.__outputs if (result := output.get(name)) is not None), None)
+
+	def required(self, name: str) -> str:
+		"""The output of a part that must succeed; `StepFailedError` otherwise."""
+		result = self.result(name)
+		head = self.__commands[name].head
+		if result is None:
+			raise StepFailedError(f"`{head}` did not run: the batched read stopped before it")
+		if not result.ok:
+			raise StepFailedError(f"`{head}` failed (exit {result.exit_code})")
+		return result.output
+
+	def optional(self, report: SectionReport, name: str, what: str) -> CommandResult | None:
+		"""The result of a part that worked; a note and None when the tool is missing or failed."""
+		command = self.__commands[name]
+		result = self.result(name)
+		if result is None:
+			report.note(f"{what} did not run: the batched read stopped before it")
+			return None
+		if result.exit_code == NOT_FOUND:
+			report.note(f"{what} is not available on this host ({command.head} is not installed)")
+			return None
+		if not result.ok:
+			report.note(f"{what} failed (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
+			return None
+		if result.truncated:
+			report.note(f"{what}: the output was cut at {command.max_output_bytes} bytes")
+		return result
+
+
 @dataclass(frozen=True)
 class Scan:
 	"""The run's settings every section reads; `use_root` is True once root was granted for the sections that profit from it."""
@@ -114,23 +169,34 @@ class Scan:
 	scan_root: str
 	big_file_mb: int
 	use_root: bool
+	reads: Reads
 
 
-class LoadSection(Section[Scan, SectionReport]):
+class ReportSection(Section[Scan, SectionReport]):
+	"""A section that names the quick read-only commands it needs, so the report runs them all in one batched read."""
+
+	def reads(self, use_root: bool) -> list[tuple[str, Command]]:
+		return []
+
+
+class LoadSection(ReportSection):
 	key = "load"
 	title = "Load and uptime"
 	UPTIME = Command.argv("uptime", mutates=False)
 	NPROC = Command.argv("nproc", mutates=False)
 	LOADAVG = Command.argv("cat", "/proc/loadavg", mutates=False)
 
+	def reads(self, use_root: bool) -> list[tuple[str, Command]]:
+		return [("uptime", self.UPTIME), ("nproc", self.NPROC), ("loadavg", self.LOADAVG)]
+
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		loadavg = ctx.output_of(self.LOADAVG).split()
+		loadavg = scan.reads.required("loadavg").split()
 		table = Table(["Item", "Value"])
-		uptime = Probe.optional(ctx, report, self.UPTIME, "uptime")
+		uptime = scan.reads.optional(report, "uptime", "uptime")
 		if uptime is not None:
 			table.add("Uptime", uptime.output.strip())
-		cpus = self.parse_cpus(Probe.optional(ctx, report, self.NPROC, "the CPU count"))
+		cpus = self.parse_cpus(scan.reads.optional(report, "nproc", "the CPU count"))
 		if cpus is not None:
 			table.add("CPUs", cpus)
 		if len(loadavg) >= 3:
@@ -150,15 +216,18 @@ class LoadSection(Section[Scan, SectionReport]):
 		return int(text) if text.isdigit() and int(text) > 0 else None
 
 
-class MemorySection(Section[Scan, SectionReport]):
+class MemorySection(ReportSection):
 	key = "memory"
 	title = "Memory"
 	FREE = Command.argv("free", "-b", mutates=False)
 	PRESSURE = Command.argv("cat", "/proc/pressure/memory", mutates=False)
 
+	def reads(self, use_root: bool) -> list[tuple[str, Command]]:
+		return [("free", self.FREE), ("pressure", self.PRESSURE)]
+
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		rows = self.parse_free(ctx.output_of(self.FREE))
+		rows = self.parse_free(scan.reads.required("free"))
 		table = Table(["Kind", "Total", "Used", "Available", "Use"])
 		for kind, values in rows.items():
 			total, used = values[0], values[1]
@@ -166,8 +235,8 @@ class MemorySection(Section[Scan, SectionReport]):
 			table.add(kind, SizeFormatter.format(total), SizeFormatter.format(used), SizeFormatter.format(free), f"{(total - free) * 100 // total}%" if total else "-")
 		report.table(table)
 		# Pressure stall information needs kernel 4.20; without it the line is left out.
-		pressure = ctx.run(self.PRESSURE)
-		if pressure.ok:
+		pressure = scan.reads.result("pressure")
+		if pressure is not None and pressure.ok:
 			for line in pressure.output.splitlines():
 				if line.startswith(("some ", "full ")):
 					report.text(f"Memory pressure {line.split(' total=')[0]}")
@@ -205,21 +274,24 @@ class UsageRow:
 		return str(Severity.WARN) if self.percent > WARN_PERCENT else "ok"
 
 
-class DisksSection(Section[Scan, SectionReport]):
+class DisksSection(ReportSection):
 	key = "disks"
 	title = "Disks and inodes"
 	DF = Command.argv("df", "-hT", "-x", "tmpfs", "-x", "devtmpfs", mutates=False)
 	DF_INODES = Command.argv("df", "-i", "-x", "tmpfs", "-x", "devtmpfs", mutates=False)
 
+	def reads(self, use_root: bool) -> list[tuple[str, Command]]:
+		return [("df", self.DF), ("df-inodes", self.DF_INODES)]
+
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		space = [row for row in self.parse_df(ctx.output_of(self.DF), typed=True) if row.kind not in IMAGE_FILESYSTEMS]
+		space = [row for row in self.parse_df(scan.reads.required("df"), typed=True) if row.kind not in IMAGE_FILESYSTEMS]
 		table = Table(["Filesystem", "Type", "Size", "Used", "Avail", "Use", "Mounted on", "Status"])
 		for row in space:
 			table.add(row.filesystem, row.kind, row.total, row.used, row.free, "-" if row.percent is None else f"{row.percent}%", row.mount, row.status)
 			self.__judge(report, row, f"{row.mount} is {row.percent}% full ({row.used} of {row.total})")
 		report.table(table)
-		inodes = Probe.optional(ctx, report, self.DF_INODES, "the inode table")
+		inodes = scan.reads.optional(report, "df-inodes", "the inode table")
 		if inodes is not None:
 			mounts = {row.mount for row in space}
 			used = Table(["Filesystem", "Inodes", "IUsed", "IFree", "IUse", "Mounted on", "Status"])
@@ -262,14 +334,17 @@ class DisksSection(Section[Scan, SectionReport]):
 		return rows
 
 
-class ServicesSection(Section[Scan, SectionReport]):
+class ServicesSection(ReportSection):
 	key = "services"
 	title = "Failed units"
 	FAILED = Command.argv("systemctl", "--failed", "--no-pager", "--plain", "--no-legend", mutates=False)
 
+	def reads(self, use_root: bool) -> list[tuple[str, Command]]:
+		return [("failed", self.FAILED)]
+
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		result = Probe.optional(ctx, report, self.FAILED, "the failed units list")
+		result = scan.reads.optional(report, "failed", "the failed units list")
 		if result is None:
 			return report
 		units = self.parse_failed(result.output)
@@ -294,21 +369,24 @@ class ServicesSection(Section[Scan, SectionReport]):
 		return units
 
 
-class NetworkSection(Section[Scan, SectionReport]):
+class NetworkSection(ReportSection):
 	key = "network"
 	title = "Network sockets"
 	needs_root = True
 	SUMMARY = Command.argv("ss", "-s", mutates=False)
 
+	def reads(self, use_root: bool) -> list[tuple[str, Command]]:
+		listening = Command.argv("ss", "-tulnHp" if use_root else "-tulnH", mutates=False, needs_root=use_root)
+		return [("ss-summary", self.SUMMARY), ("ss-listening", listening)]
+
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		summary = Probe.optional(ctx, report, self.SUMMARY, "the socket summary")
+		summary = scan.reads.optional(report, "ss-summary", "the socket summary")
 		if summary is not None:
 			for line in summary.output.splitlines():
 				if line.startswith(("Total", "TCP:")):
 					report.text(" ".join(line.split()))
-		listening = Command.argv("ss", "-tulnHp" if scan.use_root else "-tulnH", mutates=False, needs_root=scan.use_root)
-		result = Probe.optional(ctx, report, listening, "the listening sockets")
+		result = scan.reads.optional(report, "ss-listening", "the listening sockets")
 		if result is None:
 			return report
 		rows = self.parse_listening(result.output)
@@ -333,16 +411,21 @@ class NetworkSection(Section[Scan, SectionReport]):
 		return rows
 
 
-class LogsSection(Section[Scan, SectionReport]):
+class LogsSection(ReportSection):
 	key = "logs"
 	title = "Recent errors in the journal"
 	needs_root = True
 	DENIED = "insufficient permissions"
 
+	def reads(self, use_root: bool) -> list[tuple[str, Command]]:
+		return [("journal", Command.argv("journalctl", "-p", "err", "-b", "-n", "50", "--no-pager", mutates=False, needs_root=use_root))]
+
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		command = Command.argv("journalctl", "-p", "err", "-b", "-n", "50", "--no-pager", mutates=False, needs_root=scan.use_root)
-		result = ctx.run(command)
+		result = scan.reads.result("journal")
+		if result is None:
+			report.note("the journal did not run: the batched read stopped before it")
+			return report
 		if result.exit_code == NOT_FOUND:
 			report.note("the journal is not available on this host (journalctl is not installed)")
 			return report
@@ -364,20 +447,23 @@ class LogsSection(Section[Scan, SectionReport]):
 		return [TerminalText.clean(line, MAX_LOG_LINE_CHARS) for line in lines if line and not line.startswith(("-- ", "Hint:"))]
 
 
-class LoginsSection(Section[Scan, SectionReport]):
+class LoginsSection(ReportSection):
 	key = "logins"
 	title = "Logins"
 	LAST = Command.argv("last", "-n", "5", mutates=False)
 	WHO = Command.argv("who", mutates=False)
 
+	def reads(self, use_root: bool) -> list[tuple[str, Command]]:
+		return [("last", self.LAST), ("who", self.WHO)]
+
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		last = Probe.optional(ctx, report, self.LAST, "the login history")
+		last = scan.reads.optional(report, "last", "the login history")
 		if last is not None:
 			lines = [line.rstrip() for line in last.output.splitlines() if line.strip() and not line.startswith(("wtmp begins", "btmp begins"))]
 			report.text("Last logins")
 			report.blocks.extend(TerminalText.clean(line, MAX_LOG_LINE_CHARS) for line in lines)
-		who = Probe.optional(ctx, report, self.WHO, "the list of logged-in users")
+		who = scan.reads.optional(report, "who", "the list of logged-in users")
 		if who is not None:
 			current = [line.rstrip() for line in who.output.splitlines() if line.strip()]
 			report.text("Logged in now" if current else "Nobody is logged in now")
@@ -385,7 +471,7 @@ class LoginsSection(Section[Scan, SectionReport]):
 		return report
 
 
-class RebootSection(Section[Scan, SectionReport]):
+class RebootSection(ReportSection):
 	"""Reboot-needed per distribution family; a check that cannot tell says `unknown` instead of guessing."""
 
 	key = "reboot"
@@ -406,16 +492,19 @@ class RebootSection(Section[Scan, SectionReport]):
 		return report
 
 
-class TimeSection(Section[Scan, SectionReport]):
+class TimeSection(ReportSection):
 	key = "time"
 	title = "Time and synchronisation"
 	TIMEDATECTL = Command.argv("timedatectl", "show", "-p", "NTPSynchronized", "-p", "Timezone", mutates=False)
 	CHRONY = Command.argv("chronyc", "tracking", mutates=False)
 	CHRONY_FIELDS = ("Reference ID", "Stratum", "System time", "Leap status")
 
+	def reads(self, use_root: bool) -> list[tuple[str, Command]]:
+		return [("timedatectl", self.TIMEDATECTL), ("chrony", self.CHRONY)]
+
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		result = Probe.optional(ctx, report, self.TIMEDATECTL, "timedatectl")
+		result = scan.reads.optional(report, "timedatectl", "timedatectl")
 		if result is not None:
 			values = dict(line.split("=", 1) for line in result.output.splitlines() if "=" in line)
 			table = Table(["Item", "Value"])
@@ -425,8 +514,8 @@ class TimeSection(Section[Scan, SectionReport]):
 			if values.get("NTPSynchronized") == "no":
 				report.warn("the clock is not synchronised")
 		# chrony is optional: a host without it just has no `chronyc`.
-		chrony = ctx.run(self.CHRONY)
-		if chrony.ok:
+		chrony = scan.reads.result("chrony")
+		if chrony is not None and chrony.ok:
 			for line in chrony.output.splitlines():
 				field = line.split(":", 1)[0].strip()
 				if field in self.CHRONY_FIELDS:
@@ -434,7 +523,7 @@ class TimeSection(Section[Scan, SectionReport]):
 		return report
 
 
-class TopUsageSection(Section[Scan, SectionReport]):
+class TopUsageSection(ReportSection):
 	key = "top_usage"
 	title = "Biggest disk consumers"
 	needs_root = True
@@ -584,9 +673,9 @@ class HealthReportTask(SysadminTask):
 	probe_needs_root = False
 	HOSTNAME = Command.argv("uname", "-n", mutates=False)
 
-	def __init__(self, now: Callable[[], datetime] = datetime.now, sections: Sequence[Section[Scan, SectionReport]] | None = None) -> None:
+	def __init__(self, now: Callable[[], datetime] = datetime.now, sections: Sequence[ReportSection] | None = None) -> None:
 		self.__now = now
-		self.__sections: list[Section[Scan, SectionReport]] = (
+		self.__sections: list[ReportSection] = (
 			list(sections)
 			if sections is not None
 			else [
@@ -633,11 +722,13 @@ class HealthReportTask(SysadminTask):
 		self.__folder = SaveTarget.check(ctx.params.text("save_dir"))
 		wanted = [section for section in self.__sections if section.key in chosen]
 		self.__use_root = self.__decide_root(ctx, wanted)
-		scan = Scan(ctx.params.integer("top_n") or 15, ctx.params.text("scan_root") or "/", ctx.params.integer("big_file_mb") or 500, self.__use_root)
+		reads = Reads()
+		scan = Scan(ctx.params.integer("top_n") or 15, ctx.params.text("scan_root") or "/", ctx.params.integer("big_file_mb") or 500, self.__use_root, reads)
 		if "top_usage" in chosen and not self.__confirm_scan(ctx, scan):
 			wanted = [section for section in wanted if section.key != "top_usage"]
-		name = ctx.run(self.HOSTNAME)
-		self.__hostname = name.output.strip().splitlines()[0].strip() if name.ok and name.output.strip() else UNKNOWN_HOST
+		reads.load(ctx, [("hostname", self.HOSTNAME), *(part for section in wanted for part in section.reads(self.__use_root))])
+		name = reads.result("hostname")
+		self.__hostname = name.output.strip().splitlines()[0].strip() if name is not None and name.ok and name.output.strip() else UNKNOWN_HOST
 		for index, section in enumerate(wanted, start=1):
 			ctx.progress(index / len(wanted), f"Section {index} of {len(wanted)}: {section.title}")
 			report = section.collect(ctx, scan)
@@ -674,7 +765,7 @@ class HealthReportTask(SysadminTask):
 		for section in self.__reports:
 			report.add_section(section.title, "\n".join(section.blocks) or None, monospace=True)
 
-	def __decide_root(self, ctx: TaskContext, wanted: list[Section[Scan, SectionReport]]) -> bool:
+	def __decide_root(self, ctx: TaskContext, wanted: list[ReportSection]) -> bool:
 		"""Asks once before sudo is used for the sections that show more with root; declining or no sudo runs them without root."""
 		names = [section.title for section in wanted if section.needs_root]
 		if not names:

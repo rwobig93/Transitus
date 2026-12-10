@@ -767,7 +767,7 @@ class RealmJoinStep(JoinStep):
 		if self.state.discovered is None:
 			self.state.discovered = HostCommands.discovery(ctx, self.settings.domain)
 		command = self.command()
-		secret = ctx.ui.secret(f"Password of the domain account {self.settings.join_user} that joins this host to {self.settings.domain}", title="Join the domain")
+		secret = ctx.ui.secret(f"Password of {self.settings.join_user}", title="Join the domain")
 		if secret is None:
 			raise CancelledError("no join password was given, so the host was not joined")
 		return [command.with_secret(secret, REALM_PASSWORD_PROMPT_REGEX)]

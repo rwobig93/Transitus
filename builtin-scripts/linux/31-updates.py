@@ -53,6 +53,7 @@ from enum import Enum
 
 # Local packages
 from transitus_sysadmin import (
+	BatchRead,
 	Command,
 	HostFacts,
 	Outcome,
@@ -85,6 +86,8 @@ from transitus_sysadmin.validators import TerminalText
 SLUG = "updates"
 TABLE_LIMIT = 200
 BATCH_BYTES = 1500
+# The package names that share a batched read with another command: the batch script and the other command take the rest of the command line limit.
+SHARED_BATCH_BYTES = 800
 QUERY_OUTPUT_BYTES = 1024 * 1024
 UPDATE_NOTE_LINES = 3
 CRITICAL = re.compile(r"^(kernel|linux-image|openssh|glibc|libc6)")
@@ -248,11 +251,11 @@ class Batches:
 	"""Splits package names over several command lines, so each stays below the helper's line limit."""
 
 	@staticmethod
-	def of(names: Sequence[str]) -> list[list[str]]:
+	def of(names: Sequence[str], limit: int = BATCH_BYTES) -> list[list[str]]:
 		batches: list[list[str]] = []
 		size = 0
 		for name in names:
-			if not batches or size + len(name) + 3 > BATCH_BYTES:
+			if not batches or size + len(name) + 3 > limit:
 				batches.append([])
 				size = 0
 			batches[-1].append(name)
@@ -309,8 +312,7 @@ class DnfSource(PackageSource):
 		rows = self.rows(result.output)
 		if not rows:
 			return UpdateList()
-		security = self.__security(ctx, refresh)
-		installed = self.__installed(ctx, [name for name, _, _, _ in rows])
+		security, installed = self.__details(ctx, refresh, [name for name, _, _, _ in rows])
 		updates = [Update(name, installed.get(f"{name}.{arch}", ""), new, arch, repo, None if security is None else f"{name}.{arch}" in security) for name, arch, new, repo in rows]
 		return UpdateList(tuple(updates))
 
@@ -353,32 +355,43 @@ class DnfSource(PackageSource):
 					flagged.add(f"{match.group('name')}.{match.group('arch')}")
 		return flagged
 
-	def __security(self, ctx: TaskContext, refresh: bool) -> set[str] | None:
+	def __details(self, ctx: TaskContext, refresh: bool, names: list[str]) -> tuple[set[str] | None, dict[str, str]]:
+		"""The security advisories and the installed versions of the updated packages (several for a kernel, which is installed next to the old
+		one), read together in one batch with root."""
 		words = ["dnf"] if refresh else ["dnf", "-C"]
 		words += ["updateinfo", "list", "--security" if self.dnf5 else "security"]
-		result = ctx.run(Command.argv(*words, mutates=False, needs_root=True, timeout_s=PACKAGE_TIMEOUT_S))
-		if not result.ok:
-			holder = PackageOutput.lock_line(result.output)
-			if holder is not None:
-				raise PackageOutput.failure(" ".join(words), result)
-			ctx.out(f"Note: `{' '.join(words)}` failed (exit {result.exit_code}), so security updates cannot be told apart: {tail(result.output)}")
-			return None
-		return self.parse_security(result.output)
-
-	@staticmethod
-	def __installed(ctx: TaskContext, names: list[str]) -> dict[str, str]:
-		"""The installed versions of the updated packages (several for a kernel, which is installed next to the old one)."""
 		valid = sorted({name for name in names if Validators.is_valid("package", name)})
+		shared = Batches.of(valid, SHARED_BATCH_BYTES)[:1]
+		later = Batches.of(valid[len(shared[0]) :]) if shared else []
+		batch = BatchRead(needs_root=True).add("security", Command.argv(*words, mutates=False, needs_root=True, timeout_s=PACKAGE_TIMEOUT_S))
+		if shared:
+			batch.add("rpm", self.__query(shared[0], needs_root=True))
+		ctx.progress(None, "Reading the advisories and the installed versions")
+		reads = batch.run(ctx)
+		advisories = reads.get("security")
+		security: set[str] | None = None
+		if advisories is not None and advisories.ok:
+			security = self.parse_security(advisories.output)
+		elif advisories is not None and PackageOutput.lock_line(advisories.output) is not None:
+			raise PackageOutput.failure(" ".join(words), advisories)
+		else:
+			failure = f"failed (exit {advisories.exit_code}): {tail(advisories.output)}" if advisories is not None else "did not run"
+			ctx.out(f"Note: `{' '.join(words)}` {failure}, so security updates cannot be told apart")
+		answers = [reads.get("rpm")]
+		for number, queried in enumerate(later, start=2):
+			ctx.progress(number / (len(later) + 1), f"Reading installed versions (batch {number} of {len(later) + 1})")
+			answers.append(ctx.run(self.__query(queried, needs_root=False)))
 		versions: dict[str, list[str]] = {}
-		batches = Batches.of(valid)
-		for number, batch in enumerate(batches, start=1):
-			ctx.progress(number / len(batches), f"Reading installed versions (batch {number} of {len(batches)})")
-			result = ctx.run(Command.argv("rpm", "-q", "--qf", "%{NAME}.%{ARCH} %{VERSION}-%{RELEASE}\\n", *batch, mutates=False, max_output_bytes=QUERY_OUTPUT_BYTES))
-			for line in result.output.splitlines():
+		for answer in answers:
+			for line in answer.output.splitlines() if answer is not None else []:
 				key, _, version = line.strip().partition(" ")
 				if version and " " not in version and not key.startswith("package"):
 					versions.setdefault(key, []).append(version)
-		return {key: ", ".join(found) for key, found in versions.items()}
+		return security, {key: ", ".join(found) for key, found in versions.items()}
+
+	@staticmethod
+	def __query(names: list[str], *, needs_root: bool) -> Command:
+		return Command.argv("rpm", "-q", "--qf", "%{NAME}.%{ARCH} %{VERSION}-%{RELEASE}\\n", *names, mutates=False, needs_root=needs_root, max_output_bytes=QUERY_OUTPUT_BYTES)
 
 	def apply_commands(self, updates: UpdateList, scope: Scope) -> list[Command]:
 		words = ["dnf", "upgrade", "-y"] + (["--security"] if scope is Scope.SECURITY else [])
@@ -397,13 +410,19 @@ class AptSource(PackageSource):
 				if PackageOutput.lock_line(update.output) is not None:
 					raise PackageOutput.failure("apt-get update", update)
 				ctx.out(f"Note: `apt-get update` failed (exit {update.exit_code}), so the list may be out of date: {tail(update.output)}")
-		listed = ctx.run(Command.argv("apt", "list", "--upgradable", mutates=False))
-		if not listed.ok:
-			raise PackageOutput.failure("apt list --upgradable", listed)
+		reads = (
+			BatchRead()
+			.add("upgradable", Command.argv("apt", "list", "--upgradable", mutates=False))
+			.add("simulation", Command.argv("apt-get", "-s", "upgrade", mutates=False))
+			.run(ctx)
+		)
+		listed = reads.get("upgradable")
+		if listed is None or not listed.ok:
+			raise PackageOutput.failure("apt list --upgradable", listed or CommandResult(None, ""))
 		parsed = self.parse_upgradable(listed.output)
 		if not parsed:
 			return UpdateList()
-		simulation = ctx.run(Command.argv("apt-get", "-s", "upgrade", mutates=False))
+		simulation = reads.get("simulation") or CommandResult(None, "")
 		if not simulation.ok:
 			if PackageOutput.lock_line(simulation.output) is not None:
 				raise PackageOutput.failure("apt-get -s upgrade", simulation)
@@ -458,10 +477,16 @@ class ZypperSource(PackageSource):
 			if result.exit_code == ZYPPER_REPOS_SKIPPED:
 				ctx.out("Note: zypper skipped some repositories while refreshing; the list may be incomplete")
 		base = ["zypper", "-n"] if refresh else ["zypper", "-n", "--no-refresh"]
-		listed = ctx.run(Command.argv(*base, "list-updates", mutates=False, needs_root=True))
+		reads = (
+			BatchRead(needs_root=True)
+			.add("updates", Command.argv(*base, "list-updates", mutates=False, needs_root=True))
+			.add("patches", Command.argv(*base, "list-patches", mutates=False, needs_root=True))
+			.run(ctx)
+		)
+		listed = reads.get("updates") or CommandResult(None, "")
 		if not listed.ok:
 			raise PackageOutput.failure(" ".join([*base, "list-updates"]), listed)
-		patched = ctx.run(Command.argv(*base, "list-patches", mutates=False, needs_root=True))
+		patched = reads.get("patches") or CommandResult(None, "")
 		if not patched.ok:
 			raise PackageOutput.failure(" ".join([*base, "list-patches"]), patched)
 		patches = self.parse_patches(patched.output)
@@ -601,14 +626,14 @@ class UpdatesTask(SysadminTask):
 		if state.before.count(state.scope) > 0:
 			commands = state.source.apply_commands(state.before, state.scope)
 			shown = [command.display() for command in commands[:UPDATE_NOTE_LINES]]
-			notes.append("Command: " + "; ".join(shown) + (f"; and {len(commands) - UPDATE_NOTE_LINES} more" if len(commands) > UPDATE_NOTE_LINES else ""))
+			ctx.out("Command: " + "; ".join(shown) + (f"; and {len(commands) - UPDATE_NOTE_LINES} more" if len(commands) > UPDATE_NOTE_LINES else ""))
+			ctx.out("Note: this script never reboots the host or restarts services; the package manager has 30 minutes")
 			notes.append(f"{state.before.header()}; the full list is in the run log")
 			critical = state.before.critical(state.scope)
 			if critical:
-				notes.append(f"this includes {', '.join(critical[:8])}: sshd may restart (the tab session normally survives); a kernel or libc update usually needs a reboot")
+				notes.append(f"includes {', '.join(critical[:8])}: sshd may restart, a reboot is likely")
 			if state.before.held_back:
 				notes.append("held back packages are not touched")
-			notes.append("this script never reboots the host or restarts services; the package manager has 30 minutes")
 		return Plan([step], notes=notes)
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:

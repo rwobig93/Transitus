@@ -5,13 +5,14 @@ and a second run on the post-state. Authored fixtures are in `tests/fixtures/<di
 # region Imports
 
 # Python native packages
+import shlex
 import unittest
 from dataclasses import dataclass, field
 from types import ModuleType
 from typing import Any
 
 # Local packages
-from transitus_sysadmin import CommandResult, ExitCode, ResultStatus, TabFacts
+from transitus_sysadmin import BatchRead, CommandResult, ExitCode, ResultStatus, TabFacts
 from transitus_sysadmin.params import DRY_RUN_DESCRIPTION
 from transitus_sysadmin.testing import Answer, FixtureSet, Harness, Invocation, ResultReview, ScriptLoader
 
@@ -306,7 +307,12 @@ class UpdatesRun:
 
 	@property
 	def calls(self) -> list[str]:
-		return [call.display for call in self.harness.remote.calls]
+		"""The commands that ran, each part of a batched read as its own line."""
+		shown: list[str] = []
+		for call in self.harness.remote.calls:
+			parts = BatchRead.split(tuple(shlex.split(call.display)))
+			shown += [shlex.join(words) for _, words in parts] if parts is not None else [call.display]
+		return shown
 
 	def changes(self) -> list[str]:
 		return [call.display for call in self.harness.remote.calls if call.mutates]
@@ -558,6 +564,26 @@ class RebootTests(unittest.TestCase):
 		self.assertIn("zypper -n ps -s", suse.calls)
 
 
+class CommandCountTests(unittest.TestCase):
+	"""The read-only listing of each family: the refresh, one batched read of the list and what goes with it, and the reboot check."""
+
+	def batches(self, run: "UpdatesRun") -> list[Any]:
+		return [call for call in run.harness.remote.calls if BatchRead.split(tuple(shlex.split(call.display))) is not None]
+
+	def test_each_family_reads_the_pending_list_in_one_batch(self) -> None:
+		for distro in DISTROS:
+			run = UpdatesRun(UpdatesHost(distro))
+			self.assertEqual(run.run(), ExitCode.OK, f"{distro}: {run.text}")
+			self.assertEqual(len(self.batches(run)), 1, f"{distro}: {[call.display for call in run.harness.remote.calls]}")
+
+	def test_the_apply_dialog_holds_the_counts_and_not_the_command(self) -> None:
+		run = UpdatesRun(UpdatesHost("debian12"))
+		self.assertEqual(run.run("mode=apply", confirm=True), ExitCode.OK, run.text)
+		(confirm,) = run.harness.log.prompts("confirm")
+		self.assertNotIn("apt-get -y", confirm.text)
+		self.assertLessEqual(len(confirm.text.splitlines()), 5, confirm.text)
+
+
 class ApplyTests(unittest.TestCase):
 	def test_apply_asks_once_and_runs_nothing_that_changes_before_the_confirm(self) -> None:
 		for distro in DISTROS:
@@ -568,7 +594,8 @@ class ApplyTests(unittest.TestCase):
 			confirms = log.prompts("confirm")
 			self.assertEqual(len(confirms), 1, distro)
 			self.assertIn("Install", confirms[0].text)
-			self.assertIn("Command:", confirms[0].text)
+			self.assertNotIn("Command:", confirms[0].text)
+			self.assertIn("Command:", run.text)
 			self.assertEqual([pkg.name for pkg in run.host.pending if not pkg.held], [], distro)
 			self.assertEqual(len(run.changes()), 1, distro)
 			run.harness.assert_no_secret_leaks()

@@ -27,7 +27,7 @@ from ._manifest import ScriptManifest
 SUDO_SECRET = "SUDO-S3NT1NEL-pa$$"
 JOIN_SECRET = "JOIN-S3NT1NEL-pa$$"
 SUDO_DIALOG = "^sudo password"
-JOIN_DIALOG = "^Password of the domain account"
+JOIN_DIALOG = "^Password of"
 BASE = f"domain={DOMAIN}"
 TEMPORARY = f"/root/transitus-sudoers-{STAMP}.tmp"
 PACKAGE_COMMANDS = {
@@ -101,7 +101,7 @@ class JoinFlowTests(JoinCase):
 		dialogs = [(event.dialog, event.text.split("\n")[0]) for event in run.log.prompts()]
 		self.assertEqual([dialog for dialog, _ in dialogs], ["secret", "confirm", "confirm", "secret"])
 		self.assertTrue(dialogs[0][1].startswith("sudo password"))
-		self.assertTrue(dialogs[3][1].startswith("Password of the domain account Administrator"))
+		self.assertTrue(dialogs[3][1].startswith("Password of Administrator"))
 		sudo = run.log.prompts("secret")[0].position
 		first_check = next(event.position for event in run.log.runs() if event.text.startswith("date "))
 		self.assertLess(sudo, first_check, "the sudo password is asked for once, before the preflight")
@@ -113,7 +113,7 @@ class JoinFlowTests(JoinCase):
 		run, _ = self.full_run(SimulatedAdHost("ubuntu2404"))
 		secret, prompt = run.secret_of("realm join")
 		self.assertIsNotNone(secret)
-		self.assertIs(secret, run.issued("Password of the domain account"))
+		self.assertIs(secret, run.issued("Password of"))
 		self.assertIsNot(secret, run.issued("sudo password"))
 		self.assertEqual(prompt, JOIN.REALM_PASSWORD_PROMPT_REGEX)
 		join_call = next(call for call in run.remote.calls if call.display.startswith("realm join"))

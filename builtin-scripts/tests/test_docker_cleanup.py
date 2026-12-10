@@ -5,6 +5,7 @@ confirmation, the commands carry the keep label, sudo and rootless hosts are tol
 
 # Python native packages
 import re
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ from types import ModuleType
 from typing import Any, ClassVar
 
 # Local packages
-from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode, ResultStatus
+from transitus_sysadmin import BatchRead, CommandResult, ExitCode, PrivilegeMode, ResultStatus
 from transitus_sysadmin.testing import CommandTable, Fixture, FixtureSet, Harness, InvalidAnswer, Invocation, Reply, ResultReview, ScriptLoader
 
 # endregion
@@ -123,6 +124,17 @@ class DockerCase(unittest.TestCase):
 		return harness.run(self.task(), list(argv))
 
 	@staticmethod
+	def parts(call: Any) -> list[str]:
+		"""The commands of one call: the parts of a batched read, or the command itself."""
+		batch = BatchRead.split(tuple(shlex.split(call.display)))
+		return [shlex.join(words) for _, words in batch] if batch is not None else [call.display]
+
+	@classmethod
+	def displays(cls, harness: Harness) -> list[str]:
+		"""Every command that ran, each part of a batched read as its own line."""
+		return [display for call in harness.remote.calls for display in cls.parts(call)]
+
+	@staticmethod
 	def mutating(harness: Harness) -> list[str]:
 		return [call.display for call in harness.remote.calls if call.mutates]
 
@@ -139,6 +151,29 @@ class DockerCase(unittest.TestCase):
 	@staticmethod
 	def output(harness: Harness) -> str:
 		return "\n".join(harness.output)
+
+
+class CommandCountTests(DockerCase):
+	"""The preview is the host probe, one engine check, one daemon read and one batched inventory read; the dialogs hold a short line plus the steps."""
+
+	def test_the_preview_before_the_checklist_takes_four_commands(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", None)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		shown = [call.display for call in harness.remote.calls]
+		self.assertEqual(len(shown), 4, "\n".join(shown))
+		self.assertEqual(len([call for call in harness.remote.calls if BatchRead.split(tuple(shlex.split(call.display))) is not None]), 2)
+		self.assertGreater(len(self.displays(harness)), 8)
+
+	def test_the_checklist_text_is_one_short_line_and_the_commands_go_to_the_log(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["containers", "networks"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		self.assertEqual(harness.ui.texts("checklist"), ["Choose what to clean"])
+		(dialog,) = harness.ui.texts("confirm")
+		self.assertNotIn("&&", dialog)
+		self.assertNotIn("prune -f", dialog)
+		self.assertIn(f"Note: Prune unused networks: docker network prune -f --filter {KEEP}", self.output(harness))
 
 
 class AreaTests(DockerCase):
@@ -185,7 +220,7 @@ class AreaTests(DockerCase):
 		joined = "\n".join(self.mutating(harness))
 		for name in ("7d1e0c9b4a21", "old_build_job", "4d5e6f708192", ANONYMOUS_ONE, ANONYMOUS_TWO, "pgdata", "appnet"):
 			self.assertNotIn(name, joined)
-		previews = [call.display for call in harness.remote.calls if not call.mutates and call.display.startswith("docker ps -a")]
+		previews = [display for display in self.displays(harness) if display.startswith("docker ps -a ")]
 		self.assertEqual(len(previews), 1)
 		self.assertIn("status=exited", previews[0])
 		self.assertIn("status=created", previews[0])
@@ -300,7 +335,7 @@ class SafetyTests(DockerCase):
 				harness = self.host()
 				self.assertEqual(self.run_task(harness, argument), ExitCode.REFUSED)
 				self.assertEqual(self.mutating(harness), [])
-				self.assertFalse(any(call.display.startswith(("docker", "sh -c 'command -v")) for call in harness.remote.calls))
+				self.assertFalse(any(display.startswith(("docker", "sh -c 'command -v")) for display in self.displays(harness)))
 				self.assertEqual(harness.ui.prompts, [])
 
 	def test_invalid_hours_are_refused_with_a_message_that_says_what_is_expected(self) -> None:
@@ -328,7 +363,7 @@ class SafetyTests(DockerCase):
 		off.ui.answer("checklist", ["containers"]).answer("confirm", True)
 		self.assertEqual(self.run_task(off, "truncate_logs_over="), ExitCode.OK)
 		self.assertNotIn("logs", self.offered(off))
-		self.assertFalse(any(call.display.startswith(("docker inspect", "stat ", "truncate")) for call in off.remote.calls))
+		self.assertFalse(any(display.startswith(("docker inspect", "stat ", "truncate")) for display in self.displays(off)))
 		on = self.host()
 		on.ui.answer("checklist", ["containers"]).answer("confirm", True)
 		self.assertEqual(self.run_task(on, "truncate_logs_over=100M"), ExitCode.OK)
@@ -415,7 +450,7 @@ class VolumeTests(DockerCase):
 		harness.ui.answer("checklist", None)
 		self.run_task(harness)
 		self.assertNotIn("volumes", self.offered(harness))
-		self.assertFalse(any("volume ls" in call.display for call in harness.remote.calls))
+		self.assertFalse(any("volume ls" in display for display in self.displays(harness)))
 		self.assertIn("Unused volumes are hidden", self.output(harness))
 
 
@@ -441,7 +476,7 @@ class LogTests(DockerCase):
 		harness.ui.answer("checklist", ["containers"]).answer("confirm", True)
 		self.run_task(harness)
 		self.assertNotIn("logs", self.offered(harness))
-		self.assertFalse(any(call.display.startswith(("docker inspect", "stat ", "truncate", "docker ps -aq")) for call in harness.remote.calls))
+		self.assertFalse(any(display.startswith(("docker inspect", "stat ", "truncate", "docker ps -aq")) for display in self.displays(harness)))
 
 	def test_a_log_path_outside_the_docker_root_is_skipped(self) -> None:
 		outside = f"/web json-file /srv/data/containers/{WEB_ID}/{WEB_ID}-json.log\n/db local /var/lib/docker/containers/{DB_ID}/../../../etc/shadow\n"
@@ -449,7 +484,7 @@ class LogTests(DockerCase):
 		harness.ui.answer("checklist", None)
 		self.run_task(harness, "truncate_logs_over=100M")
 		self.assertNotIn("logs", self.offered(harness))
-		self.assertFalse(any(call.display.startswith(("stat ", "truncate")) for call in harness.remote.calls))
+		self.assertFalse(any(display.startswith(("stat ", "truncate")) for display in self.displays(harness)))
 		self.assertIn("skipped", self.output(harness))
 
 	def test_a_log_path_of_another_container_is_skipped(self) -> None:
@@ -459,7 +494,7 @@ class LogTests(DockerCase):
 		harness.ui.answer("checklist", None)
 		self.run_task(harness, "truncate_logs_over=100M")
 		self.assertNotIn("logs", self.offered(harness))
-		self.assertFalse(any(call.display.startswith("truncate") for call in harness.remote.calls))
+		self.assertFalse(any(display.startswith("truncate") for display in self.displays(harness)))
 
 	def test_the_daemon_json_is_only_printed_never_written(self) -> None:
 		harness = self.host()
@@ -512,7 +547,7 @@ class PrivilegeTests(DockerCase):
 		self.assertEqual(self.run_task(harness, "truncate_logs_over=100M"), ExitCode.OK)
 		self.assertNotIn("logs", self.offered(harness))
 		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls))
-		self.assertFalse(any(call.display.startswith(("docker inspect", "stat ", "truncate")) for call in harness.remote.calls))
+		self.assertFalse(any(display.startswith(("docker inspect", "stat ", "truncate")) for display in self.displays(harness)))
 		self.assertIn("rootless", self.output(harness))
 		self.assertEqual(len(self.mutating(harness)), 2)
 
@@ -520,11 +555,12 @@ class PrivilegeTests(DockerCase):
 		harness = self.host(group_member=False)
 		harness.ui.answer("checklist", ["containers", "networks"]).answer("confirm", True)
 		self.assertEqual(self.run_task(harness), ExitCode.OK)
-		docker_calls = [call for call in harness.remote.calls if call.display.startswith("docker ") and not call.display.startswith("docker version")]
-		self.assertTrue(docker_calls)
-		self.assertTrue(all(call.line.startswith("command sudo -n env ") for call in docker_calls), [call.line for call in docker_calls])
-		first = next(call for call in harness.remote.calls if call.display == VERSION)
+		docker_calls = [call for call in harness.remote.calls if any(display.startswith("docker ") for display in self.parts(call))]
+		first, *later = docker_calls
+		self.assertIn(VERSION, self.parts(first))
 		self.assertFalse(first.line.startswith("command sudo"))
+		self.assertTrue(later)
+		self.assertTrue(all(call.line.startswith("command sudo -n env ") for call in later), [call.line for call in later])
 		self.assertIn("through sudo", self.output(harness))
 
 	def test_a_user_in_the_docker_group_uses_no_sudo_for_pruning(self) -> None:
@@ -618,7 +654,7 @@ class PodmanTests(DockerCase):
 	def test_the_engine_parameter_picks_podman_over_docker(self) -> None:
 		harness = self.host(rules=[(CommandTable.exact("sh -c 'command -v \"$1\"' transitus-sh podman"), CommandResult(1, ""))])
 		self.assertEqual(self.run_task(harness, "engine=podman"), ExitCode.REFUSED)
-		self.assertFalse(any(call.display.startswith("docker ") for call in harness.remote.calls))
+		self.assertFalse(any(display.startswith("docker ") for display in self.displays(harness)))
 
 
 class ReclaimedTests(DockerCase):
@@ -657,8 +693,7 @@ class ReclaimedTests(DockerCase):
 		self.assertRegex(text, r"networks\s+not reported")
 		self.assertRegex(text, r"Images\s+2\.6 GB\s+1\.0 GB\s+1\.2 GB\s+0 B")
 		self.assertIn("run the cleanup again", text)
-		after = [call for call in harness.remote.calls if call.display == DF]
-		self.assertEqual(len(after), 2)
+		self.assertEqual(self.displays(harness).count(DF), 2)
 
 	def test_log_truncation_reports_the_size_found_at_preview(self) -> None:
 		harness = self.host()

@@ -119,7 +119,7 @@ class LeaveStep(Step):
 		if not self.remove_account:
 			return [Command.argv("realm", "leave", self.domain, mutates=True, needs_root=True, timeout_s=LONG_TIMEOUT_S)]
 		command = Command.argv("realm", "leave", "-U", self.join_user, "--remove", self.domain, mutates=True, needs_root=True, timeout_s=LONG_TIMEOUT_S)
-		secret = ctx.ui.secret(f"Password of the domain account {self.join_user} that deletes this host's computer account in {self.domain}", title="Leave the domain")
+		secret = ctx.ui.secret(f"Password of {self.join_user}", title="Leave the domain")
 		if secret is None:
 			raise CancelledError("no password was given, so the host did not leave the domain")
 		result = ctx.remote.run(command, secret=secret, secret_prompt=REALM_PASSWORD_PROMPT_REGEX)

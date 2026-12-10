@@ -8,9 +8,11 @@ import base64
 import binascii
 import re
 import struct
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 # Local packages
+from .batch import BatchOutput, BatchRead
 from .command import READ_TIMEOUT_S, Command
 from .errors import RefusedError, StepFailedError, ValidationError
 from .output import tail
@@ -223,6 +225,7 @@ class AccountState:
 	key_file: bool = False
 	fingerprints: list[Fingerprint] = field(default_factory=list)
 	key_note: str = ""
+	key_setting: "KeyFileSetting | None" = None
 
 	@property
 	def lock_text(self) -> str:
@@ -290,27 +293,63 @@ class HostReader:
 
 	def key_file_setting(self, name: str) -> KeyFileSetting | None:
 		"""What sshd reads for `name`, or None when `sshd -T` is missing or fails (then the standard file is assumed)."""
-		result = self.__ctx.run(Command.argv("sshd", "-T", "-C", f"user={name},host=localhost,addr=127.0.0.1", mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+		result = self.__ctx.run(self.__sshd_command(name))
 		return KeyFileSetting.parse(result.output) if result.ok else None
 
-	def state(self, account: Account, *, files: bool, key_actions: bool = False) -> AccountState:
+	def state(self, account: Account, *, files: bool, key_actions: bool = False, sshd: bool = False) -> AccountState:
+		return self.states([account], files=files, key_actions=key_actions, sshd=sshd)[0]
+
+	def states(self, accounts: Sequence[Account], *, files: bool, key_actions: bool = False, sshd: bool = False) -> list[AccountState]:
+		"""The state of every account from two batched reads, one with root (lock state, key files, `sshd -T` when asked) and one without
+		(groups), however many accounts there are."""
+		privileged = BatchRead(needs_root=True)
+		plain = BatchRead()
+		for index, account in enumerate(accounts):
+			privileged.add(f"pw{index}", Command.argv("passwd", "-S", account.name, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+			plain.add(f"grp{index}", Command.argv("id", "-nG", account.name, mutates=False, timeout_s=READ_TIMEOUT_S))
+			if key_actions:
+				plain.add(f"pri{index}", Command.argv("id", "-gn", account.name, mutates=False, timeout_s=READ_TIMEOUT_S))
+			if sshd:
+				privileged.add(f"sshd{index}", self.__sshd_command(account.name))
+			if files and account.home_problem is None:
+				for part, flag, path in (("home", "-d", account.home), ("ssh", "-d", account.ssh_dir), ("keys", "-f", account.key_file)):
+					privileged.add(f"{part}{index}", Command.argv("test", flag, path, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+				privileged.add(f"print{index}", Command.argv("ssh-keygen", "-lf", account.key_file, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+		if not accounts:
+			return []
+		root_reads = privileged.run(self.__ctx)
+		plain_reads = plain.run(self.__ctx)
+		return [self.__state(account, index, root_reads, plain_reads, files=files, key_actions=key_actions, sshd=sshd) for index, account in enumerate(accounts)]
+
+	def __state(self, account: Account, index: int, root_reads: BatchOutput, plain_reads: BatchOutput, *, files: bool, key_actions: bool, sshd: bool) -> AccountState:
 		state = AccountState(account)
-		locked = self.__ctx.run(Command.argv("passwd", "-S", account.name, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
-		fields = locked.output.split()
-		if locked.ok and len(fields) >= 2 and fields[0] == account.name:
+		locked = root_reads.get(f"pw{index}")
+		fields = locked.output.split() if locked is not None else []
+		if locked is not None and locked.ok and len(fields) >= 2 and fields[0] == account.name:
 			state.locked = True if fields[1] in LOCKED_FLAGS else (False if fields[1] in OPEN_FLAGS else None)
-		groups = self.__ctx.run(Command.argv("id", "-nG", account.name, mutates=False, timeout_s=READ_TIMEOUT_S))
-		state.groups = tuple(groups.output.split()) if groups.ok else ()
+		groups = plain_reads.get(f"grp{index}")
+		state.groups = tuple(groups.output.split()) if groups is not None and groups.ok else ()
 		if key_actions:
-			primary = self.__ctx.run(Command.argv("id", "-gn", account.name, mutates=False, timeout_s=READ_TIMEOUT_S))
-			state.primary_group = primary.output.strip() if primary.ok else ""
+			primary = plain_reads.get(f"pri{index}")
+			state.primary_group = primary.output.strip() if primary is not None and primary.ok else ""
+		if sshd:
+			setting = root_reads.get(f"sshd{index}")
+			state.key_setting = KeyFileSetting.parse(setting.output) if setting is not None and setting.ok else None
 		if files and account.home_problem is None:
-			state.home_exists = self.__exists("-d", account.home)
-			state.ssh_dir = state.home_exists and self.__exists("-d", account.ssh_dir)
-			state.key_file = state.ssh_dir and self.__exists("-f", account.key_file)
+			state.home_exists = self.__exists(root_reads, f"home{index}", "-d", account.home)
+			state.ssh_dir = state.home_exists and self.__exists(root_reads, f"ssh{index}", "-d", account.ssh_dir)
+			state.key_file = state.ssh_dir and self.__exists(root_reads, f"keys{index}", "-f", account.key_file)
 			if state.key_file:
-				state.fingerprints, state.key_note = self.fingerprints(account.key_file)
+				result = root_reads.get(f"print{index}")
+				if result is not None and result.ok:
+					state.fingerprints, state.key_note = Fingerprint.parse_all(result.output), ""
+				else:
+					state.key_note = f"ssh-keygen could not read the file: {tail(result.output if result is not None else '', 1, 300)}"
 		return state
+
+	@staticmethod
+	def __sshd_command(name: str) -> Command:
+		return Command.argv("sshd", "-T", "-C", f"user={name},host=localhost,addr=127.0.0.1", mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S)
 
 	def fingerprints(self, path: str) -> tuple[list[Fingerprint], str]:
 		"""The fingerprints of the keys in `path` and a note when ssh-keygen could not read it (an empty file has none)."""
@@ -375,8 +414,11 @@ class HostReader:
 		lines = [line.strip() for line in result.output.splitlines() if line.strip()]
 		return lines[-1] if result.ok and lines else None
 
-	def __exists(self, flag: str, path: str) -> bool:
-		result = self.__ctx.run(Command.argv("test", flag, path, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+	@staticmethod
+	def __exists(reads: BatchOutput, name: str, flag: str, path: str) -> bool:
+		result = reads.get(name)
+		if result is None:
+			raise StepFailedError(f"`test {flag}` on {path} did not run: the batched read stopped before it")
 		if result.ok:
 			return True
 		if result.exit_code == 1:

@@ -26,7 +26,7 @@ from ._manifest import ScriptManifest
 SUDO_SECRET = "SUDO-S3NT1NEL-pa$$"
 REMOVE_SECRET = "REMOVE-S3NT1NEL-pa$$"
 SUDO_DIALOG = "^sudo password"
-REMOVE_DIALOG = "^Password of the domain account"
+REMOVE_DIALOG = "^Password of"
 BASE = f"domain={DOMAIN}"
 SUDOERS_TEXT = "# managed by transitus\n%linux-admins@corp.example.com ALL=(ALL) ALL"
 
@@ -124,7 +124,7 @@ class LeaveFlowTests(LeaveCase):
 		self.assertEqual(code, ExitCode.OK, run.text)
 		self.assertEqual(run.changes()[0], "realm leave -U svc-join --remove corp.example.com")
 		secret, prompt = run.secret_of("realm leave")
-		self.assertIs(secret, run.issued("Password of the domain account svc-join"))
+		self.assertIs(secret, run.issued("Password of svc-join"))
 		self.assertEqual(prompt, LEAVE.REALM_PASSWORD_PROMPT_REGEX)
 		self.assertEqual([call.display.split()[0] for call in run.remote.calls if call.secret_fed], ["sudo", "realm"])
 		confirm = next(event.position for event in run.log.prompts("text"))

@@ -74,6 +74,7 @@ ADD_TO_GROUP = "add_to_group"
 ACTIONS = (LOCK, UNLOCK, ADD_TO_GROUP)
 # Groups that give root or the container daemon; adding a user there gets the danger confirmation.
 PRIVILEGED_GROUPS = frozenset({"wheel", "sudo", "root", "admin", "docker", "lxd"})
+LOCK_SHORT_NOTE = "locks the password only; key logins continue"
 LOCK_NOTE = "usermod -L locks the password only; key logins can continue until the keys are removed or the account is expired (`chage -E 0`)"
 
 # endregion
@@ -174,12 +175,14 @@ class UserAccountTask(SysadminTask):
 		ctx.out(state.summary)
 		if self.__action != ADD_TO_GROUP:
 			lock = LockStep(state, reader, lock=self.__action == LOCK)
-			notes = ["Command: " + command.display() for command in lock.commands()]
-			return KeysPlan([lock], notes=[*notes, LOCK_NOTE] if lock.lock else notes, danger=lock.lock)
+			for command in lock.commands():
+				ctx.out("Command: " + command.display())
+			return KeysPlan([lock], notes=[LOCK_SHORT_NOTE] if lock.lock else [], danger=lock.lock)
 		group = GroupStep(state, self.__group, reader)
 		privileged = self.__group in PRIVILEGED_GROUPS
-		notes = ["Command: " + command.display() for command in group.commands()]
-		return KeysPlan([group], notes=[*notes, f"the group {self.__group} grants administrative rights"] if privileged else notes, danger=privileged)
+		for command in group.commands():
+			ctx.out("Command: " + command.display())
+		return KeysPlan([group], notes=[f"the group {self.__group} grants administrative rights"] if privileged else [], danger=privileged)
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
 		if report.outcome != Outcome.APPLIED or self.__reader is None or self.__state is None:

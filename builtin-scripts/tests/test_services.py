@@ -4,6 +4,7 @@ authored fixtures of every distribution (`tests/fixtures/<distro>/services`) and
 # region Imports
 
 # Python native packages
+import shlex
 import unittest
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -14,7 +15,7 @@ from typing import cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode, ResultStatus, SysadminRunner
+from transitus_sysadmin import BatchRead, CommandResult, ExitCode, PrivilegeMode, ResultStatus, SysadminRunner
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.testing import (
 	DISTROS,
@@ -127,7 +128,12 @@ class ServicesCase(unittest.TestCase):
 
 	@staticmethod
 	def displays(harness: Harness) -> list[str]:
-		return [call.display for call in harness.remote.calls]
+		"""The commands that ran, each part of a batched read as its own line."""
+		shown: list[str] = []
+		for call in harness.remote.calls:
+			parts = BatchRead.split(tuple(shlex.split(call.display)))
+			shown += [shlex.join(words) for _, words in parts] if parts is not None else [call.display]
+		return shown
 
 	@staticmethod
 	def text(harness: Harness) -> str:
@@ -211,8 +217,8 @@ class InspectTests(ServicesCase):
 	def test_status_exit_three_is_an_inactive_unit_not_a_failed_run(self) -> None:
 		harness = self.pick(self.prepare(), "httpd.service")
 		self.assertEqual(self.run_task(harness), ExitCode.OK)
-		status = next(call for call in harness.remote.calls if call.display.startswith("systemctl status"))
-		self.assertEqual(status.result.exit_code, 3)
+		self.assertIn("systemctl status httpd.service --no-pager -n 20", self.displays(harness))
+		self.assertIn("Active: failed", self.text(harness))
 
 	def test_status_of_a_missing_unit_is_a_failure(self) -> None:
 		overrides = {"systemctl status httpd.service --no-pager -n 20": CommandResult(4, "Unit httpd.service could not be found.\n")}
@@ -272,6 +278,21 @@ class InspectTests(ServicesCase):
 		self.assertEqual(self.changes(harness), [])
 
 
+class CommandCountTests(ServicesCase):
+	"""The reads of an inspect run are two batches: the state check with the list, then the unit's show, status, journal and enablement."""
+
+	def test_an_inspect_run_types_three_commands_after_the_probe(self) -> None:
+		harness = self.pick(self.prepare(sudo=None), FAILED["rhel9"])
+		self.assertEqual(self.run_task(harness), ExitCode.OK, harness.output)
+		self.assertEqual(len(harness.remote.calls), 3, [call.display for call in harness.remote.calls])
+		self.assertEqual(len(self.displays(harness)), 7)
+
+	def test_the_prompts_are_one_short_line_each(self) -> None:
+		harness = self.pick(self.prepare(sudo=None), FAILED["rhel9"])
+		self.run_task(harness)
+		self.assertTrue(all(len(prompt.text.splitlines()) == 1 and len(prompt.text) < 110 for prompt in harness.ui.prompts), [prompt.text for prompt in harness.ui.prompts])
+
+
 class ActionDialogTests(ServicesCase):
 	def test_the_unit_is_picked_first_and_the_action_dialog_follows_the_status(self) -> None:
 		unit = FAILED["rhel9"]
@@ -279,8 +300,8 @@ class ActionDialogTests(ServicesCase):
 		self.assertEqual(self.run_task(harness), ExitCode.OK, harness.output)
 		self.assertEqual([prompt.dialog for prompt in harness.ui.prompts], ["select", "select"])
 		self.assertIn("Which service?", harness.ui.prompts[0].text)
-		self.assertIn(f"What do you want to do with {unit}?", harness.ui.prompts[1].text)
-		shown = next(event for event in harness.log.runs() if event.text.startswith("systemctl status"))
+		self.assertIn(f"What to do with {unit} (", harness.ui.prompts[1].text)
+		shown = next(event for event in harness.log.runs() if "transitus-batch show" in event.text)
 		first, second = harness.log.prompts("select")
 		self.assertLess(first.position, shown.position)
 		self.assertLess(shown.position, second.position, "the status is shown before the action is asked")
@@ -395,8 +416,9 @@ class LargeListTests(ServicesCase):
 
 class SystemdTests(ServicesCase):
 	def assert_refused_before_listing(self, harness: Harness) -> None:
+		"""The state check and the unit list are one read; the refusal comes before anything is offered or inspected."""
 		self.assertEqual(self.run_task(harness), ExitCode.REFUSED, harness.output)
-		self.assertFalse([display for display in self.displays(harness) if display.startswith("systemctl list-units")])
+		self.assertFalse([display for display in self.displays(harness) if display.startswith(("systemctl show", "systemctl status"))])
 		self.assertIn("systemd", self.text(harness))
 		self.assertEqual(harness.ui.prompts, [])
 
@@ -444,7 +466,8 @@ class RestartTests(ServicesCase):
 				restart = next(event for event in harness.log.runs() if event.text.startswith("systemctl restart"))
 				self.assertLess(confirm.position, restart.position)
 				self.assertIn(f"Restart {unit}", harness.ui.texts("confirm")[0])
-				self.assertIn(f"command: systemctl restart {unit}", harness.ui.texts("confirm")[0])
+				self.assertNotIn("systemctl restart", harness.ui.texts("confirm")[0])
+				self.assertIn(f"Command: systemctl restart {unit}", self.text(harness))
 				self.assertIn("services that depend on it: 1", harness.ui.texts("confirm")[0])
 				text = self.text(harness)
 				self.assertIn(f"{unit} is active again", text)

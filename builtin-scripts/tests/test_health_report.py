@@ -6,6 +6,7 @@
 # Python native packages
 import os
 import re
+import shlex
 import stat
 import tempfile
 import unittest
@@ -19,7 +20,7 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
+from transitus_sysadmin import BatchRead, Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.sections import RootText, SectionReport
 from transitus_sysadmin.testing import DISTROS, SENTINEL, SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ResultReview, ScriptLoader
@@ -91,7 +92,20 @@ class HealthCase(unittest.TestCase):
 		return harness.run(task, arguments), task
 
 	def displays(self, harness: Harness) -> list[str]:
-		return [call.display for call in harness.remote.calls]
+		"""The commands that ran, each part of a batched read as its own line."""
+		shown: list[str] = []
+		for call in harness.remote.calls:
+			parts = BatchRead.split(tuple(shlex.split(call.display)))
+			shown += [shlex.join(words) for _, words in parts] if parts is not None else [call.display]
+		return shown
+
+	@staticmethod
+	def displays_of(call: Any) -> list[str]:
+		parts = BatchRead.split(tuple(shlex.split(call.display)))
+		return [shlex.join(words) for _, words in parts or []]
+
+	def batch_calls(self, harness: Harness) -> list[Any]:
+		return [call for call in harness.remote.calls if BatchRead.split(tuple(shlex.split(call.display))) is not None]
 
 	def text(self, harness: Harness) -> str:
 		return "\n".join(harness.output)
@@ -104,7 +118,7 @@ class ReadOnlyTests(HealthCase):
 				harness = self.answer_root_dialogs(self.prepare(distro))
 				code, task = self.report(harness)
 				self.assertEqual(code, ExitCode.OK, harness.output)
-				self.assertGreater(len(harness.remote.calls), 15)
+				self.assertGreater(len(self.displays(harness)), 15)
 				self.assertEqual([call.display for call in harness.remote.calls if call.mutates is not False], [])
 				self.assertEqual([event.text for event in harness.log.runs() if event.mutates is not False], [])
 				text = self.text(harness)
@@ -168,6 +182,27 @@ class ReadOnlyTests(HealthCase):
 		self.report(harness, "sections=load")
 		index = harness.output.index(SectionReport.ALL_CLEAR)
 		self.assertTrue(harness.output[index + 1].startswith("Host "), harness.output[index + 1])
+
+
+class CommandCountTests(HealthCase):
+	"""How many commands a full report types into the tab: the quick reads are two batches (one without root, one with), not one command each."""
+
+	def test_a_full_report_reads_in_two_batches_and_runs_only_the_slow_and_branching_commands_alone(self) -> None:
+		harness = self.answer_root_dialogs(self.prepare())
+		self.assertEqual(self.report(harness)[0], ExitCode.OK, harness.output)
+		batches = self.batch_calls(harness)
+		self.assertEqual(len(batches), 2, "\n".join(call.display for call in harness.remote.calls))
+		alone = [call.display for call in harness.remote.calls if call not in batches]
+		self.assertEqual(alone[0], HostProbe.command().display())
+		self.assertEqual(alone[1:], ["sudo -n true", "needs-restarting -r", DU, FIND])
+		self.assertEqual(len(harness.remote.calls), 7)
+		self.assertGreater(len(self.displays(harness)), 18, "the batches still read everything")
+
+	def test_without_root_the_quick_reads_are_one_batch(self) -> None:
+		harness = self.answer_root_dialogs(self.prepare(), sudo=False)
+		self.assertEqual(self.report(harness, "sections=load,memory,disks,services,network,logs,logins,time")[0], ExitCode.OK, harness.output)
+		self.assertEqual(len(self.batch_calls(harness)), 1)
+		self.assertEqual(len(harness.remote.calls), 2)
 
 
 class SectionTests(HealthCase):
@@ -417,9 +452,9 @@ class PrivilegeTests(HealthCase):
 	def test_with_sudo_the_root_commands_run_with_sudo_and_show_process_names(self) -> None:
 		harness = self.answer_root_dialogs(self.prepare())
 		self.assertEqual(self.report(harness, "sections=network,logs")[0], ExitCode.OK)
-		lines = [call.line for call in harness.remote.calls if call.display in ("ss -tulnHp", "journalctl -p err -b -n 50 --no-pager")]
-		self.assertEqual(len(lines), 2)
-		self.assertTrue(all(line.startswith("command sudo -n env ") for line in lines), lines)
+		(call,) = [call for call in self.batch_calls(harness) if "ss -tulnHp" in self.displays_of(call)]
+		self.assertIn("journalctl -p err -b -n 50 --no-pager", self.displays_of(call), "the root commands share one batched read")
+		self.assertTrue(call.line.startswith("command sudo -n env "), call.line)
 		self.assertIn('users:(("sshd",pid=389,fd=7))', self.text(harness))
 		self.assertEqual(len(harness.ui.texts("confirm")), 1)
 
@@ -452,7 +487,7 @@ class PrivilegeTests(HealthCase):
 		harness = self.prepare(uid=0, sudo="none")
 		self.assertEqual(self.report(harness, "sections=network,logs")[0], ExitCode.OK)
 		self.assertEqual(harness.ui.texts(), [])
-		call = next(call for call in harness.remote.calls if call.display == "ss -tulnHp")
+		call = next(call for call in self.batch_calls(harness) if "ss -tulnHp" in self.displays_of(call))
 		self.assertFalse(call.line.startswith("command sudo"), call.line)
 
 	def test_a_sudo_password_is_asked_once_typed_by_the_host_and_never_logged(self) -> None:
@@ -498,7 +533,7 @@ class DegradeTests(HealthCase):
 		code, _ = self.report(harness, "sections=load,memory")
 		self.assertEqual(code, ExitCode.FAILED)
 		self.assertIn("Outcome: failed", harness.output[-1])
-		self.assertNotIn("free -b", self.displays(harness))
+		self.assertIn("`cat` failed (exit 1)", harness.output[-1])
 
 	def test_a_timed_out_command_stops_the_report_with_a_limit_message(self) -> None:
 		harness = self.prepare(overrides={DF: CommandResult(None, "", timed_out=True)})
@@ -506,7 +541,7 @@ class DegradeTests(HealthCase):
 		self.assertEqual(code, ExitCode.FAILED)
 		self.assertEqual(harness.remote.interrupts, 1)
 		self.assertIn("did not finish", harness.output[-1])
-		self.assertFalse([display for display in self.displays(harness) if display.startswith("systemctl")])
+		self.assertEqual(harness.remote.calls[-1], self.batch_calls(harness)[-1], "nothing is typed after the batched read that timed out")
 
 	def test_an_empty_section_choice_is_refused(self) -> None:
 		harness = self.prepare()
@@ -675,7 +710,7 @@ class SdkRunTests(HealthCase):
 		lines: list[str] = []
 		code = SysadminRunner(SdkBinding(cast(TransitusClient, client), SSH_TAB.tab), argv=[], out=lines.append).run(self.task())
 		self.assertEqual(code, ExitCode.OK, lines)
-		self.assertGreater(len(client.terminal.calls), 15)
+		self.assertLess(len(client.terminal.calls), 12)
 		self.assertEqual([call.display for call in client.terminal.calls if call.mutates is not False], [])
 		self.assertEqual(
 			[

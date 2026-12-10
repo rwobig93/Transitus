@@ -47,15 +47,17 @@ command is an argument vector, and nothing that removes data runs before the pla
 # region Imports
 
 # Python native packages
-import dataclasses
 import json
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
 # Local packages
 from transitus_sysadmin import (
+	BatchOutput,
+	BatchRead,
 	CancelledError,
 	Choice,
 	Command,
@@ -361,19 +363,28 @@ class EngineProbe:
 		raise RefusedError(f"{' or '.join(names)} is not installed on this host")
 
 	def __docker(self) -> EngineAccess:
-		version = Command.argv("docker", "version", "--format", "{{.Server.Version}}", mutates=False, timeout_s=SLOW_TIMEOUT_S)
-		result = self.__ctx.run(version)
 		use_sudo = False
-		if not result.ok:
-			if "permission denied" not in result.output.lower():
-				raise RefusedError(f"the docker daemon is not reachable: {tail(result.output, 2, 300)}")
+		reads = self.__daemon_reads(use_sudo=False)
+		result = reads.get("version")
+		if result is None or not result.ok:
+			output = result.output if result is not None else ""
+			if "permission denied" not in output.lower():
+				raise RefusedError(f"the docker daemon is not reachable: {tail(output, 2, 300)}")
 			use_sudo = True
-			result = self.__ctx.run(dataclasses.replace(version, needs_root=True))
-			if not result.ok:
-				raise RefusedError(f"the docker daemon is not reachable through sudo either: {tail(result.output, 2, 300)}")
-		security = self.__ctx.run(Command.argv("docker", "info", "--format", "{{.SecurityOptions}}", mutates=False, needs_root=use_sudo, timeout_s=SLOW_TIMEOUT_S))
-		rootless = security.ok and "rootless" in security.output.lower()
+			reads = self.__daemon_reads(use_sudo=True)
+			result = reads.get("version")
+			if result is None or not result.ok:
+				raise RefusedError(f"the docker daemon is not reachable through sudo either: {tail(result.output if result is not None else '', 2, 300)}")
+		security = reads.get("security")
+		rootless = security is not None and security.ok and "rootless" in security.output.lower()
 		return EngineAccess("docker", use_sudo and not rootless, rootless, self.__version(result.output))
+
+	def __daemon_reads(self, *, use_sudo: bool) -> BatchOutput:
+		"""The daemon's version and security options in one read."""
+		batch = BatchRead(needs_root=use_sudo)
+		batch.add("version", Command.argv("docker", "version", "--format", "{{.Server.Version}}", mutates=False, needs_root=use_sudo, timeout_s=SLOW_TIMEOUT_S))
+		batch.add("security", Command.argv("docker", "info", "--format", "{{.SecurityOptions}}", mutates=False, needs_root=use_sudo, timeout_s=SLOW_TIMEOUT_S))
+		return batch.run(self.__ctx)
 
 	def __podman(self) -> EngineAccess:
 		result = self.__ctx.run(Command.argv("podman", "info", "--format", "{{.Host.Security.Rootless}}", mutates=False, timeout_s=SLOW_TIMEOUT_S))
@@ -411,27 +422,29 @@ class PruneSupport:
 	help text of each prune, and an area is hidden when the help does not name `--filter` and `label`. The help never lists the filter keys, so `until`
 	is taken as supported with `--filter`: Podman 4.3, 4.9 and 5.8 accept it on container and image prune."""
 
-	def __init__(self, ctx: TaskContext, access: EngineAccess) -> None:
-		self.__ctx = ctx
+	NOUNS = ("container", "image", "network")
+
+	def __init__(self, access: EngineAccess, reads: BatchOutput | None = None) -> None:
 		self.__access = access
-		self.__help: dict[str, str] = {}
+		self.__help: Mapping[str, str] = {}
+		if reads is not None:
+			self.__help = {noun: result.output.lower() for noun in self.NOUNS if (result := reads.get(f"help-{noun}")) is not None and result.ok}
 		self.hidden: list[HiddenArea] = []
+
+	@classmethod
+	def reads(cls, access: EngineAccess) -> list[tuple[str, Command]]:
+		"""The help reads a podman host needs, as batch parts."""
+		return [] if access.is_docker else [(f"help-{noun}", access.command(noun, "prune", "--help", mutates=False)) for noun in cls.NOUNS]
 
 	def allows(self, noun: str, areas: tuple[Area, ...], *, label: str) -> bool:
 		if self.__access.is_docker:
 			return True
-		text = self.__help_of(noun)
+		text = self.__help.get(noun, "")
 		missing = [name for name in ("--filter", "label") if name not in text]
 		if missing:
 			self.hidden.append(HiddenArea(areas, label, f"`podman {noun} prune --help` does not confirm {', '.join(missing)} on this host"))
 			return False
 		return True
-
-	def __help_of(self, noun: str) -> str:
-		if noun not in self.__help:
-			result = self.__ctx.run(self.__access.command(noun, "prune", "--help", mutates=False))
-			self.__help[noun] = result.output.lower() if result.ok else ""
-		return self.__help[noun]
 
 
 @dataclass
@@ -467,17 +480,21 @@ class LogScanner:
 	"""Finds container logs over the threshold: `docker ps -aq`, `docker inspect` for the log driver and path, `stat` for the size under sudo.
 	Only a path of the form `<DockerRootDir>/containers/<64 hex>/<64 hex>-json.log` (json-file) or `.../local-logs/container.log` (local) counts."""
 
-	def __init__(self, ctx: TaskContext, access: EngineAccess, threshold: int) -> None:
+	ROOT_DIR = ("info", "--format", "{{.DockerRootDir}}")
+	CONTAINER_IDS = ("ps", "-aq")
+
+	def __init__(self, ctx: TaskContext, access: EngineAccess, threshold: int, reads: BatchOutput) -> None:
 		self.__ctx = ctx
 		self.__access = access
 		self.__threshold = threshold
+		self.__reads = reads
 		self.skipped = 0
 
 	def scan(self) -> list[LogFile]:
 		root = self.__root_dir()
 		if root is None:
 			return []
-		ids = [line.strip() for line in self.__ctx.output_of(self.__access.command("ps", "-aq")).splitlines() if Validators.is_valid(ValidatorKind.HEX_ID, line.strip())]
+		ids = [line.strip() for line in self.__reads.output_of("ids").splitlines() if Validators.is_valid(ValidatorKind.HEX_ID, line.strip())]
 		candidates: list[tuple[str, str, str]] = []
 		batches = -(-len(ids) // INSPECT_BATCH)
 		for number, start in enumerate(range(0, len(ids), INSPECT_BATCH), start=1):
@@ -490,9 +507,9 @@ class LogScanner:
 		return sorted(found, key=lambda log: log.size, reverse=True)
 
 	def __root_dir(self) -> str | None:
-		result = self.__ctx.run(self.__access.command("info", "--format", "{{.DockerRootDir}}"))
-		lines = [line.strip() for line in result.output.splitlines() if line.strip()]
-		if not result.ok or not lines:
+		result = self.__reads.get("rootdir")
+		lines = [line.strip() for line in result.output.splitlines() if line.strip()] if result is not None else []
+		if result is None or not result.ok or not lines:
 			return None
 		try:
 			return Validators.abs_path(lines[-1]).rstrip("/")
@@ -537,19 +554,34 @@ class LogScanner:
 class InventoryReader:
 	"""The read-only preview: sizes from `system df`, the candidates of each area from `ps`, `images`, `volume ls`, `network ls` and `builder du`."""
 
+	LISTING_PS = ("ps", "-a", "--filter", "status=exited", "--filter", "status=created", "--format", "{{.ID}} {{.Names}} {{.Status}}")
+	LISTING_IMAGES = ("images", "--filter", "dangling=true", "--format", "{{.ID}} {{.Repository}} {{.Size}}")
+	LISTING_NETWORKS = ("network", "ls", "--format", "{{.ID}} {{.Name}}")
+	LISTING_VOLUMES = ("volume", "ls", "--filter", "dangling=true", "--format", "{{.Name}}")
+
 	def __init__(self, ctx: TaskContext, access: EngineAccess, *, log_threshold: int | None) -> None:
 		"""`log_threshold` is the size above which a container log is offered for truncation; `None` keeps log truncation off."""
 		self.__ctx = ctx
 		self.__access = access
 		self.__log_threshold = log_threshold
-		self.__support = PruneSupport(ctx, access)
 
-	@property
-	def support(self) -> PruneSupport:
-		return self.__support
-
-	def read(self, df: DfSnapshot) -> Inventory:
+	def read(self) -> Inventory:
+		"""Reads everything the preview needs in one round trip, then judges it area by area."""
 		access = self.__access
+		scan_logs = self.__log_threshold is not None and access.can_truncate_logs
+		batch = BatchRead(needs_root=access.use_sudo).add("df", access.command("system", "df", "--format", "{{json .}}"))
+		for name, command in PruneSupport.reads(access):
+			batch.add(name, command)
+		batch.add("containers", access.command(*self.LISTING_PS)).add("images", access.command(*self.LISTING_IMAGES)).add("networks", access.command(*self.LISTING_NETWORKS))
+		if access.selective_volume_prune:
+			batch.add("volumes", access.command(*self.LISTING_VOLUMES))
+		if access.is_docker:
+			batch.add("builder", access.command("builder", "du"))
+		if scan_logs:
+			batch.add("rootdir", access.command(*LogScanner.ROOT_DIR)).add("ids", access.command(*LogScanner.CONTAINER_IDS))
+		reads = batch.run(self.__ctx)
+		support = PruneSupport(access, reads)
+		df = DfSnapshot.parse(reads.output_of("df"))
 		notes: list[str] = []
 		unavailable: list[HiddenArea] = []
 		containers: list[ContainerRow] = []
@@ -559,16 +591,14 @@ class InventoryReader:
 		build = 0
 		logs: list[LogFile] = []
 		areas: set[Area] = set()
-		if self.__support.allows("container", (Area.CONTAINERS,), label="Stopped containers"):
-			listing = access.command("ps", "-a", "--filter", "status=exited", "--filter", "status=created", "--format", "{{.ID}} {{.Names}} {{.Status}}")
-			containers = self.__containers(self.__ctx.output_of(listing))
+		if support.allows("container", (Area.CONTAINERS,), label="Stopped containers"):
+			containers = self.__containers(reads.output_of("containers"))
 			areas.add(Area.CONTAINERS)
-		if self.__support.allows("image", (Area.DANGLING_IMAGES, Area.UNUSED_IMAGES), label="Images"):
-			listing = access.command("images", "--filter", "dangling=true", "--format", "{{.ID}} {{.Repository}} {{.Size}}")
-			images = self.__images(self.__ctx.output_of(listing))
+		if support.allows("image", (Area.DANGLING_IMAGES, Area.UNUSED_IMAGES), label="Images"):
+			images = self.__images(reads.output_of("images"))
 			areas |= {Area.DANGLING_IMAGES, Area.UNUSED_IMAGES}
-		if self.__support.allows("network", (Area.NETWORKS,), label="Unused networks"):
-			networks = self.__networks(self.__ctx.output_of(access.command("network", "ls", "--format", "{{.ID}} {{.Name}}")))
+		if support.allows("network", (Area.NETWORKS,), label="Unused networks"):
+			networks = self.__networks(reads.output_of("networks"))
 			areas.add(Area.NETWORKS)
 		if not access.selective_volume_prune:
 			reason = (
@@ -576,30 +606,29 @@ class InventoryReader:
 				f"and `{access.engine} volume prune` here would also remove named ones (this host runs {access.label})"
 			)
 			unavailable.append(HiddenArea((Area.VOLUMES,), "Unused volumes", reason, "are"))
-		elif self.__support.allows("volume", (Area.VOLUMES,), label="Unused volumes"):
-			volumes = [
-				line.strip() for line in self.__ctx.output_of(access.command("volume", "ls", "--filter", "dangling=true", "--format", "{{.Name}}")).splitlines() if line.strip()
-			]
+		elif support.allows("volume", (Area.VOLUMES,), label="Unused volumes"):
+			volumes = [line.strip() for line in reads.output_of("volumes").splitlines() if line.strip()]
 			areas.add(Area.VOLUMES)
 		if access.is_docker:
-			build = self.__build_reclaimable(df)
+			build = self.__build_reclaimable(reads, df)
 			areas.add(Area.BUILD_CACHE)
 		else:
 			unavailable.append(HiddenArea((Area.BUILD_CACHE,), "Build cache", "podman has no verified build cache prune"))
-		if self.__log_threshold is not None and access.can_truncate_logs:
-			scanner = LogScanner(self.__ctx, access, self.__log_threshold)
+		if scan_logs and self.__log_threshold is not None:
+			scanner = LogScanner(self.__ctx, access, self.__log_threshold, reads)
 			logs = scanner.scan()
 			areas.add(Area.LOGS)
 			if scanner.skipped:
 				notes.append(f"{scanner.skipped} container log(s) were skipped: their path is not under the Docker root directory")
 		elif self.__log_threshold is not None:
 			unavailable.append(HiddenArea((Area.LOGS,), "Container logs", "log truncation is only offered for rootful Docker", "are"))
-		unavailable += self.__support.hidden
+		unavailable += support.hidden
 		return Inventory(df, containers, images, volumes, networks, build, logs, [*(hidden.note for hidden in unavailable), *notes], unavailable, areas)
 
-	def __build_reclaimable(self, df: DfSnapshot) -> int:
-		result = self.__ctx.run(self.__access.command("builder", "du"))
-		if result.ok:
+	@staticmethod
+	def __build_reclaimable(reads: BatchOutput, df: DfSnapshot) -> int:
+		result = reads.get("builder")
+		if result is not None and result.ok:
 			for line in result.output.splitlines():
 				key, _, value = line.partition(":")
 				if key.strip() == "Reclaimable" and value.strip():
@@ -784,9 +813,10 @@ class DockerCleanupTask(SysadminTask):
 		ctx.out(f"Engine: {access.label}")
 		over = params.text("truncate_logs_over")
 		reader = InventoryReader(ctx, access, log_threshold=None if over is None else SizeParser.parse(Validators.size(over)))
-		self.__before = DfSnapshot.read(ctx, access)
-		ctx.out(f"{access.engine} system df (before):\n{self.__before.table()}")
-		self.__inventory = reader.read(self.__before)
+		inventory = reader.read()
+		self.__before = inventory.df
+		ctx.out(f"{access.engine} system df (before):\n{inventory.df.table()}")
+		self.__inventory = inventory
 
 	def build_plan(self, ctx: TaskContext) -> Plan:
 		access, inventory = self.__known()
@@ -797,23 +827,26 @@ class DockerCleanupTask(SysadminTask):
 		if not offers:
 			ctx.out("Nothing to clean up: no area has anything to remove")
 			return DockerPlan([], notes=notes)
-		chosen = ctx.ui.checklist(
-			"Choose what to clean. Nothing is removed until you confirm the plan; running containers and anything in use are never touched, "
-			f"and anything labelled transitus.keep is kept. Candidates {self.__age()} are removed for containers, images and build cache.",
-			self.__choices(offers, inventory.unavailable),
-			title=self.title,
-			minimum=1,
+		ctx.out(
+			"Running containers and anything in use are never touched, and anything labelled transitus.keep is kept. "
+			f"Candidates {self.__age()} are removed for containers, images and build cache."
 		)
+		chosen = ctx.ui.checklist("Choose what to clean", self.__choices(offers, inventory.unavailable), title=self.title, minimum=1)
 		if chosen is None:
 			raise CancelledError("no area was chosen")
 		commands = PruneCommands(access, self.__until)
 		built = {area: self.__step(area, access, inventory, commands) for area in APPLY_ORDER if area.value in chosen}
 		self.__steps = [built[area] for area in APPLY_ORDER if area in built]
+		# The exact commands go to the run log, one per line; the dialog lists the steps and what is deleted with data.
 		for step in self.__steps:
-			shown = " && ".join(command.display() for command in step.commands) if step.area is not Area.LOGS else f"truncate -s 0 on {len(step.commands)} log file(s)"
-			notes.append(f"{step.title}: {shown}" + (" (as root through sudo -n)" if step.needs_root and not ctx.facts.is_root else ""))
+			suffix = " (as root through sudo -n)" if step.needs_root and not ctx.facts.is_root else ""
+			if step.area is Area.LOGS:
+				ctx.out(f"Note: {step.title}: truncate -s 0 on {len(step.commands)} log file(s){suffix}")
+				continue
+			for command in step.commands:
+				ctx.out(f"Note: {step.title}: {command.display()}{suffix}")
 		self.__describe(ctx, inventory)
-		notes.append("The lists show every candidate; the age filter and the transitus.keep label can only narrow them")
+		ctx.out("Note: The lists show every candidate; the age filter and the transitus.keep label can only narrow them")
 		for step in self.__steps:
 			if isinstance(step, VolumePruneStep) and step.destructive:
 				notes.append(self.__volume_note(step.confirmed))

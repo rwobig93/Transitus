@@ -55,7 +55,9 @@ from typing import ClassVar
 
 # Local packages
 from transitus_sysadmin import (
+	BatchRead,
 	Command,
+	CommandResult,
 	ParamSpec,
 	ParamType,
 	Plan,
@@ -303,8 +305,42 @@ class CertificateReport(SectionReport):
 			self.findings.append(finding)
 
 
+class BatchedReads:
+	"""Read-only commands in as few round trips as the command line limit allows: the parts go into batches of about `LINE_BYTES` of words."""
+
+	LINE_BYTES = 1300
+
+	@classmethod
+	def run(cls, ctx: TaskContext, parts: Sequence[tuple[str, Command]], *, needs_root: bool) -> dict[str, CommandResult | None]:
+		"""The result of every part by name; None for a part the batch never reached."""
+		chunks = cls.chunks(parts)
+		results: dict[str, CommandResult | None] = {}
+		for number, chunk in enumerate(chunks, start=1):
+			ctx.progress(number / len(chunks), f"Reading (batch {number} of {len(chunks)})")
+			batch = BatchRead(needs_root=needs_root)
+			for name, command in chunk:
+				batch.add(name, command)
+			output = batch.run(ctx)
+			results.update({name: output.get(name) for name, _ in chunk})
+		return results
+
+	@classmethod
+	def chunks(cls, parts: Sequence[tuple[str, Command]]) -> list[list[tuple[str, Command]]]:
+		chunks: list[list[tuple[str, Command]]] = []
+		size = 0
+		for name, command in parts:
+			weight = sum(len(word) + 3 for word in command.words) + len(name) + 8
+			if not chunks or size + weight > cls.LINE_BYTES:
+				chunks.append([])
+				size = 0
+			chunks[-1].append((name, command))
+			size += weight
+		return chunks
+
+
 class FilesSection(Section[Settings, CertificateReport]):
-	"""Certificate files of the folders. Each file is read with `openssl x509`, then checked against the warning window with `-checkend`."""
+	"""Certificate files of the folders. Each file is read with `openssl x509`, then checked against the warning window with `-checkend`; the reads of
+	all files run in batches."""
 
 	key = "files"
 	title = "Certificate files"
@@ -314,9 +350,29 @@ class FilesSection(Section[Settings, CertificateReport]):
 		paths = self.discover(ctx, report, settings)
 		if paths is None:
 			return report
-		for index, path in enumerate(paths, start=1):
-			ctx.progress(index / len(paths), f"Reading {TerminalText.clean(path, MAX_NOTE_CHARS)} ({index} of {len(paths)})")
-			if not self.read(ctx, report, settings, path):
+		readable = [path for path in paths if TerminalText.unsafe_char(path) is None]
+		reads = [
+			(f"c{index}", Command.argv("openssl", "x509", "-noout", "-enddate", "-subject", "-in", path, mutates=False, needs_root=True)) for index, path in enumerate(readable)
+		]
+		results = BatchedReads.run(ctx, reads, needs_root=True) if reads else {}
+		# The host's own clock is only asked about the certificates that look fine by the date: any other one is a finding already.
+		checks = []
+		for index, path in enumerate(readable):
+			answer = results.get(f"c{index}")
+			not_after = CertText.not_after(answer.output) if answer is not None and answer.ok else None
+			if not_after is not None and settings.status_of(not_after) is Status.OK:
+				checks.append(
+					(f"k{index}", Command.argv("openssl", "x509", "-noout", "-checkend", str(settings.warn_days * SECONDS_PER_DAY), "-in", path, mutates=False, needs_root=True))
+				)
+		within = BatchedReads.run(ctx, checks, needs_root=True) if checks else {}
+		by_path = {path: index for index, path in enumerate(readable)}
+		for path in paths:
+			position = by_path.get(path)
+			if position is None:
+				report.unreadable.append(path)
+				report.note(f"{TerminalText.clean(path, MAX_NOTE_CHARS)} is skipped: its name holds a control or invisible character")
+				continue
+			if not self.read(report, settings, path, results.get(f"c{position}"), within.get(f"k{position}")):
 				return report
 		if report.certificates:
 			report.certificate_table(sorted(report.certificates, key=lambda item: item.not_after))
@@ -327,8 +383,9 @@ class FilesSection(Section[Settings, CertificateReport]):
 	def discover(self, ctx: TaskContext, report: CertificateReport, settings: Settings) -> list[str] | None:
 		"""The certificate files of every folder, without duplicates and at most `MAX_FILES`; None when `find` is missing."""
 		found: list[str] = []
-		for folder in settings.folders:
-			result = ctx.run(Discovery.command(folder))
+		results = BatchedReads.run(ctx, [(f"find{index}", Discovery.command(folder)) for index, folder in enumerate(settings.folders)], needs_root=True)
+		for index, folder in enumerate(settings.folders):
+			result = results.get(f"find{index}") or CommandResult(1, "the command did not run")
 			if result.exit_code == NOT_FOUND:
 				report.note("the certificate folders cannot be listed on this host (find is not installed)")
 				return None
@@ -343,14 +400,10 @@ class FilesSection(Section[Settings, CertificateReport]):
 			report.note(f"{len(found) - MAX_FILES} more certificate files are not checked (the limit is {MAX_FILES})")
 		return found[:MAX_FILES]
 
-	def read(self, ctx: TaskContext, report: CertificateReport, settings: Settings, path: str) -> bool:
-		"""Reads one file; False when openssl is missing, which would fail the same way for every other file."""
+	def read(self, report: CertificateReport, settings: Settings, path: str, result: CommandResult | None, within: CommandResult | None) -> bool:
+		"""Judges one file; False when openssl is missing, which would fail the same way for every other file."""
 		shown = TerminalText.clean(path, MAX_NOTE_CHARS)
-		if TerminalText.unsafe_char(path) is not None:
-			report.unreadable.append(path)
-			report.note(f"{shown} is skipped: its name holds a control or invisible character")
-			return True
-		result = ctx.run(Command.argv("openssl", "x509", "-noout", "-enddate", "-subject", "-in", path, mutates=False, needs_root=True))
+		result = result or CommandResult(1, "the command did not run")
 		if result.exit_code == NOT_FOUND:
 			report.note("the certificates cannot be read on this host (openssl is not installed)")
 			return False
@@ -364,9 +417,8 @@ class FilesSection(Section[Settings, CertificateReport]):
 			report.note(f"{shown} is not readable (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
 			return True
 		status = settings.status_of(not_after)
-		within = ctx.run(Command.argv("openssl", "x509", "-noout", "-checkend", str(settings.warn_days * SECONDS_PER_DAY), "-in", path, mutates=False, needs_root=True))
 		# The host's own clock is asked too: a certificate it reports as expiring inside the window is at least a warning.
-		if within.exit_code == CHECKEND_WITHIN and status is Status.OK:
+		if within is not None and within.exit_code == CHECKEND_WITHIN and status is Status.OK:
 			status = Status.WARNING
 		report.add(Certificate(path, CertText.subject(result.output), not_after, Expiry.days_left(not_after, settings.now), status))
 		return True
@@ -383,17 +435,22 @@ class EndpointsSection(Section[Settings, CertificateReport]):
 		if not settings.endpoints:
 			report.note("no endpoint was given")
 			return report
-		for index, endpoint in enumerate(settings.endpoints, start=1):
-			ctx.progress(index / len(settings.endpoints), f"Connecting to {endpoint} ({index} of {len(settings.endpoints)})")
-			# Only the checked endpoint and host name reach the shell, and only as positional arguments.
-			result = ctx.run(
+		# Only the checked endpoint and host name reach the shell, and only as positional arguments.
+		parts = [
+			(
+				f"ep{index}",
 				Command.sh(
 					'timeout 10 openssl s_client -connect "$1" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -enddate -subject',
 					endpoint,
 					Targets.host_of(endpoint),
 					mutates=False,
-				)
+				),
 			)
+			for index, endpoint in enumerate(settings.endpoints)
+		]
+		results = BatchedReads.run(ctx, parts, needs_root=False)
+		for index, endpoint in enumerate(settings.endpoints):
+			result = results.get(f"ep{index}") or CommandResult(1, "the command did not run")
 			not_after = CertText.not_after(result.output) if result.ok else None
 			if not_after is None:
 				report.unreadable.append(endpoint)

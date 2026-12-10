@@ -34,6 +34,18 @@ class UsersCase(HostCase):
 	run_class = UsersRun
 
 
+class CommandCountTests(UsersCase):
+	def test_listing_every_account_takes_five_commands_however_many_users_there_are(self) -> None:
+		run = self.run_with(self.host())
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		self.assertEqual(len(run.remote.calls), 5, [call.display for call in run.remote.calls])
+		self.assertGreater(len(run.displays()), 20)
+
+	def test_listing_one_account_takes_five_commands(self) -> None:
+		run = self.run_with(self.host(), "user=bob")
+		self.assertEqual(len(run.remote.calls), 5, [call.display for call in run.remote.calls])
+
+
 class ListTests(UsersCase):
 	def test_the_list_shows_human_accounts_with_fingerprints_and_never_a_key_body(self) -> None:
 		for distro in DISTROS:
@@ -65,7 +77,7 @@ class ListTests(UsersCase):
 	def test_files_and_passwords_are_read_as_root(self) -> None:
 		run = self.run_with(self.host())
 		for call in run.remote.calls:
-			if call.display.startswith(("passwd -S", "test -", "ssh-keygen -lf /home")):
+			if any(display.startswith(("passwd -S", "test -", "ssh-keygen -lf /home")) for display in run.parts(call)):
 				self.assertIn(call.mode, ROOT_MODES, call.display)
 
 	def test_the_fixture_output_of_ssh_keygen_equals_what_the_simulator_computes(self) -> None:

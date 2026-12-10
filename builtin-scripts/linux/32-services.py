@@ -55,6 +55,8 @@ from dataclasses import dataclass, field
 
 # Local packages
 from transitus_sysadmin import (
+	BatchOutput,
+	BatchRead,
 	CancelledError,
 	Choice,
 	Command,
@@ -300,10 +302,7 @@ class ServiceActionStep(Step):
 		self.title = f"{action.capitalize()} {view.unit}"
 		self.undo_hint = "run the other action or `systemctl stop` by hand; nothing to roll back"
 		if disruptive:
-			self.separate_confirm = (
-				f"{view.unit} manages the network or the firewall of this host. Restarting it can drop connections for a moment, "
-				"this SSH tab's connection included, and the run can then no longer verify the result. Restart it anyway?"
-			)
+			self.separate_confirm = f"{view.unit} manages the network or firewall: restarting it can drop this SSH tab's connection. Restart anyway?"
 
 	def apply(self, ctx: TaskContext) -> list[Command]:
 		self.__run.started = ctx.clock()
@@ -354,10 +353,13 @@ class ServicesTask(SysadminTask):
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
-		self.__require_systemd(ctx)
+		if not ctx.facts.has("systemctl"):
+			raise RefusedError("this host has no systemctl; the script needs a host that runs systemd (SysV init hosts are not supported)")
 		scope = ctx.params.text("scope") or "failed"
 		self.__log_lines = ctx.params.integer("log_lines") or 30
-		rows = self.__list(ctx, scope)
+		reads = BatchRead().add("state", ServiceCommands.system_state()).add("units", ServiceCommands.list_units(scope)).run(ctx)
+		self.__require_systemd(reads)
+		rows = self.__list(reads)
 		if not rows:
 			ctx.out(f"No services found for scope {scope}.")
 			return
@@ -373,15 +375,10 @@ class ServicesTask(SysadminTask):
 		self.__guard(ctx, view, action)
 		disruptive = action == "restart" and UnitGuard.is_network(view.names)
 		self.__state.dependents = self.__dependents(ctx, view.unit)
-		notes = [
-			f"{view.unit} is {view.state}, {self.__state.enabled or 'enablement unknown'}",
-			self.__dependents_note(),
-			f"command: systemctl {action} {view.unit} (as root), then systemctl is-active up to {POLLS} times",
-		]
-		if disruptive:
-			notes.append("this unit manages the network or the firewall: it gets its own confirmation next")
+		ctx.out(f"Command: systemctl {action} {view.unit} (as root), then systemctl is-active up to {POLLS} times")
+		notes = [self.__dependents_note()]
 		if UnitGuard.is_ssh(view.names):
-			notes.append("sshd -t accepted the configuration; the reload keeps existing SSH sessions, this tab's included")
+			notes.append("sshd -t accepted the configuration; the reload keeps this tab's session")
 		return Plan([ServiceActionStep(self.__state, view, action, disruptive=disruptive)], notes=notes)
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
@@ -402,18 +399,20 @@ class ServicesTask(SysadminTask):
 		if state.after and not state.failure:
 			report.notes.append(f"{view.unit} is active again")
 
-	def __require_systemd(self, ctx: TaskContext) -> None:
-		if not ctx.facts.has("systemctl"):
-			raise RefusedError("this host has no systemctl; the script needs a host that runs systemd (SysV init hosts are not supported)")
-		state = Text.last(ctx.run(ServiceCommands.system_state()).output)
+	@staticmethod
+	def __require_systemd(reads: BatchOutput) -> None:
+		answer = reads.get("state")
+		state = Text.last(answer.output) if answer is not None else ""
 		if state not in SYSTEMD_STATES:
 			shown = TerminalText.preview(state) if state else "no answer"
 			raise RefusedError(f"systemd is not running as the init system of this host (`systemctl is-system-running`: {shown}); containers and SysV hosts are not supported")
 
-	def __list(self, ctx: TaskContext, scope: str) -> list[UnitRow]:
-		result = ctx.run(ServiceCommands.list_units(scope))
-		if not result.ok:
-			raise StepFailedError(f"`systemctl list-units` failed (exit {result.exit_code}): {' | '.join(Text.lines(result.output)[-3:]) or 'no output'}")
+	@staticmethod
+	def __list(reads: BatchOutput) -> list[UnitRow]:
+		result = reads.get("units")
+		if result is None or not result.ok:
+			lines = Text.lines(result.output) if result is not None else []
+			raise StepFailedError(f"`systemctl list-units` failed (exit {result.exit_code if result is not None else 'none'}): {' | '.join(lines[-3:]) or 'no output'}")
 		return UnitList.parse(result.output)
 
 	def __pick(self, ctx: TaskContext, rows: list[UnitRow], scope: str) -> str:
@@ -443,21 +442,30 @@ class ServicesTask(SysadminTask):
 		return offered
 
 	def __inspect(self, ctx: TaskContext, unit: str) -> None:
-		shown = ctx.run(ServiceCommands.show(unit))
-		if not shown.ok:
-			raise StepFailedError(f"`systemctl show {unit}` failed (exit {shown.exit_code})")
+		reads = (
+			BatchRead()
+			.add("show", ServiceCommands.show(unit))
+			.add("status", ServiceCommands.status(unit))
+			.add("journal", ServiceCommands.journal(unit, self.__log_lines))
+			.add("enabled", ServiceCommands.is_enabled(unit))
+			.run(ctx)
+		)
+		shown = reads.get("show")
+		if shown is None or not shown.ok:
+			raise StepFailedError(f"`systemctl show {unit}` failed (exit {shown.exit_code if shown is not None else 'none'})")
 		view = UnitView.parse(unit, shown.output)
 		self.__state.view = view
-		status = ctx.run(ServiceCommands.status(unit))
-		if status.exit_code not in STATUS_OK_EXITS:
-			raise StepFailedError(f"`systemctl status {unit}` failed (exit {status.exit_code}): {' | '.join(Text.lines(status.output)[-3:]) or 'no output'}")
-		journal = ctx.run(ServiceCommands.journal(unit, self.__log_lines))
-		enabled = ctx.run(ServiceCommands.is_enabled(unit))
-		self.__state.enabled = Text.last(enabled.output)
+		status = reads.get("status")
+		if status is None or status.exit_code not in STATUS_OK_EXITS:
+			lines = Text.lines(status.output) if status is not None else []
+			raise StepFailedError(f"`systemctl status {unit}` failed (exit {status.exit_code if status is not None else 'none'}): {' | '.join(lines[-3:]) or 'no output'}")
+		journal = reads.get("journal")
+		enabled = reads.get("enabled")
+		self.__state.enabled = Text.last(enabled.output) if enabled is not None else ""
 		ctx.out(f"== {unit}: {view.state}, {self.__state.enabled or 'enablement unknown'} ==")
 		ctx.out("\n".join(Text.lines(status.output)))
 		ctx.out(f"== journal of {unit} (last {self.__log_lines} lines) ==")
-		ctx.out("\n".join(Text.lines(journal.output)) or "(no journal lines; the login user may not read the journal)")
+		ctx.out("\n".join(Text.lines(journal.output) if journal is not None else []) or "(no journal lines; the login user may not read the journal)")
 
 	def __choose_action(self, ctx: TaskContext, preset: str | None) -> None:
 		"""Keeps the `action` parameter when it was given, else asks once the status is shown; an SSH unit is only offered the reload."""
@@ -467,7 +475,7 @@ class ServicesTask(SysadminTask):
 		if not UnitGuard.is_ssh(view.names):
 			options.append(Choice("restart", "Restart", "Stop and start the service, then check that it is active"))
 		options.append(Choice("reload", "Reload", "Re-read the configuration without stopping the service"))
-		question = f"What do you want to do with {view.unit}? It is {view.state}, {self.__state.enabled or 'enablement unknown'}."
+		question = f"What to do with {view.unit} ({view.state}, {self.__state.enabled or 'enablement unknown'})?"
 		self.__state.action = ListPicker.one(ctx, "action", preset, options, question=question, title=self.title, default="inspect")
 
 	def __guard(self, ctx: TaskContext, view: UnitView, action: str) -> None:

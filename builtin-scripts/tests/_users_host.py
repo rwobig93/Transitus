@@ -7,14 +7,15 @@ fixtures, their lock state and groups, the home directories with `.ssh` folders 
 import base64
 import hashlib
 import re
+import shlex
 import struct
 import unittest
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import Any, ClassVar
 
 # Local packages
-from transitus_sysadmin import Choice, CommandResult, ExitCode, PrivilegeMode, RefusedError, RunResult, SysadminRunner, SysadminTask
+from transitus_sysadmin import BatchRead, Choice, CommandResult, ExitCode, PrivilegeMode, RefusedError, RunResult, SysadminRunner, SysadminTask
 from transitus_sysadmin.testing import (
 	Answer,
 	CommandTable,
@@ -469,8 +470,15 @@ class HostRun:
 	def rows(self) -> dict[str, str]:
 		return {row.label: row.value for row in self.result.rows}
 
+	@staticmethod
+	def parts(call: Any) -> list[str]:
+		"""The commands of one call: the parts of a batched read, or the command itself."""
+		batch = BatchRead.split(tuple(shlex.split(call.display)))
+		return [shlex.join(words) for _, words in batch] if batch is not None else [call.display]
+
 	def displays(self) -> list[str]:
-		return [call.display for call in self.remote.calls]
+		"""Every command that ran, each part of a batched read as its own line."""
+		return [display for call in self.remote.calls for display in self.parts(call)]
 
 	def changes(self) -> list[str]:
 		"""The commands that changed the host, in order."""

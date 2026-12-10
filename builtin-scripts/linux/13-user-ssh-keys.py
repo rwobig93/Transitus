@@ -263,13 +263,13 @@ class UserSshKeysTask(SysadminTask):
 		problem = account.home_problem
 		if problem is not None:
 			raise RefusedError(f"cannot manage keys of `{account.name}`: {problem}")
-		state = reader.state(account, files=True, key_actions=True)
+		state = reader.state(account, files=True, key_actions=True, sshd=True)
 		if not state.home_exists:
 			raise RefusedError(f"the home directory {account.home} of `{account.name}` does not exist")
 		problem = reader.stays_inside_home(account, state)
 		if problem is not None:
 			raise RefusedError(f"refused: {problem}; root would write through it")
-		setting = reader.key_file_setting(account.name)
+		setting = state.key_setting
 		if setting is not None and not setting.uses_default_files:
 			raise RefusedError(f"sshd reads {setting.shown()} for `{account.name}`, not ~/{SSH_DIR}/{KEY_FILE}; edit that file by hand")
 		self.__key_setting = setting
@@ -308,7 +308,8 @@ class UserSshKeysTask(SysadminTask):
 			notes.append(f"{state.account.ssh_dir} does not exist and is created (700, owner {state.account.name})")
 		if self.__selinux:
 			notes.append("SELinux enforces: restorecon -R relabels the .ssh folder afterwards")
-		notes += ["Command: " + self.__shown(command, {self.__key.text: fingerprint}) for command in step.commands()]
+		for command in step.commands():
+			ctx.out("Command: " + self.__shown(command, {self.__key.text: fingerprint}))
 		return KeysPlan([step], notes=notes, danger=False)
 
 	def __plan_remove(self, ctx: TaskContext, reader: HostReader, state: AccountState) -> Plan:
@@ -322,10 +323,11 @@ class UserSshKeysTask(SysadminTask):
 			ctx.out(f"Key to remove: line {line.number}, {line.fingerprint.describe()}")
 		step = RemoveKeyStep(state, chosen, self.__stamp, reader, own=own)
 		shown = {line.text: line.fingerprint for line in chosen}
-		notes = ["Command: " + self.__shown(command, shown) for command in step.commands()]
-		notes.append("Every line equal to a chosen one is removed; the backup next to the file restores them")
+		for command in step.commands():
+			ctx.out("Command: " + self.__shown(command, shown))
+		notes = ["Every line equal to a chosen one is removed; a backup of the file is kept"]
 		if step.own:
-			notes.append(f"{account.name} is the login user of this tab: the key in use may be the one removed, so a typed confirmation follows")
+			notes.append(f"{account.name} is this tab's login: the key in use may be removed")
 		return KeysPlan([step], notes=notes, danger=True)
 
 	def __chosen_lines(self, ctx: TaskContext, reader: HostReader, account: Account) -> list[KeyLine]:

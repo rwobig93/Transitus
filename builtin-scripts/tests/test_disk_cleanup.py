@@ -369,6 +369,34 @@ class DryRunTests(DiskCleanupCase):
 		self.assertIn("Old kernels would remove 2 packages: linux-headers-6.1.0-16-amd64, linux-image-6.1.0-16-amd64", result.log)
 
 
+class CommandCountTests(DiskCleanupCase):
+	"""The commands typed before the checklist: the host is read in two batches, the allowlisted folders are resolved once, and the
+	dialog carries the steps, not the commands."""
+
+	def before_checklist(self, distro: str) -> list[str]:
+		result = self.run_task(distro, ())
+		commands: list[str] = []
+		for event in result.harness.log.events:
+			if event.kind == "prompt" and event.dialog == "checklist":
+				break
+			if event.kind == "run":
+				commands.append(event.text)
+		return commands
+
+	def test_the_reads_before_the_checklist_are_batched(self) -> None:
+		commands = self.before_checklist("rhel9")
+		self.assertEqual(len([command for command in commands if "transitus-batch" in command]), 2, "\n".join(commands))
+		self.assertEqual(len([command for command in commands if "/tmp /var/tmp /var/cache/dnf" in command]), 1, "the fixed folders are resolved once")
+		self.assertLessEqual(len(commands), 20, "\n".join(commands))
+
+	def test_the_confirmation_dialog_holds_steps_only(self) -> None:
+		result = self.run_task("rhel9", ["temp", "rotated_logs"])
+		(dialog,) = [prompt.text for prompt in result.harness.ui.prompts if prompt.dialog == "confirm"]
+		self.assertNotIn("find -P", dialog)
+		self.assertEqual(dialog.splitlines()[0], "Planned changes:")
+		self.assertLessEqual(len(dialog.splitlines()), 4, dialog)
+
+
 class ApplyTests(DiskCleanupCase):
 	def test_the_temp_area_deletes_files_first_then_empty_folders_per_root(self) -> None:
 		result = self.run_task("rhel9", ["temp"])

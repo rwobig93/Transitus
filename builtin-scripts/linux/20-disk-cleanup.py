@@ -59,6 +59,7 @@ Safety rules: deletion roots come from a hard-coded allowlist (plus the login us
 # region Imports
 
 # Python native packages
+import contextlib
 import re
 import sys
 from abc import ABC, abstractmethod
@@ -68,9 +69,12 @@ from typing import ClassVar
 
 # Local packages
 from transitus_sysadmin import (
+	BatchOutput,
+	BatchRead,
 	CancelledError,
 	Choice,
 	Command,
+	CommandResult,
 	DistroFamily,
 	PackageManager,
 	ParamSpec,
@@ -224,6 +228,8 @@ class RootPolicy:
 class CleanupEnv:
 	"""The parameters, the host facts and the helpers every area shares: policy-checked roots, measuring numbers, free space."""
 
+	FREE = Command.argv("df", "-B1", "--output=avail", "/", mutates=False)
+
 	def __init__(self, ctx: TaskContext) -> None:
 		self.ctx = ctx
 		self.policy = RootPolicy()
@@ -234,6 +240,44 @@ class CleanupEnv:
 		self.journal_keep = JournalSettings.size(params.text("journal_keep") or DEFAULT_JOURNAL_KEEP)
 		self.journal_time = JournalSettings.time(params.text("journal_time") or DEFAULT_JOURNAL_TIME)
 		self.refusals: list[str] = []
+		self.__reads: list[BatchOutput] = []
+		self.__resolved: dict[str, str] = {}
+		self.__free_before: int | None = None
+
+	def prefetch(self, fixed_roots: Sequence[str]) -> None:
+		"""Reads what the areas need before they measure, in one batch without root and one with: the user database, the free space, whether
+		`lsof` exists, the resolved allowlisted folders, the journal size and the core dump list."""
+		ctx = self.ctx
+		checked = list(dict.fromkeys(self.policy.check(root) for root in fixed_roots))
+		plain = BatchRead().add("passwd", Command.argv("getent", "passwd", mutates=False)).add("free", self.FREE).add("lsof-tool", Command.tool_probe("lsof"))
+		with contextlib.suppress(ValidationError):
+			plain.add("passwd-user", Command.argv("getent", "passwd", Validators.username(ctx.facts.user), mutates=False))
+		privileged = BatchRead(needs_root=True)
+		if checked:
+			privileged.add("realpath", self.__realpath(checked, as_root=True))
+		if ctx.facts.has("systemctl"):
+			privileged.add("journal", Journal.USAGE)
+		privileged.add("coredumps", Command.argv("coredumpctl", "list", "--no-pager", mutates=False, needs_root=True))
+		self.__reads = [plain.run(ctx), privileged.run(ctx)]
+		if checked:
+			realpath = self.prefetched("realpath")
+			if realpath is None or not realpath.ok:
+				raise StepFailedError(f"checking the folders failed (exit {realpath.exit_code if realpath is not None else 'none'})")
+			self.__resolved = self.__parse_resolved(realpath.output, checked)
+
+	def prefetched(self, name: str) -> CommandResult | None:
+		"""What a part of the up-front batches printed, None when it was not read."""
+		return next((result for output in self.__reads if (result := output.get(name)) is not None), None)
+
+	def free_before(self) -> int:
+		"""The space available on `/` as the up-front read saw it."""
+		if self.__free_before is None:
+			result = self.prefetched("free")
+			value = Numbers.last(result.output) if result is not None and result.ok else None
+			if value is None:
+				raise StepFailedError(f"measuring with `df` failed (exit {result.exit_code if result is not None else 'none'})")
+			self.__free_before = value
+		return self.__free_before
 
 	def number(self, command: Command) -> int:
 		"""The number a measuring command prints; a command that fails or prints none stops the run."""
@@ -245,7 +289,20 @@ class CleanupEnv:
 
 	def free_bytes(self) -> int:
 		"""What `df` reports as available on `/`."""
-		return self.number(Command.argv("df", "-B1", "--output=avail", "/", mutates=False))
+		return self.number(self.FREE)
+
+	@staticmethod
+	def __realpath(roots: Sequence[str], *, as_root: bool) -> Command:
+		return Command.sh('for r in "$@"; do printf \'%s %s\\n\' "$r" "$(realpath -e -- "$r" 2>/dev/null)"; done', *roots, mutates=False, needs_root=as_root)
+
+	@staticmethod
+	def __parse_resolved(output: str, names: Sequence[str]) -> dict[str, str]:
+		resolved: dict[str, str] = {}
+		for line in output.splitlines():
+			name, _, target = line.strip().partition(" ")
+			if name in names:
+				resolved[name] = target.strip()
+		return resolved
 
 	def verified_roots(self, roots: Sequence[str], *, as_root: bool = True) -> list[str]:
 		"""The roots that exist and resolve to themselves; a root that resolves elsewhere (a symlink) is dropped and noted. A root the
@@ -253,14 +310,13 @@ class CleanupEnv:
 		checked = [self.policy.check(root) for root in roots]
 		if not checked:
 			return []
-		result = self.ctx.run(Command.sh('for r in "$@"; do printf \'%s %s\\n\' "$r" "$(realpath -e -- "$r" 2>/dev/null)"; done', *checked, mutates=False, needs_root=as_root))
-		if not result.ok:
-			raise StepFailedError(f"checking the folders failed (exit {result.exit_code})")
-		resolved: dict[str, str] = {}
-		for line in result.output.splitlines():
-			name, _, target = line.strip().partition(" ")
-			if name in checked:
-				resolved[name] = target.strip()
+		resolved = {root: self.__resolved[root] for root in checked if root in self.__resolved}
+		unknown = [root for root in checked if root not in resolved]
+		if unknown:
+			result = self.ctx.run(self.__realpath(unknown, as_root=as_root))
+			if not result.ok:
+				raise StepFailedError(f"checking the folders failed (exit {result.exit_code})")
+			resolved.update(self.__parse_resolved(result.output, unknown))
 		good: list[str] = []
 		for root in checked:
 			target = resolved.get(root, "")
@@ -368,6 +424,10 @@ class Area(ABC):
 	def empty(self) -> bool:
 		return self.size == 0
 
+	def fixed_roots(self) -> list[str]:
+		"""The allowlisted folders this area cleans, resolved together with the other areas' before any area measures."""
+		return []
+
 	def label(self) -> str:
 		return f"{self.title} ({SizeFormatter.format(self.size)})" if self.size is not None else self.title
 
@@ -444,6 +504,9 @@ class TempFiles(FindArea):
 	def candidate_roots(self) -> list[str]:
 		return ["/tmp", "/var/tmp"]
 
+	def fixed_roots(self) -> list[str]:
+		return self.candidate_roots()
+
 	def make_sets(self, roots: list[str]) -> list[CleanSet]:
 		sets: list[CleanSet] = []
 		ages: list[str] = []
@@ -479,6 +542,9 @@ class PackageCaches(Area):
 	def __init__(self, env: CleanupEnv) -> None:
 		super().__init__(env)
 		self.roots: list[str] = []
+
+	def fixed_roots(self) -> list[str]:
+		return list(self.ROOTS.get(self.env.ctx.facts.family, ()))
 
 	def prepare(self) -> None:
 		facts = self.env.ctx.facts
@@ -520,27 +586,28 @@ class Journal(Area):
 	key = "journal"
 	title = "Journal"
 	default_on = True
+	USAGE = Command.argv("journalctl", "--disk-usage", mutates=False, needs_root=True)
 
 	def prepare(self) -> None:
 		env = self.env
 		if not env.ctx.facts.has("systemctl"):
 			self.skip("this host does not run systemd")
 			return
-		self.size = self.__usage()
+		self.size = self.__usage(env.prefetched("journal"))
 		if self.size is None:
 			self.skip("`journalctl --disk-usage` gave no answer")
 			return
 		self.detail = f"Archived journal files beyond {env.journal_keep} or {env.journal_time}; the active files stay"
 
 	def remeasure(self) -> int | None:
-		size = self.__usage()
+		size = self.__usage(self.env.ctx.run(self.USAGE))
 		if size is None:
 			raise StepFailedError("`journalctl --disk-usage` gave no answer")
 		return size
 
-	def __usage(self) -> int | None:
-		result = self.env.ctx.run(Command.argv("journalctl", "--disk-usage", mutates=False, needs_root=True))
-		match = JOURNAL_USAGE.search(result.output) if result.ok else None
+	@staticmethod
+	def __usage(result: CommandResult | None) -> int | None:
+		match = JOURNAL_USAGE.search(result.output) if result is not None and result.ok else None
 		return SizeParser.parse(match.group("size")) if match is not None else None
 
 	def empty(self) -> bool:
@@ -550,7 +617,7 @@ class Journal(Area):
 		return f"vacuums archived files to at most {self.env.journal_keep} and {self.env.journal_time}"
 
 	def preview(self) -> list[Command]:
-		return [Command.argv("journalctl", "--disk-usage", mutates=False, needs_root=True)]
+		return [self.USAGE]
 
 	def apply(self) -> list[Command]:
 		return [Command.argv("journalctl", f"--vacuum-size={self.env.journal_keep}", f"--vacuum-time={self.env.journal_time}", mutates=True, needs_root=True)]
@@ -563,6 +630,9 @@ class RotatedLogs(FindArea):
 
 	def candidate_roots(self) -> list[str]:
 		return ["/var/log"]
+
+	def fixed_roots(self) -> list[str]:
+		return self.candidate_roots()
 
 	def make_sets(self, roots: list[str]) -> list[CleanSet]:
 		days = self.env.log_days
@@ -766,10 +836,13 @@ class CoreDumps(FindArea):
 	def candidate_roots(self) -> list[str]:
 		return ["/var/lib/systemd/coredump", "/var/crash"]
 
+	def fixed_roots(self) -> list[str]:
+		return self.candidate_roots()
+
 	def make_sets(self, roots: list[str]) -> list[CleanSet]:
 		self.detail = "Crash dumps in " + ", ".join(roots) + "; coredumpctl has no delete command, so the files are deleted directly"
-		listed = self.env.ctx.run(Command.argv("coredumpctl", "list", "--no-pager", mutates=False, needs_root=True))
-		dumps = sum(1 for line in listed.output.splitlines() if DUMP_LINE.match(line.strip()))
+		listed = self.env.prefetched("coredumps")
+		dumps = sum(1 for line in listed.output.splitlines() if DUMP_LINE.match(line.strip())) if listed is not None else 0
 		if dumps:
 			self.detail += f" ({dumps} recorded)"
 		return [CleanSet(FindExpression(tuple(roots), ("-mindepth", "1", "-type", "f")))]
@@ -791,9 +864,9 @@ class UserCaches(FindArea):
 		except ValidationError:
 			self.skip("the login user name is not a plain name")
 			return []
-		passwd = self.env.ctx.run(Command.argv("getent", "passwd", user, mutates=False))
-		entry = next((line.split(":") for line in passwd.output.splitlines() if line.startswith(f"{user}:")), None)
-		if not passwd.ok or entry is None or len(entry) < 6:
+		passwd = self.env.prefetched("passwd-user")
+		entry = next((line.split(":") for line in passwd.output.splitlines() if line.startswith(f"{user}:")), None) if passwd is not None else None
+		if passwd is None or not passwd.ok or entry is None or len(entry) < 6:
 			self.skip(f"`getent passwd {user}` gave no home folder")
 			return []
 		home = entry[5]
@@ -824,8 +897,8 @@ class OtherUserCaches(FindArea):
 
 	def candidate_roots(self) -> list[str]:
 		env = self.env
-		passwd = env.ctx.run(Command.argv("getent", "passwd", mutates=False))
-		if not passwd.ok:
+		passwd = env.prefetched("passwd")
+		if passwd is None or not passwd.ok:
 			self.skip("`getent passwd` failed")
 			return []
 		candidates: dict[str, str] = {}
@@ -1026,7 +1099,8 @@ class OpenFiles:
 
 	def scan(self) -> None:
 		ctx = self.env.ctx
-		if not ctx.run(Command.tool_probe("lsof")).ok:
+		tool = self.env.prefetched("lsof-tool")
+		if not (tool.ok if tool is not None else ctx.run(Command.tool_probe("lsof")).ok):
 			self.available = False
 			self.holders = []
 			return
@@ -1115,10 +1189,12 @@ class DiskCleanupTask(SysadminTask):
 		env = CleanupEnv(ctx)
 		self.__env = env
 		self.__areas = [area_type(env) for area_type in AREAS]
+		ctx.progress(None, "Reading the host")
+		env.prefetch([root for area in self.__areas for root in area.fixed_roots()])
 		for index, area in enumerate(self.__areas, start=1):
 			ctx.progress(index / len(self.__areas), f"Measuring {area.title} ({index} of {len(self.__areas)})")
 			area.prepare()
-		self.__free_before = env.free_bytes()
+		self.__free_before = env.free_before()
 		ctx.progress(None, "Looking for deleted files that are still open")
 		open_files = OpenFiles(env)
 		open_files.scan()
@@ -1136,8 +1212,7 @@ class DiskCleanupTask(SysadminTask):
 		if not offered:
 			return CleanupPlan([], notes=notes)
 		options = [area.choice() for area in self.__areas]
-		text = "Tick what to clean. The sizes were measured just now; nothing is deleted before you confirm the plan. Greyed-out areas are not available here; each says why."
-		answer = ctx.ui.checklist(text, options, title=self.title)
+		answer = ctx.ui.checklist("Tick the areas to clean", options, title=self.title)
 		if answer is None:
 			raise CancelledError("the area dialog was closed")
 		chosen = [area for area in offered if area.key in answer]
@@ -1149,10 +1224,13 @@ class DiskCleanupTask(SysadminTask):
 			chosen.remove(orphans)
 			notes.append("Old kernels and orphan packages are removed by the same `apt-get autoremove --purge`, which runs once")
 		self.__chosen = chosen
-		plan = CleanupPlan([AreaStep(area) for area in chosen], notes=notes)
+		# The dialog carries the steps and the packages to remove; the exact commands and what was left out go to the run log.
+		for note in notes:
+			ctx.out(f"Note: {note}")
+		plan = CleanupPlan([AreaStep(area) for area in chosen])
 		for area in chosen:
 			for command in area.apply():
-				plan.note(f"{area.title}: {command.display()}")
+				ctx.out(f"Note: {area.title}: {command.display()}")
 			if isinstance(area, OldKernels) and ctx.facts.family is DistroFamily.DEBIAN:
 				plan.note("apt-get autoremove --purge removes every unused package it lists, not only kernels")
 			for listed in (area, area.absorbed):

@@ -41,7 +41,7 @@ use super::state::{CancelOutcome, SaveOutcome, Tab};
 use super::store::{EditorError, EditorStore, SessionInfo};
 use super::windows::{EditorWindows, WindowEditor};
 use super::{
-    Credentials, EditorIds, FieldPolicy, HostProbe, Message, PADDING, SectionId, Updated, general,
+    Credentials, EditorIds, FieldPolicy, HostProbe, Message, PADDING, Updated, general,
     protocol_tabs, sectioned, tags_tab,
 };
 use crate::dialogs::popup;
@@ -542,9 +542,7 @@ fn bulk_tab<'a>(
     match tab {
         Tab::General => general::view(fields, state.context(), state.jump_filter(), ids, None),
         Tab::Protocol(_) => protocol_tabs::view(fields, state.scratch(), state.context()),
-        Tab::Tags => fields.section(SectionId::Tags, || {
-            tags_tab::bulk_view(fields, state.form(), &state.context().known_tags)
-        }),
+        Tab::Tags => tags_tab::bulk_view(fields, state.form(), &state.context().known_tags),
     }
 }
 

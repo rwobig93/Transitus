@@ -50,7 +50,7 @@ impl Tab {
 
     /// The tab that holds `field` for a session of `kind`.
     pub fn of_field(field: FieldId, kind: ProtocolKind) -> Self {
-        SectionId::of_field(field).tab(kind)
+        SectionId::of_field(field).map_or(Self::Tags, |section| section.tab(kind))
     }
 
     /// The tab of `kind`'s own settings; a protocol without one has none.
@@ -475,7 +475,9 @@ impl EditorState {
             self.chrome.tab = Tab::of_field(first.field, self.form.kind());
         }
         for error in errors {
-            self.chrome.open_section(SectionId::of_field(error.field));
+            if let Some(section) = SectionId::of_field(error.field) {
+                self.chrome.open_section(section);
+            }
         }
     }
 }

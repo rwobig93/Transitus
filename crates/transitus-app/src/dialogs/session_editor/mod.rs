@@ -1270,9 +1270,7 @@ fn editor_tab<'a>(
             }
         }
         Tab::Protocol(_) => protocol_tabs::view(fields, state.form(), state.context()),
-        Tab::Tags => fields.section(SectionId::Tags, || {
-            tags_tab::view(fields, state.form(), &state.context().known_tags)
-        }),
+        Tab::Tags => tags_tab::view(fields, state.form(), &state.context().known_tags),
     }
 }
 

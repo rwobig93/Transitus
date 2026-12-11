@@ -216,7 +216,9 @@ impl BulkState {
             };
         }
         for error in errors {
-            self.chrome.open_section(SectionId::of_field(error.field));
+            if let Some(section) = SectionId::of_field(error.field) {
+                self.chrome.open_section(section);
+            }
         }
     }
 }

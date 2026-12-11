@@ -1759,4 +1759,3 @@ pub const EDITOR_SECTION_GATEWAY: &str = "RD Gateway";
 pub const EDITOR_SECTION_CLIPBOARD: &str = "Clipboard";
 pub const EDITOR_SECTION_PORT: &str = "Port";
 pub const EDITOR_SECTION_SECURITY_TRANSFER: &str = "Security and transfer";
-pub const EDITOR_SECTION_TAGS: &str = "Tags";

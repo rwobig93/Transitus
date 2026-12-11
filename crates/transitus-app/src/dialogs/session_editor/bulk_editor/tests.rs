@@ -14,6 +14,7 @@ use super::super::form::{Edit, ErrorKind, FieldId};
 use super::super::protocol_tabs::{
     DriveProblem, ProtocolEdit, ProtocolKind, RdpEdit, SshEdit, blank_config,
 };
+use super::super::sections::SectionId;
 use super::super::ssh_forwarding::ForwardingEdit;
 use super::super::store::test_support::{delete_session, folder, ssh_session, store_with};
 use super::super::terminal::TerminalEdit;

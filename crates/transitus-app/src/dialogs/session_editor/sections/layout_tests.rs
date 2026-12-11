@@ -101,8 +101,11 @@ fn editors(kind: ProtocolKind) -> Vec<EditorState> {
     variants.iter().map(|edits| editor(kind, edits)).collect()
 }
 
+/// A drawn row: its field, tab and section (None for rows drawn straight on the tab).
+type DrawnRow = (FieldId, Tab, Option<SectionId>);
+
 /// The sections each tab of `state` draws, in order, and the tab and section of every row.
-fn drawn(state: &EditorState) -> (Vec<SectionId>, Vec<(FieldId, Tab, SectionId)>) {
+fn drawn(state: &EditorState) -> (Vec<SectionId>, Vec<DrawnRow>) {
     let ids = EditorIds::default();
     let mut sections = Vec::new();
     let mut rows = Vec::new();
@@ -111,12 +114,16 @@ fn drawn(state: &EditorState) -> (Vec<SectionId>, Vec<(FieldId, Tab, SectionId)>
         let layout = Layout::of(editor_tab(state, &fields, &ids, tab, Some(state.notes())));
         sections.extend(layout.sections.iter().map(|(id, _)| *id));
         for (field, bounds) in &layout.rows {
-            let [section] = layout.holding(*bounds)[..] else {
-                panic!(
-                    "{:?}: {field:?} is in {:?}",
-                    state.form().kind(),
-                    layout.holding(*bounds)
-                );
+            let section = match layout.holding(*bounds)[..] {
+                [] => None,
+                [section] => Some(section),
+                _ => {
+                    panic!(
+                        "{:?}: {field:?} is in {:?}",
+                        state.form().kind(),
+                        layout.holding(*bounds)
+                    );
+                }
             };
             rows.push((*field, tab, section));
         }
@@ -127,7 +134,7 @@ fn drawn(state: &EditorState) -> (Vec<SectionId>, Vec<(FieldId, Tab, SectionId)>
 #[test]
 fn every_row_is_drawn_in_the_one_section_and_tab_its_field_maps_to() {
     for kind in ProtocolKind::ALL {
-        let mut placed: HashMap<FieldId, HashSet<SectionId>> = HashMap::new();
+        let mut placed: HashMap<FieldId, HashSet<Option<SectionId>>> = HashMap::new();
         for state in editors(kind) {
             for (field, tab, section) in drawn(&state).1 {
                 assert_eq!(tab, Tab::of_field(field, kind), "{kind:?} {field:?}");
@@ -138,7 +145,7 @@ fn every_row_is_drawn_in_the_one_section_and_tab_its_field_maps_to() {
             let expected = SectionId::of_field(field);
             assert_eq!(places, HashSet::from([expected]), "{kind:?} {field:?}");
             assert!(
-                sections(kind).contains(&expected),
+                expected.is_none_or(|section| sections(kind).contains(&section)),
                 "{kind:?} draws {field:?}, but its registry has no {expected:?}"
             );
         }
@@ -187,13 +194,16 @@ fn every_field_maps_to_one_section_of_the_registry_of_each_protocol_that_draws_i
             .filter(|id| {
                 fields
                     .iter()
-                    .any(|field| SectionId::of_field(*field) == *id)
+                    .any(|field| SectionId::of_field(*field) == Some(*id))
             })
             .collect();
-        for field in &fields {
+        for field in fields
+            .iter()
+            .filter(|field| SectionId::of_field(**field).is_some())
+        {
             let owners = sections(kind)
                 .iter()
-                .filter(|id| SectionId::of_field(*field) == **id)
+                .filter(|id| SectionId::of_field(*field) == Some(**id))
                 .count();
             assert_eq!(owners, 1, "{kind:?} {field:?}");
         }
@@ -205,6 +215,21 @@ fn every_field_maps_to_one_section_of_the_registry_of_each_protocol_that_draws_i
             );
         }
     }
+}
+
+#[test]
+fn the_tags_tab_draws_its_rows_without_a_section() {
+    let state = editor(ProtocolKind::Ssh, &[]);
+    let fields = FieldView::new(state.form(), &[]);
+    let layout = Layout::of(editor_tab(
+        &state,
+        &fields,
+        &EditorIds::default(),
+        Tab::Tags,
+        Some(state.notes()),
+    ));
+    assert!(layout.sections.is_empty());
+    assert!(layout.rows.iter().any(|(field, _)| *field == FieldId::Tags));
 }
 
 #[test]

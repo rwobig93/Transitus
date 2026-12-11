@@ -55,11 +55,10 @@ pub enum SectionId {
     Clipboard,
     Port,
     SecurityTransfer,
-    Tags,
 }
 
 impl SectionId {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 23] = [
         Self::General,
         Self::Jump,
         Self::Appearance,
@@ -83,7 +82,6 @@ impl SectionId {
         Self::Clipboard,
         Self::Port,
         Self::SecurityTransfer,
-        Self::Tags,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -111,7 +109,6 @@ impl SectionId {
             Self::Clipboard => strings::EDITOR_SECTION_CLIPBOARD,
             Self::Port => strings::EDITOR_SECTION_PORT,
             Self::SecurityTransfer => strings::EDITOR_SECTION_SECURITY_TRANSFER,
-            Self::Tags => strings::EDITOR_SECTION_TAGS,
         }
     }
 
@@ -134,15 +131,15 @@ impl SectionId {
             | Self::Terminal
             | Self::Notes
             | Self::Scripts => Tab::General,
-            Self::Tags => Tab::Tags,
             _ => Tab::protocol(kind).unwrap_or(Tab::General),
         }
     }
 
     /// The section that draws the row of `field`, whatever the protocol: a protocol has the
-    /// field only when its registry ([`sections`]) lists that section.
-    pub const fn of_field(field: FieldId) -> Self {
-        match field {
+    /// field only when its registry ([`sections`]) lists that section. The Tags row
+    /// sits directly on its tab, in no section.
+    pub const fn of_field(field: FieldId) -> Option<Self> {
+        Some(match field {
             FieldId::Name
             | FieldId::Description
             | FieldId::Accent
@@ -183,7 +180,6 @@ impl SectionId {
             | FieldId::TerminalScriptsRead
             | FieldId::TelnetTerminalType => Self::Terminal,
             FieldId::Notes => Self::Notes,
-            FieldId::Tags => Self::Tags,
             FieldId::ConnectTimeout | FieldId::ConnectAttempts => Self::Attempts,
             FieldId::SshUsername | FieldId::SshAuthMethod | FieldId::SshSmartCardKey => {
                 Self::Authentication
@@ -232,13 +228,14 @@ impl SectionId {
             FieldId::FtpSecurity | FieldId::FtpUsername | FieldId::FtpPassive => {
                 Self::SecurityTransfer
             }
-        }
+            FieldId::Tags => return None,
+        })
     }
 }
 
 /// The sections of an editor for a session of `kind`, in the order they are shown: the General
-/// tab's, then those of the protocol's tab, then Tags. A section none of whose rows apply (the
-/// notes of a bulk edit, the scripts while none are offered) is left out of the view.
+/// tab's, then those of the protocol's tab; the Tags tab has no section. A section none of whose rows
+/// apply (the notes of a bulk edit, the scripts while none are offered) is left out of the view.
 #[cfg(test)]
 pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
     use SectionId::*;
@@ -257,7 +254,6 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             PortKnocking,
             Forwarding,
             FileTransfer,
-            Tags,
         ],
         ProtocolKind::Sftp | ProtocolKind::Scp => &[
             General,
@@ -270,7 +266,6 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             Algorithms,
             Kerberos,
             PortKnocking,
-            Tags,
         ],
         ProtocolKind::Rdp => &[
             General,
@@ -286,16 +281,15 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             Performance,
             ActionBar,
             Gateway,
-            Tags,
         ],
         ProtocolKind::Vnc => &[
             General, Jump, Appearance, Notes, Scripts, Attempts, Security, Display, Clipboard,
-            ActionBar, Tags,
+            ActionBar,
         ],
         ProtocolKind::Telnet => &[
-            General, Jump, Appearance, Terminal, Notes, Scripts, Attempts, Tags,
+            General, Jump, Appearance, Terminal, Notes, Scripts, Attempts,
         ],
-        ProtocolKind::Serial => &[General, Appearance, Terminal, Notes, Scripts, Port, Tags],
+        ProtocolKind::Serial => &[General, Appearance, Terminal, Notes, Scripts, Port],
         ProtocolKind::Ftp => &[
             General,
             Jump,
@@ -304,9 +298,8 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             Scripts,
             Attempts,
             SecurityTransfer,
-            Tags,
         ],
-        ProtocolKind::LocalShell => &[General, Appearance, Terminal, Notes, Scripts, Tags],
+        ProtocolKind::LocalShell => &[General, Appearance, Terminal, Notes, Scripts],
     }
 }
 
@@ -315,11 +308,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_registry_starts_with_general_ends_with_tags_and_repeats_nothing() {
+    fn every_registry_starts_with_general_and_repeats_nothing() {
         for kind in ProtocolKind::ALL {
             let list = sections(kind);
             assert_eq!(list.first(), Some(&SectionId::General), "{kind:?}");
-            assert_eq!(list.last(), Some(&SectionId::Tags), "{kind:?}");
             let unique: HashSet<_> = list.iter().collect();
             assert_eq!(unique.len(), list.len(), "{kind:?}");
         }

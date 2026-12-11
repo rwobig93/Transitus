@@ -272,7 +272,10 @@ impl KeyMappingEditor {
             key_check(chord.shift)
                 .label(strings::KEY_MAPPING_SHIFT)
                 .on_toggle(move |on| Edit::Shift(index, on)),
-            text(chord.to_string()).font(MONO_FONT),
+            rule::vertical(1),
+            text(chord.to_string())
+                .font(MONO_FONT)
+                .style(crate::theme::secondary_text),
             space::horizontal(),
             ButtonKind::Danger
                 .button(strings::KEY_MAPPING_REMOVE)

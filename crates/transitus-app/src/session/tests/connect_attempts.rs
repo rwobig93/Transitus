@@ -16,6 +16,7 @@ use super::{
     system_harness,
 };
 use crate::panels::session_tree::QuickProtocol;
+use crate::session::Sessions;
 use crate::session::failure_cause::FailureCause;
 use crate::session::prompt::PromptHub;
 use crate::session::test_support::{ClosedPort, bounded};
@@ -23,24 +24,31 @@ use crate::strings;
 use crate::widgets::failure_panel::FailureReason;
 use crate::workspace::SessionOverlay;
 
-/// Pumps `tab` until it is disconnected, collecting the labels its connecting view showed (cut
-/// at the clock's tenths, so each attempt and limit is one entry).
+/// Records the connecting view `tab` shows now, if any, cut at the clock's tenths so each
+/// attempt and limit is one entry.
+fn record_label(sessions: &mut Sessions, tab: TabId, labels: &mut BTreeSet<String>) {
+    let now = Instant::now();
+    sessions.sync_connect_clocks(now, |_| false);
+    if let Some(SessionOverlay::Connecting {
+        clock: Some(clock), ..
+    }) = sessions.tab_overlay(tab)
+    {
+        let label = clock.label(now);
+        let words = label.split(" - ").next().unwrap_or_default().to_owned();
+        let limit = label.rsplit(" / ").next().filter(|_| label.contains(" / "));
+        labels.insert(format!("{words} / {}", limit.unwrap_or("-")));
+    }
+}
+
+/// Pumps `tab` until it is disconnected, collecting the labels its connecting view showed after
+/// every event (a stalled test thread takes several events in one pump, which must not hide a
+/// pause).
 async fn labels_until_down(h: &mut Harness, tab: TabId) -> BTreeSet<String> {
     let mut labels = BTreeSet::new();
     bounded(async {
         loop {
-            h.pump();
-            let now = Instant::now();
-            h.sessions.sync_connect_clocks(now, |_| false);
-            if let Some(SessionOverlay::Connecting {
-                clock: Some(clock), ..
-            }) = h.sessions.tab_overlay(tab)
-            {
-                let label = clock.label(now);
-                let words = label.split(" - ").next().unwrap_or_default().to_owned();
-                let limit = label.rsplit(" / ").next().filter(|_| label.contains(" / "));
-                labels.insert(format!("{words} / {}", limit.unwrap_or("-")));
-            }
+            h.pump_each(|sessions| record_label(sessions, tab, &mut labels));
+            record_label(&mut h.sessions, tab, &mut labels);
             if state(h, tab).is_disconnected() {
                 return;
             }

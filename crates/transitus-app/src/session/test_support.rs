@@ -1317,6 +1317,12 @@ impl Harness {
 
     /// Delivers every pump event that is ready (and answers prompts); returns how many.
     pub fn pump(&mut self) -> usize {
+        self.pump_each(|_| {})
+    }
+
+    /// [`pump`](Self::pump), calling `after_each` once the sessions have taken each event, so a
+    /// caller sees every state a burst of events passes through.
+    pub fn pump_each(&mut self, mut after_each: impl FnMut(&mut Sessions)) -> usize {
         self.answer_prompts();
         let events = self.sessions.take_ready_pump_events();
         let count = events.len();
@@ -1324,6 +1330,7 @@ impl Harness {
             let _ = self
                 .sessions
                 .update(message, &self.effective, &self.locked, &mut self.windows);
+            after_each(&mut self.sessions);
         }
         count
     }

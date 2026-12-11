@@ -1216,10 +1216,12 @@ pub const SSH_ORDER_NOTE: &str =
     "Algorithms are offered to the server in list order; the first one it supports is used";
 pub const SSH_MOVE_UP: &str = "Up";
 pub const SSH_MOVE_DOWN: &str = "Down";
+pub const SSH_MOVE_UP_HINT: &str = "Move up";
+pub const SSH_MOVE_DOWN_HINT: &str = "Move down";
 pub const SSH_REMOVE: &str = "Remove";
 pub const SSH_ADD_PLACEHOLDER: &str = "Add an algorithm";
 pub const SSH_LIST_EMPTY: &str = "This list is empty; add at least one algorithm";
-pub const SSH_REORDER_NOTE: &str = "Ticked algorithms come first, in the order they are offered: drag a row by its handle or use Up and Down to change it";
+pub const SSH_REORDER_NOTE: &str = "Ticked algorithms come first, in the order they are offered: drag a row by its handle or use its move up and move down buttons to change it";
 pub const SSH_NONE_TICKED: &str = "Nothing is ticked; tick at least one algorithm";
 pub const SSH_LEGACY_TAG: &str = "legacy";
 pub const SSH_COMPRESSION: &str = "Compression";

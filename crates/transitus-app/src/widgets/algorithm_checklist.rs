@@ -27,9 +27,10 @@ use transitus_ssh::algorithms::{
 
 use crate::strings;
 use crate::style;
+use crate::widgets::icon::Icon;
 use crate::widgets::key_check::key_check;
 use crate::widgets::keyed_rows::keyed_rows;
-use crate::widgets::named_button::tip;
+use crate::widgets::named_button::{named_icon, tip};
 use crate::widgets::resize_grip::{HANDLE_WIDTH, drag_handle};
 use crate::widgets::ui::ButtonKind;
 
@@ -439,12 +440,12 @@ fn ticked_row<'a>(
     line(row![
         handle,
         check(&row, true, editable, look.allow_legacy),
-        ButtonKind::Secondary
-            .compact(strings::SSH_MOVE_UP)
-            .on_press_maybe(up),
-        ButtonKind::Secondary
-            .compact(strings::SSH_MOVE_DOWN)
-            .on_press_maybe(down),
+        named_icon(Icon::ChevronUp, strings::SSH_MOVE_UP_HINT, up)
+            .padding(2.0)
+            .position(Position::Top),
+        named_icon(Icon::ChevronDown, strings::SSH_MOVE_DOWN_HINT, down)
+            .padding(2.0)
+            .position(Position::Top),
     ])
 }
 

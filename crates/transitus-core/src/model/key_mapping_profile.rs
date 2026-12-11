@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::broadcast::{RawError, SendMode};
+use crate::button_bar::Piece;
 use crate::model::id_type;
 
 id_type!(KeyMappingProfileId, "Unique id of a [`KeyMappingProfile`].");
@@ -220,6 +221,23 @@ impl KeyAction {
             Self::Ignore => Ok(None),
         }
     }
+
+    /// What a send reads as to a person: keys by name and typed text as it is, joined with
+    /// commas (`Esc, b`). `None` for [`Self::Ignore`] and for text that cannot be read.
+    pub fn describe(&self) -> Option<String> {
+        let Self::Send(spec) = self else {
+            return None;
+        };
+        let pieces = SendMode::raw_pieces(spec).ok()?;
+        let parts: Vec<String> = pieces
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => text.into_owned(),
+                Piece::Key(key) => key.label(),
+            })
+            .collect();
+        Some(parts.join(", "))
+    }
 }
 
 /// One entry of a [`KeyMappingProfile`].
@@ -336,5 +354,42 @@ mod tests {
         assert_eq!(send("{key:esc}b"), Ok(Some(b"\x1bb".to_vec())));
         assert_eq!(KeyAction::Ignore.bytes(), Ok(None));
         assert!(send("{key:nope}").is_err());
+    }
+
+    fn described(spec: &str) -> Option<String> {
+        KeyAction::Send(spec.to_owned()).describe()
+    }
+
+    #[test]
+    fn a_send_reads_as_key_names_and_typed_text() {
+        assert_eq!(described("{key:esc}b").as_deref(), Some("Esc, b"));
+        assert_eq!(described("{key:up}").as_deref(), Some("Up"));
+        assert_eq!(described("{key:pagedown}").as_deref(), Some("Page down"));
+        assert_eq!(described("{key:f5}").as_deref(), Some("F5"));
+        assert_eq!(described("{key:return}").as_deref(), Some("Enter"));
+    }
+
+    #[test]
+    fn control_letters_read_as_ctrl_plus_the_capital() {
+        assert_eq!(described("{key:ctrl-p}").as_deref(), Some("Ctrl+P"));
+        assert_eq!(
+            described("{key:ctrl-x}{key:ctrl-c}").as_deref(),
+            Some("Ctrl+X, Ctrl+C")
+        );
+    }
+
+    #[test]
+    fn literal_text_and_doubled_braces_read_as_typed() {
+        assert_eq!(described("hello").as_deref(), Some("hello"));
+        assert_eq!(described("a{{b}}").as_deref(), Some("a{b}"));
+        assert_eq!(described("ls{key:enter}").as_deref(), Some("ls, Enter"));
+        assert_eq!(described("").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn ignore_and_unreadable_text_have_no_description() {
+        assert_eq!(KeyAction::Ignore.describe(), None);
+        assert_eq!(described("{key:nope}"), None);
+        assert_eq!(described("{oops"), None);
     }
 }

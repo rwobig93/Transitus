@@ -113,6 +113,30 @@ impl KeyToken {
             .map(|(_, key)| *key)
     }
 
+    /// The key as a person names it: `Ctrl+C`, `Esc`, `Page up`, `F5`.
+    pub fn label(self) -> String {
+        match self {
+            Self::Ctrl(letter) => format!("Ctrl+{}", letter.to_ascii_uppercase()),
+            Self::Function(number) => format!("F{number}"),
+            Self::Enter => "Enter".to_owned(),
+            Self::Tab => "Tab".to_owned(),
+            Self::Esc => "Esc".to_owned(),
+            Self::Backspace => "Backspace".to_owned(),
+            Self::Delete => "Delete".to_owned(),
+            Self::Insert => "Insert".to_owned(),
+            Self::Space => "Space".to_owned(),
+            Self::Nul => "NUL".to_owned(),
+            Self::Up => "Up".to_owned(),
+            Self::Down => "Down".to_owned(),
+            Self::Right => "Right".to_owned(),
+            Self::Left => "Left".to_owned(),
+            Self::Home => "Home".to_owned(),
+            Self::End => "End".to_owned(),
+            Self::PageUp => "Page up".to_owned(),
+            Self::PageDown => "Page down".to_owned(),
+        }
+    }
+
     /// The bytes a terminal sends for this key.
     pub fn bytes(self) -> Vec<u8> {
         let csi = |tail: &str| [b"\x1b[".as_slice(), tail.as_bytes()].concat();

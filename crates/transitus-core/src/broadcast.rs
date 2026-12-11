@@ -222,7 +222,7 @@ impl SendMode {
         }
     }
 
-    fn raw_pieces(text: &str) -> Result<Vec<Piece<'_>>, RawError> {
+    pub(crate) fn raw_pieces(text: &str) -> Result<Vec<Piece<'_>>, RawError> {
         let position = |at: usize| text[..at].chars().count() + 1;
         let mut pieces = Vec::new();
         let mut run = String::new();

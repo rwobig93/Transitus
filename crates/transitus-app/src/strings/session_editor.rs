@@ -1175,12 +1175,32 @@ pub const KEEPALIVE_SEND_EVERY: &str = "Repeat every (seconds)";
 pub const KEEPALIVE_AFTER_IDLE: &str = "After idle (seconds)";
 
 pub const KEY_MAPPING_NEW_NAME: &str = "New key mapping profile";
-pub const KEY_MAPPING_NOTE: &str = "A bound key sends the text below instead of its usual encoding; a key with no row keeps it. Write the text in the send syntax, for example {key:ctrl-h} or {key:esc}b";
+pub const KEY_MAPPING_NOTE: &str = "Each row replaces what one key sends. Choose the key that is pressed, then what the terminal gets instead; a key with no row keeps its usual encoding. Pick keys from Insert key or type text; the raw {key:ctrl-h} form works too";
 pub const KEY_MAPPING_EMPTY: &str = "No keys are bound, so every key keeps its usual encoding";
 pub const KEY_MAPPING_CTRL: &str = "Ctrl";
 pub const KEY_MAPPING_ALT: &str = "Alt";
 pub const KEY_MAPPING_SHIFT: &str = "Shift";
-pub const KEY_MAPPING_PLACEHOLDER_SEND: &str = "Text to send, for example {key:ctrl-a}";
+pub const KEY_MAPPING_PLACEHOLDER_SEND: &str = "Text to send, or use Insert key";
+pub const KEY_MAPPING_WHEN_PRESSED: &str = "When pressed";
+pub const KEY_MAPPING_SEND: &str = "Send";
+pub const KEY_MAPPING_INSERT_KEY: &str = "Insert key";
+pub const KEY_MAPPING_GROUP_CONTROL: &str = "Control letters";
+pub const KEY_MAPPING_GROUP_NAVIGATION: &str = "Navigation";
+pub const KEY_MAPPING_GROUP_EDITING: &str = "Editing";
+pub const KEY_MAPPING_GROUP_FUNCTION: &str = "Function keys";
+pub const KEY_MAPPING_GROUP_COMMON: &str = "Enter, Tab and Esc";
+pub const KEY_MAPPING_BACKSPACE_DEL: &str = "Backspace (DEL)";
+pub const KEY_MAPPING_BACKSPACE_CTRL_H: &str = "Backspace (^H)";
+pub const KEY_MAPPING_IGNORED: &str = "Nothing is sent";
+
+/// A binding as one line: the key pressed and what it sends instead.
+pub fn key_mapping_line(chord: impl Display, sends: &str) -> String {
+    format!("{chord} -> {sends}")
+}
+
+pub fn key_mapping_preview(sends: &str) -> String {
+    format!("Sends: {sends}")
+}
 pub const KEY_MAPPING_ADD: &str = "Add a binding";
 pub const KEY_MAPPING_REMOVE: &str = "Remove";
 

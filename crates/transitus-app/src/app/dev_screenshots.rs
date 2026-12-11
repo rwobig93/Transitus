@@ -26,6 +26,7 @@ use iced::widget::pane_grid::Axis;
 use iced::{Task, window};
 use transitus_core::model::Session;
 use transitus_core::paths::AppPaths;
+use transitus_core::profiles::builtin_key_mapping;
 use transitus_core::storage::TypedStore;
 use transitus_ssh::sftp::{FsTransferBackend, RemoteFs};
 use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
@@ -276,6 +277,14 @@ impl App {
                 let open = self.screenshot_open_sftp();
                 (Some(self.windows.main_window()), open)
             }
+            Target::KeyMappingBuiltin => {
+                let open = self.screenshot_open_key_mapping(false);
+                (self.profiles_window(), open)
+            }
+            Target::KeyMappingCopy => {
+                let open = self.screenshot_open_key_mapping(true);
+                (self.profiles_window(), open)
+            }
         };
         let window = window.ok_or("the window did not open")?;
         // A capture shows the window the user works in, so it has the keyboard focus.
@@ -354,6 +363,29 @@ impl App {
             ))
         });
         Task::batch([opened.map(AppMessage::Windows), connected])
+    }
+
+    /// Opens the profile editors on the built-in Network Gear key mapping profile, or on an
+    /// unsaved copy of it when `copy` is set.
+    fn screenshot_open_key_mapping(&mut self, copy: bool) -> Task<AppMessage> {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        use crate::dialogs::profile_editors::{Message, ProfileType};
+
+        let Some(id) = builtin_key_mapping::id_of("network-gear") else {
+            return Task::none();
+        };
+        let mut steps = vec![
+            Message::Open(ProfileType::KeyMapping),
+            Message::KeyMapping(ShellMessage::Select(id)),
+        ];
+        if copy {
+            steps.push(Message::KeyMapping(ShellMessage::Duplicate));
+        }
+        Task::batch(
+            steps
+                .into_iter()
+                .map(|message| self.route(AppMessage::ProfileEditors(message))),
+        )
     }
 
     /// Opens the fixture's terminal tabs in the main window, which [`screenshot_reset`] emptied.

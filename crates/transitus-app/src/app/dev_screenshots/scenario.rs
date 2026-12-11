@@ -40,6 +40,10 @@ pub enum Target {
     ExtensibilityDrawer,
     /// The main window with the SFTP panel of a session open.
     Sftp,
+    /// The profile editors on the built-in Network Gear key mapping profile, read-only.
+    KeyMappingBuiltin,
+    /// The profile editors on an unsaved, editable copy of the Network Gear key mapping profile.
+    KeyMappingCopy,
 }
 
 /// One screenshot: a named window at a fixed logical size in a fixed theme.
@@ -133,6 +137,18 @@ pub const SCENARIOS: &[Scenario] = &[
         ThemeChoice::Dark,
     ),
     Scenario::new("sftp", Target::Sftp, MAIN_SIZE, ThemeChoice::Dark),
+    Scenario::new(
+        "key-mapping-network-gear",
+        Target::KeyMappingBuiltin,
+        (1000.0, 760.0),
+        ThemeChoice::Dark,
+    ),
+    Scenario::new(
+        "key-mapping-copy",
+        Target::KeyMappingCopy,
+        (1000.0, 760.0),
+        ThemeChoice::Dark,
+    ),
 ];
 
 /// A request that cannot be carried out.

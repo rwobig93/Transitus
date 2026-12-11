@@ -2,6 +2,7 @@
 
 pub mod accent_dot;
 pub mod action_bar;
+pub mod algorithm_checklist;
 pub mod annotated;
 pub mod chord_guard;
 pub mod color_field;
@@ -24,6 +25,7 @@ pub mod key_check;
 pub mod key_hook;
 pub mod key_select;
 pub mod key_value_rows;
+pub mod keyed_rows;
 pub mod list_editor;
 pub mod menu_key;
 pub mod named_button;

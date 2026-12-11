@@ -700,7 +700,7 @@ pub const EDITOR_SSH_AUTH_BY_CREDENTIAL: &str = "Set by the credential";
 
 // Session editor: algorithms, Kerberos delegation and file transfer
 pub const EDITOR_SSH_CUSTOM_CHECK: &str = "Protocol algorithm override";
-pub const EDITOR_SSH_CUSTOM_NOTE: &str = "The lists start as a copy of the profile that applies to this session. One name per line, in preference order; turning this off applies the profile again";
+pub const EDITOR_SSH_CUSTOM_NOTE: &str = "The lists start as a copy of the profile that applies to this session. Ticked algorithms are offered in the order shown; turning this off applies the profile again";
 pub const EDITOR_SSH_DELEGATION_CHECK: &str = "Delegate Kerberos ticket";
 pub const EDITOR_SSH_DELEGATION_NOTE: &str =
     "Lets the server use your Kerberos ticket; enable only for hosts you trust";
@@ -1219,6 +1219,9 @@ pub const SSH_MOVE_DOWN: &str = "Down";
 pub const SSH_REMOVE: &str = "Remove";
 pub const SSH_ADD_PLACEHOLDER: &str = "Add an algorithm";
 pub const SSH_LIST_EMPTY: &str = "This list is empty; add at least one algorithm";
+pub const SSH_REORDER_NOTE: &str = "Ticked algorithms come first, in the order they are offered: drag a row by its handle or use Up and Down to change it";
+pub const SSH_NONE_TICKED: &str = "Nothing is ticked; tick at least one algorithm";
+pub const SSH_LEGACY_TAG: &str = "legacy";
 pub const SSH_COMPRESSION: &str = "Compression";
 pub const SSH_COMPRESSION_LIST_NOTE: &str =
     "Compression is offered in list order; none means no compression and is usually listed last";

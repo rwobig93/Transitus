@@ -2,13 +2,14 @@
 //! over the algorithm profile.
 //!
 //! [`AlgorithmsForm`] is the draft of `SshSessionConfig::options.algorithm_override`. Each list is
-//! a text area with one name per line in preference order, so a half-typed name survives until it
-//! is fixed. Validation is the connect-time gate of the profile library
-//! (`AlgorithmProfile::try_from`, which runs `AlgorithmProfile::from_core` on the lists), so the
-//! editor refuses exactly what a connection would refuse and words each problem like the profile
-//! editor does. Turning the group on for the first time copies the lists of the profile that
-//! applies to the session; turning it off stores no override, so the profile applies again.
-//! Saving writes only the override: the other SSH options of the stored config stay as they are.
+//! an [`AlgorithmChecklist`]: the catalog of its kind as checkboxes, the ticked names in
+//! preference order, and any stored name the catalog does not offer flagged until it is removed.
+//! Validation is the connect-time gate of the profile library (`AlgorithmProfile::try_from`,
+//! which runs `AlgorithmProfile::from_core` on the lists), so the editor refuses exactly what a
+//! connection would refuse and words each problem like the profile editor does. Turning the
+//! group on for the first time copies the lists of the profile that applies to the session;
+//! turning it off stores no override, so the profile applies again. Saving writes only the
+//! override: the other SSH options of the stored config stay as they are.
 //!
 //! The profile id and the set are one inheritable unit (the set wins within one layer): while the
 //! session sets neither, the row shows what it inherits; turning the set on starts from a set
@@ -16,12 +17,12 @@
 //! and the profile.
 
 use iced::Element;
-use iced::widget::{column, row, space, text, text_editor};
+use iced::widget::{column, row, space, text};
 use transitus_core::model::{
     AlgorithmChoice, InlineAlgorithms, InlineCompression, SshConfigProfile, SshSessionOptions,
 };
 use transitus_core::profiles::protocol::FieldSource;
-use transitus_ssh::algorithms::{AlgorithmCatalog, AlgorithmKind, ProfileIssue};
+use transitus_ssh::algorithms::{AlgorithmKind, ProfileIssue};
 use transitus_ssh::profile::AlgorithmProfile;
 
 use super::Message;
@@ -30,8 +31,10 @@ use super::fields::{
 };
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
+use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
+use crate::widgets::algorithm_checklist::{AlgorithmChecklist, ChecklistEdit, ChecklistLook};
 
 /// The lists the group edits, in display order; compression is a three-way choice.
 const LISTS: [AlgorithmKind; 4] = [
@@ -41,53 +44,6 @@ const LISTS: [AlgorithmKind; 4] = [
     AlgorithmKind::Mac,
 ];
 
-/// The height of one list's text area.
-const LIST_HEIGHT: f32 = 90.0;
-
-/// One list as typed: a text area whose lines are the algorithm names.
-pub struct NameList(text_editor::Content);
-
-impl NameList {
-    fn of(names: &[String]) -> Self {
-        Self(text_editor::Content::with_text(&names.join("\n")))
-    }
-
-    /// The names typed, one per line; blank lines and surrounding spaces do not count.
-    fn names(&self) -> Vec<String> {
-        self.0
-            .text()
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-impl Default for NameList {
-    fn default() -> Self {
-        Self(text_editor::Content::new())
-    }
-}
-
-impl Clone for NameList {
-    fn clone(&self) -> Self {
-        Self(text_editor::Content::with_text(&self.0.text()))
-    }
-}
-
-impl PartialEq for NameList {
-    fn eq(&self, other: &Self) -> bool {
-        self.names() == other.names()
-    }
-}
-
-impl std::fmt::Debug for NameList {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.names()).finish()
-    }
-}
-
 /// One edit of the group.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AlgorithmsEdit {
@@ -96,24 +52,39 @@ pub enum AlgorithmsEdit {
         on: bool,
         start: InlineAlgorithms,
     },
-    /// An action in the text area of one list.
-    List(AlgorithmKind, text_editor::Action),
+    /// A change to the checklist of one list.
+    List(AlgorithmKind, ChecklistEdit),
     Compression(InlineCompression),
     AllowLegacy(bool),
 }
 
 /// The draft of a session's custom algorithms.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AlgorithmsForm {
     custom: bool,
     /// The lists hold a set (stored or copied), so turning the group on again keeps them.
     started: bool,
-    kex: NameList,
-    host_key: NameList,
-    cipher: NameList,
-    mac: NameList,
+    kex: AlgorithmChecklist,
+    host_key: AlgorithmChecklist,
+    cipher: AlgorithmChecklist,
+    mac: AlgorithmChecklist,
     compression: InlineCompression,
     allow_legacy: bool,
+}
+
+impl Default for AlgorithmsForm {
+    fn default() -> Self {
+        Self {
+            custom: false,
+            started: false,
+            kex: AlgorithmChecklist::new(AlgorithmKind::Kex, &[]),
+            host_key: AlgorithmChecklist::new(AlgorithmKind::HostKey, &[]),
+            cipher: AlgorithmChecklist::new(AlgorithmKind::Cipher, &[]),
+            mac: AlgorithmChecklist::new(AlgorithmKind::Mac, &[]),
+            compression: InlineCompression::default(),
+            allow_legacy: false,
+        }
+    }
 }
 
 impl AlgorithmsForm {
@@ -129,10 +100,10 @@ impl AlgorithmsForm {
         Self {
             custom: true,
             started: true,
-            kex: NameList::of(&inline.kex),
-            host_key: NameList::of(&inline.host_key_algorithms),
-            cipher: NameList::of(&inline.ciphers),
-            mac: NameList::of(&inline.macs),
+            kex: AlgorithmChecklist::new(AlgorithmKind::Kex, &inline.kex),
+            host_key: AlgorithmChecklist::new(AlgorithmKind::HostKey, &inline.host_key_algorithms),
+            cipher: AlgorithmChecklist::new(AlgorithmKind::Cipher, &inline.ciphers),
+            mac: AlgorithmChecklist::new(AlgorithmKind::Mac, &inline.macs),
             compression: inline.compression,
             allow_legacy: inline.allow_legacy,
         }
@@ -164,16 +135,11 @@ impl AlgorithmsForm {
         !self.started
     }
 
-    fn lists(&self) -> [(AlgorithmKind, &NameList); 4] {
-        [
-            (AlgorithmKind::Kex, &self.kex),
-            (AlgorithmKind::HostKey, &self.host_key),
-            (AlgorithmKind::Cipher, &self.cipher),
-            (AlgorithmKind::Mac, &self.mac),
-        ]
+    fn lists(&self) -> [&AlgorithmChecklist; 4] {
+        [&self.kex, &self.host_key, &self.cipher, &self.mac]
     }
 
-    fn list_mut(&mut self, kind: AlgorithmKind) -> Option<&mut NameList> {
+    fn list_mut(&mut self, kind: AlgorithmKind) -> Option<&mut AlgorithmChecklist> {
         match kind {
             AlgorithmKind::Kex => Some(&mut self.kex),
             AlgorithmKind::HostKey => Some(&mut self.host_key),
@@ -191,23 +157,33 @@ impl AlgorithmsForm {
                 }
                 self.custom = on;
             }
-            AlgorithmsEdit::List(kind, action) => {
+            AlgorithmsEdit::List(kind, edit) => {
+                let allow_legacy = self.allow_legacy;
                 if let Some(list) = self.list_mut(kind) {
-                    list.0.perform(action);
+                    list.edit(edit, allow_legacy);
                 }
             }
             AlgorithmsEdit::Compression(state) => self.compression = state,
-            AlgorithmsEdit::AllowLegacy(on) => self.allow_legacy = on,
+            AlgorithmsEdit::AllowLegacy(on) => {
+                if on != self.allow_legacy {
+                    self.allow_legacy = on;
+                    for kind in LISTS {
+                        if let Some(list) = self.list_mut(kind) {
+                            list.set_legacy_allowed(on);
+                        }
+                    }
+                }
+            }
         }
     }
 
-    /// The set as typed.
+    /// The set as edited.
     fn inline(&self) -> InlineAlgorithms {
         InlineAlgorithms {
-            kex: self.kex.names(),
-            host_key_algorithms: self.host_key.names(),
-            ciphers: self.cipher.names(),
-            macs: self.mac.names(),
+            kex: self.kex.names().to_vec(),
+            host_key_algorithms: self.host_key.names().to_vec(),
+            ciphers: self.cipher.names().to_vec(),
+            macs: self.mac.names().to_vec(),
             compression: self.compression,
             allow_legacy: self.allow_legacy,
         }
@@ -229,9 +205,18 @@ impl AlgorithmsForm {
     fn legacy_listed(&self) -> usize {
         self.lists()
             .into_iter()
-            .flat_map(|(kind, list)| list.names().into_iter().map(move |name| (kind, name)))
-            .filter(|(kind, name)| AlgorithmCatalog::legacy_reason(*kind, name).is_some())
-            .count()
+            .map(AlgorithmChecklist::legacy_count)
+            .sum()
+    }
+
+    /// How many controls of the lists the keyboard reaches; see
+    /// [`AlgorithmChecklist::keyboard_stops`].
+    #[cfg(test)]
+    pub fn list_stops(&self) -> usize {
+        self.lists()
+            .into_iter()
+            .map(|list| list.keyboard_stops(self.allow_legacy))
+            .sum()
     }
 
     pub fn validate(&self, policy: &FieldPolicy, errors: &mut Vec<FormError>) {
@@ -326,8 +311,13 @@ pub fn view<'a>(
         return content.into();
     }
     let issues = form.issues();
-    for (kind, list) in form.lists() {
-        content = content.push(list_view(fields, kind, list, &issues));
+    let look = ChecklistLook {
+        allow_legacy: form.allow_legacy,
+        locked: fields.form.field_state(FieldId::SshAlgorithms) != RowState::Editable,
+        issues: &issues,
+    };
+    for list in form.lists() {
+        content = content.push(list_view(fields, list, look));
     }
     let (compression, allow_legacy) = (form.compression, form.allow_legacy);
     content = content
@@ -382,36 +372,28 @@ fn compression_view<'a>(
         .spacing(2),
     )
 }
+
+/// One list under its title; a search finds it by any algorithm name it shows.
 fn list_view<'a>(
     fields: &FieldView<'_>,
-    kind: AlgorithmKind,
-    list: &'a NameList,
-    issues: &[ProfileIssue],
+    list: &AlgorithmChecklist,
+    look: ChecklistLook<'_>,
 ) -> Element<'a, Message> {
-    if !fields.admits(strings::ssh_list_title(kind), &[], &list.0.text()) {
+    let kind = list.kind();
+    if !fields.admits(strings::ssh_list_title(kind), &[], &list.search_text()) {
         return space().into();
     }
-    let mut cell = column![
-        text(strings::ssh_list_title(kind)),
-        text_editor(&list.0)
-            .on_action(move |action| message(AlgorithmsEdit::List(kind, action)))
-            .style(style::text_editor)
-            .height(LIST_HEIGHT),
-    ]
-    .spacing(4);
-    for issue in issues.iter().filter(|issue| issue.kind == kind) {
-        cell = cell.push(
-            text(strings::ssh_problem(kind, &issue.name, &issue.problem))
-                .size(style::TEXT_SM)
-                .style(text::danger),
-        );
-    }
-    framed(cell)
+    framed(
+        column![
+            text(strings::ssh_list_title(kind)),
+            list.view(look, move |edit| message(AlgorithmsEdit::List(kind, edit))),
+        ]
+        .spacing(4),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use iced::widget::text_editor::{Action, Edit as TextEdit};
     use transitus_core::model::{
         FolderId, ProtocolConfig, Session, SessionId, SshSessionConfig, TerminalSettings,
     };
@@ -421,12 +403,15 @@ mod tests {
     use crate::dialogs::keys::harness::Ui;
     use crate::dialogs::profile_editors::kind::ProfileKind;
     use crate::dialogs::session_editor::form::SessionForm;
+    use crate::widgets::algorithm_checklist::{Place, Step};
 
     const GROUP1: &str = "diffie-hellman-group1-sha1";
+    const CURVE: &str = "curve25519-sha256";
+    const NISTP256: &str = "ecdh-sha2-nistp256";
 
     fn inline() -> InlineAlgorithms {
         InlineAlgorithms {
-            kex: vec!["curve25519-sha256".into(), "ecdh-sha2-nistp256".into()],
+            kex: vec![CURVE.into(), NISTP256.into()],
             host_key_algorithms: vec!["ssh-ed25519".into()],
             ciphers: vec!["aes256-gcm@openssh.com".into()],
             macs: vec!["hmac-sha2-256-etm@openssh.com".into()],
@@ -442,20 +427,25 @@ mod tests {
         }
     }
 
-    /// Replaces the text of one list the way typing would.
-    fn type_into(form: &mut AlgorithmsForm, kind: AlgorithmKind, text: &str) {
-        let list = form.list_mut(kind).expect("a list");
-        list.0 = text_editor::Content::with_text("");
-        form.edit(AlgorithmsEdit::List(
-            kind,
-            Action::Edit(TextEdit::Paste(std::sync::Arc::new(text.to_owned()))),
-        ));
+    fn list(kind: AlgorithmKind, edit: ChecklistEdit) -> AlgorithmsEdit {
+        AlgorithmsEdit::List(kind, edit)
+    }
+
+    /// Ticks or unticks `name` in the `kind` list, as a click on its box does.
+    fn tick(form: &mut AlgorithmsForm, kind: AlgorithmKind, name: &str, on: bool) {
+        form.edit(list(kind, ChecklistEdit::Toggle(name.to_owned(), on)));
     }
 
     fn saved(form: &AlgorithmsForm) -> SshSessionOptions {
         let mut saved = SshSessionOptions::default();
         form.apply(&mut saved, &FieldPolicy::default());
         saved
+    }
+
+    fn saved_set(form: &AlgorithmsForm) -> InlineAlgorithms {
+        saved(form)
+            .algorithm_override
+            .expect("a valid set is saved")
     }
 
     fn problems(form: &AlgorithmsForm) -> Vec<(AlgorithmKind, String, IssueKind)> {
@@ -512,7 +502,18 @@ mod tests {
         });
         assert_eq!(saved(&form), options(inline()));
 
-        type_into(&mut form, AlgorithmKind::Cipher, "aes128-gcm@openssh.com");
+        tick(
+            &mut form,
+            AlgorithmKind::Cipher,
+            "aes128-gcm@openssh.com",
+            true,
+        );
+        tick(
+            &mut form,
+            AlgorithmKind::Cipher,
+            "aes256-gcm@openssh.com",
+            false,
+        );
         form.edit(AlgorithmsEdit::Custom {
             on: false,
             start: inline(),
@@ -521,10 +522,7 @@ mod tests {
             on: true,
             start: inline(),
         });
-        assert_eq!(
-            saved(&form).algorithm_override.expect("on").ciphers,
-            ["aes128-gcm@openssh.com"]
-        );
+        assert_eq!(saved_set(&form).ciphers, ["aes128-gcm@openssh.com"]);
     }
 
     #[test]
@@ -565,10 +563,7 @@ mod tests {
             InlineCompression::Both,
         ] {
             form.edit(AlgorithmsEdit::Compression(state));
-            assert_eq!(
-                saved(&form).algorithm_override.expect("on").compression,
-                state
-            );
+            assert_eq!(saved_set(&form).compression, state);
         }
 
         form.edit(AlgorithmsEdit::Compression(InlineCompression::Zlib));
@@ -580,40 +575,59 @@ mod tests {
             on: true,
             start: inline(),
         });
-        assert_eq!(
-            saved(&form).algorithm_override.expect("on").compression,
-            InlineCompression::Zlib
-        );
+        assert_eq!(saved_set(&form).compression, InlineCompression::Zlib);
     }
 
     #[test]
-    fn lines_are_trimmed_and_blank_lines_ignored() {
+    fn ticking_appends_and_the_saved_lists_keep_the_order_shown() {
         let mut form = AlgorithmsForm::from_options(&options(inline()));
 
-        type_into(
-            &mut form,
+        form.edit(list(
             AlgorithmKind::Kex,
-            "  curve25519-sha256 \n\n\tecdh-sha2-nistp256\n  ",
+            ChecklistEdit::Move(NISTP256.into(), Step::Up),
+        ));
+        tick(&mut form, AlgorithmKind::Kex, "mlkem768x25519-sha256", true);
+        assert_eq!(
+            saved_set(&form).kex,
+            [NISTP256, CURVE, "mlkem768x25519-sha256"]
         );
 
+        tick(&mut form, AlgorithmKind::Kex, CURVE, false);
+        assert_eq!(saved_set(&form).kex, [NISTP256, "mlkem768x25519-sha256"]);
         assert_eq!(
-            saved(&form).algorithm_override.expect("on").kex,
-            ["curve25519-sha256", "ecdh-sha2-nistp256"]
+            saved_set(&form).ciphers,
+            inline().ciphers,
+            "the other lists are untouched"
         );
-        assert_eq!(form, AlgorithmsForm::from_options(&options(inline())));
     }
 
     #[test]
-    fn each_list_reports_its_own_problems() {
+    fn a_drag_reorders_the_saved_list() {
+        use crate::widgets::algorithm_checklist::ROW_HEIGHT;
+
         let mut form = AlgorithmsForm::from_options(&options(inline()));
-        type_into(&mut form, AlgorithmKind::Kex, "nonsense");
-        type_into(&mut form, AlgorithmKind::HostKey, "");
-        type_into(
-            &mut form,
-            AlgorithmKind::Cipher,
-            "aes256-gcm@openssh.com\naes256-gcm@openssh.com",
-        );
-        type_into(&mut form, AlgorithmKind::Mac, "hmac-md5");
+        form.edit(list(
+            AlgorithmKind::Kex,
+            ChecklistEdit::Drag(CURVE.into(), ROW_HEIGHT),
+        ));
+        form.edit(list(AlgorithmKind::Kex, ChecklistEdit::DragEnd));
+
+        assert_eq!(saved_set(&form).kex, [NISTP256, CURVE]);
+    }
+
+    #[test]
+    fn each_list_reports_its_own_problems_and_removing_them_clears_them() {
+        let stored = InlineAlgorithms {
+            kex: vec!["nonsense".into()],
+            host_key_algorithms: Vec::new(),
+            ciphers: vec![
+                "aes256-gcm@openssh.com".into(),
+                "aes256-gcm@openssh.com".into(),
+            ],
+            macs: vec!["hmac-md5".into()],
+            ..inline()
+        };
+        let mut form = AlgorithmsForm::from_options(&options(stored));
 
         let found = problems(&form);
         assert_eq!(found.len(), 4, "{found:?}");
@@ -640,26 +654,62 @@ mod tests {
             errors,
             LISTS.map(|kind| FormError::new(FieldId::SshAlgorithms, ErrorKind::Algorithms(kind)))
         );
+
+        // Each flagged name is a row of its own until it is removed.
+        let flagged: Vec<String> = form
+            .lists()
+            .into_iter()
+            .flat_map(|list| list.rows(false))
+            .filter(|row| row.place == Place::Flagged)
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(flagged, ["nonsense", "aes256-gcm@openssh.com", "hmac-md5"]);
+        for (kind, name) in [
+            (AlgorithmKind::Kex, "nonsense"),
+            (AlgorithmKind::Cipher, "aes256-gcm@openssh.com"),
+            (AlgorithmKind::Mac, "hmac-md5"),
+        ] {
+            form.edit(list(kind, ChecklistEdit::RemoveUnknown(name.into())));
+        }
+        tick(&mut form, AlgorithmKind::Kex, CURVE, true);
+        tick(&mut form, AlgorithmKind::HostKey, "ssh-ed25519", true);
+        tick(&mut form, AlgorithmKind::Mac, "hmac-sha2-256", true);
+
+        assert!(form.issues().is_empty(), "{:?}", problems(&form));
+        let set = saved_set(&form);
+        assert_eq!(
+            set.ciphers,
+            ["aes256-gcm@openssh.com"],
+            "the ticked one stays"
+        );
+        assert_eq!(set.macs, ["hmac-sha2-256"]);
     }
 
     #[test]
     fn a_key_exchange_marker_is_refused_as_the_profile_editor_does() {
-        let mut form = AlgorithmsForm::from_options(&options(inline()));
-        type_into(
-            &mut form,
-            AlgorithmKind::Kex,
-            "kex-strict-c-v00@openssh.com",
-        );
+        let stored = InlineAlgorithms {
+            kex: vec![CURVE.into(), "kex-strict-c-v00@openssh.com".into()],
+            ..inline()
+        };
+        let mut form = AlgorithmsForm::from_options(&options(stored));
 
         let kinds: Vec<IssueKind> = form.issues().into_iter().map(|i| i.problem).collect();
-
         assert_eq!(kinds, [IssueKind::AutoManaged]);
+
+        form.edit(list(
+            AlgorithmKind::Kex,
+            ChecklistEdit::RemoveUnknown("kex-strict-c-v00@openssh.com".into()),
+        ));
+        assert_eq!(saved_set(&form).kex, [CURVE]);
     }
 
     #[test]
     fn a_legacy_name_needs_the_opt_in_and_the_warning_counts_it() {
-        let mut form = AlgorithmsForm::from_options(&options(inline()));
-        type_into(&mut form, AlgorithmKind::Kex, GROUP1);
+        let stored = InlineAlgorithms {
+            kex: vec![GROUP1.into()],
+            ..inline()
+        };
+        let mut form = AlgorithmsForm::from_options(&options(stored));
         let mut errors = Vec::new();
         form.validate(&FieldPolicy::default(), &mut errors);
 
@@ -684,15 +734,53 @@ mod tests {
         form.edit(AlgorithmsEdit::AllowLegacy(true));
         assert!(form.issues().is_empty());
         assert_eq!(form.legacy_listed(), 1);
-        let override_ = saved(&form).algorithm_override.expect("saved");
+        let override_ = saved_set(&form);
         assert!(override_.allow_legacy && override_.kex == [GROUP1]);
+    }
+
+    #[test]
+    fn a_legacy_box_cannot_be_ticked_until_legacy_algorithms_are_allowed() {
+        let mut form = AlgorithmsForm::from_options(&options(inline()));
+
+        tick(&mut form, AlgorithmKind::Kex, GROUP1, true);
+        assert_eq!(saved_set(&form).kex, [CURVE, NISTP256], "refused");
+
+        form.edit(AlgorithmsEdit::AllowLegacy(true));
+        tick(&mut form, AlgorithmKind::Kex, GROUP1, true);
+        assert_eq!(saved_set(&form).kex, [CURVE, NISTP256, GROUP1]);
+    }
+
+    #[test]
+    fn turning_legacy_off_unticks_legacy_names_until_it_is_turned_back_on() {
+        let stored = InlineAlgorithms {
+            kex: vec![GROUP1.into(), CURVE.into()],
+            ciphers: vec!["aes128-cbc".into(), "aes256-gcm@openssh.com".into()],
+            allow_legacy: true,
+            ..inline()
+        };
+        let mut form = AlgorithmsForm::from_options(&options(stored.clone()));
+
+        form.edit(AlgorithmsEdit::AllowLegacy(false));
+        let off = saved_set(&form);
+        assert_eq!(off.kex, [CURVE]);
+        assert_eq!(off.ciphers, ["aes256-gcm@openssh.com"]);
+        assert!(!off.allow_legacy);
+        assert_eq!(form.legacy_listed(), 0);
+
+        form.edit(AlgorithmsEdit::AllowLegacy(true));
+        assert_eq!(saved_set(&form), stored, "put back where they were");
     }
 
     #[test]
     fn an_invalid_set_leaves_the_stored_override_as_it_is() {
         let stored = options(inline());
         let mut form = AlgorithmsForm::from_options(&stored);
-        type_into(&mut form, AlgorithmKind::Cipher, "nope");
+        tick(
+            &mut form,
+            AlgorithmKind::Cipher,
+            "aes256-gcm@openssh.com",
+            false,
+        );
         let mut target = stored.clone();
 
         form.apply(&mut target, &FieldPolicy::default());
@@ -704,7 +792,12 @@ mod tests {
     fn a_locked_group_is_not_validated_or_written() {
         let stored = options(inline());
         let mut form = AlgorithmsForm::from_options(&stored);
-        type_into(&mut form, AlgorithmKind::Cipher, "nope");
+        tick(
+            &mut form,
+            AlgorithmKind::Cipher,
+            "aes256-gcm@openssh.com",
+            false,
+        );
         let policy = FieldPolicy::locking([FieldId::SshAlgorithms]);
         let mut errors = Vec::new();
         let mut target = stored.clone();
@@ -774,30 +867,35 @@ mod tests {
         assert_eq!(saved.options.algorithm_override, None);
     }
 
-    fn stops(form: &AlgorithmsForm) -> usize {
-        let session_form = SessionForm::new_session(None, FieldPolicy::default());
+    fn stops_with(form: &AlgorithmsForm, policy: FieldPolicy) -> usize {
+        let session_form = SessionForm::new_session(None, policy);
         let fields = FieldView::new(&session_form, &[]);
         Ui::new(view(&fields, form, InlineAlgorithms::default()))
             .focusables()
             .len()
     }
 
+    fn stops(form: &AlgorithmsForm) -> usize {
+        stops_with(form, FieldPolicy::default())
+    }
+
     #[test]
     fn tab_reaches_the_switch_then_each_list_and_check() {
         let mut form = AlgorithmsForm::from_options(&options(inline()));
-        // The switch, four lists, compression and the legacy opt-in.
-        assert_eq!(stops(&form), 7);
+        // The switch, the lists, compression and the legacy opt-in.
+        let expected = 1 + form.list_stops() + 2;
+        assert_eq!(stops(&form), expected);
 
         {
             let session_form = SessionForm::new_session(None, FieldPolicy::default());
             let fields = FieldView::new(&session_form, &[]);
             let mut ui = Ui::new(view(&fields, &form, InlineAlgorithms::default()));
             let mut seen = Vec::new();
-            for _ in 0..7 {
+            for _ in 0..expected {
                 ui.tab();
                 seen.push(ui.focused_position().expect("something has focus"));
             }
-            assert_eq!(seen, (0..7).collect::<Vec<_>>());
+            assert_eq!(seen, (0..expected).collect::<Vec<_>>());
         }
 
         form.edit(AlgorithmsEdit::Custom {
@@ -805,5 +903,34 @@ mod tests {
             start: InlineAlgorithms::default(),
         });
         assert_eq!(stops(&form), 1, "only the switch while it is off");
+    }
+
+    #[test]
+    fn a_locked_group_shows_its_lists_with_nothing_to_change() {
+        let form = AlgorithmsForm::from_options(&options(inline()));
+
+        // The switch and every list control drop out; the compression choice and the legacy
+        // check stay reachable, and the locked form refuses their edits.
+        assert_eq!(
+            stops_with(&form, FieldPolicy::locking([FieldId::SshAlgorithms])),
+            stops(&form) - 1 - form.list_stops()
+        );
+    }
+
+    #[test]
+    fn a_search_finds_a_list_by_a_name_it_offers_unticked() {
+        use super::super::search::Hits;
+        use crate::widgets::field_filter::FieldFilter;
+
+        let form = AlgorithmsForm::from_options(&options(inline()));
+        let session_form = SessionForm::new_session(None, FieldPolicy::default());
+        let mut filter = FieldFilter::default();
+        filter.set("chacha20");
+        let search = Hits::of(&filter).expect("an active query");
+        let fields = FieldView::new(&session_form, &[]).searching(Some(&search));
+
+        drop(view(&fields, &form, InlineAlgorithms::default()));
+
+        assert_eq!(search.count(), 1, "the cipher list, which offers chacha20");
     }
 }

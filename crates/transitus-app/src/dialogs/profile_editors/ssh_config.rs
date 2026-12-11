@@ -1,21 +1,26 @@
-//! The SSH algorithm profile editor: ordered lists of key exchange, host key, cipher and MAC
-//! algorithms, the ordered compression list, and the legacy opt-in of `SshConfigProfile`.
+//! The SSH algorithm profile editor: the key exchange, host key, cipher and MAC lists as
+//! checklists, the ordered compression list, and the legacy opt-in of `SshConfigProfile`.
 //!
 //! The names on offer come from the [`AlgorithmCatalog`], so nothing outside what the client
 //! can negotiate is ever listed, and the catalog is also the one source of which algorithms are
 //! legacy. Key exchange extension markers (ext-info, strict key exchange) are not choices: the
 //! client adds them itself, so they are never offered and an existing one is flagged for removal.
 //!
+//! Each of the four lists is an [`AlgorithmChecklist`]: every catalog algorithm as a box, the
+//! ticked ones first in preference order (reordered by dragging or with Up and Down), and any
+//! stored name the catalog does not offer flagged with a Remove button. The compression list
+//! keeps its own control: an add list with Up, Down and Remove.
+//!
 //! # Legacy algorithms are an explicit opt-in
 //!
-//! A legacy algorithm can be added to a list at any time and is flagged where it sits, but the
-//! profile cannot be built (so cannot be saved) unless "allow legacy" is on ([`blocked_legacy`],
-//! the first check of [`ProfileEditor::build`]). While it is on, a standing banner says so,
-//! whether or not a legacy algorithm is currently listed, as `security.md` section 3 asks. After
-//! that check, [`AlgorithmProfile::from_core`] is the save-time gate: it must accept the profile
-//! before it reaches the store, and each problem it finds is shown next to the entry it is about.
-//!
-//! Reordering uses Up and Down buttons, as in the highlight editor.
+//! A legacy box can only be ticked while "allow legacy" is on; turning it off unticks the legacy
+//! names and turning it back on before saving restores them. A stored profile can still list one
+//! without the opt-in: it is flagged where it sits and the profile cannot be built (so cannot be
+//! saved) unless "allow legacy" is on ([`blocked_legacy`], the first check of
+//! [`ProfileEditor::build`]). While it is on, a standing banner says so, whether or not a legacy
+//! algorithm is currently listed, as `security.md` section 3 asks. After that check,
+//! [`AlgorithmProfile::from_core`] is the save-time gate: it must accept the profile before it
+//! reaches the store, and each problem it finds is shown next to the entry it is about.
 
 use iced::widget::{Column, column, container, row, text};
 use iced::{Alignment, Element, Length};
@@ -29,6 +34,7 @@ use transitus_ssh::profile::AlgorithmProfile;
 use super::shell::ProfileEditor;
 use crate::strings;
 use crate::style;
+use crate::widgets::algorithm_checklist::{AlgorithmChecklist, ChecklistEdit, ChecklistLook};
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::ui::ButtonKind;
@@ -60,15 +66,18 @@ impl ProfileValidator<SshConfigProfile> for AlgorithmValidator {
     }
 }
 
-/// One change made in the editor. Indexes are positions in the list of `kind`; an edit that
-/// does not fit (out of range, not a listed kind, a name that is not on offer) is ignored.
+/// One change made in the editor. Compression indexes are positions in the compression list;
+/// an edit that does not fit (out of range, a kind without a checklist, a name that is not on
+/// offer) is ignored.
 #[derive(Clone, Debug)]
 pub enum Edit {
-    /// Appends a catalog algorithm to the end of its list.
-    Add(AlgorithmKind, &'static str),
-    Remove(AlgorithmKind, usize),
-    MoveUp(AlgorithmKind, usize),
-    MoveDown(AlgorithmKind, usize),
+    /// A change to the checklist of the key exchange, host key, cipher or MAC list.
+    List(AlgorithmKind, ChecklistEdit),
+    /// Appends a catalog compression method to the end of the compression list.
+    AddCompression(&'static str),
+    RemoveCompression(usize),
+    MoveCompressionUp(usize),
+    MoveCompressionDown(usize),
     AllowLegacy(bool),
 }
 
@@ -137,10 +146,10 @@ fn list_of(profile: &SshConfigProfile, kind: AlgorithmKind) -> &[String] {
 /// The fields being edited.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Draft {
-    kex: Vec<String>,
-    host_key: Vec<String>,
-    cipher: Vec<String>,
-    mac: Vec<String>,
+    kex: AlgorithmChecklist,
+    host_key: AlgorithmChecklist,
+    cipher: AlgorithmChecklist,
+    mac: AlgorithmChecklist,
     compression: Vec<String>,
     allow_legacy: bool,
 }
@@ -148,42 +157,48 @@ struct Draft {
 impl Draft {
     fn of(profile: &SshConfigProfile) -> Self {
         Self {
-            kex: profile.kex.clone(),
-            host_key: profile.host_key_algorithms.clone(),
-            cipher: profile.ciphers.clone(),
-            mac: profile.macs.clone(),
+            kex: AlgorithmChecklist::new(AlgorithmKind::Kex, &profile.kex),
+            host_key: AlgorithmChecklist::new(AlgorithmKind::HostKey, &profile.host_key_algorithms),
+            cipher: AlgorithmChecklist::new(AlgorithmKind::Cipher, &profile.ciphers),
+            mac: AlgorithmChecklist::new(AlgorithmKind::Mac, &profile.macs),
             compression: profile.compression.clone(),
             allow_legacy: profile.allow_legacy,
         }
     }
 
-    fn list(&self, kind: AlgorithmKind) -> &[String] {
+    fn checklist(&self, kind: AlgorithmKind) -> Option<&AlgorithmChecklist> {
         match kind {
-            AlgorithmKind::Kex => &self.kex,
-            AlgorithmKind::HostKey => &self.host_key,
-            AlgorithmKind::Cipher => &self.cipher,
-            AlgorithmKind::Mac => &self.mac,
-            AlgorithmKind::Compression => &self.compression,
+            AlgorithmKind::Kex => Some(&self.kex),
+            AlgorithmKind::HostKey => Some(&self.host_key),
+            AlgorithmKind::Cipher => Some(&self.cipher),
+            AlgorithmKind::Mac => Some(&self.mac),
+            AlgorithmKind::Compression => None,
         }
     }
 
-    fn list_mut(&mut self, kind: AlgorithmKind) -> &mut Vec<String> {
+    fn checklist_mut(&mut self, kind: AlgorithmKind) -> Option<&mut AlgorithmChecklist> {
         match kind {
-            AlgorithmKind::Kex => &mut self.kex,
-            AlgorithmKind::HostKey => &mut self.host_key,
-            AlgorithmKind::Cipher => &mut self.cipher,
-            AlgorithmKind::Mac => &mut self.mac,
-            AlgorithmKind::Compression => &mut self.compression,
+            AlgorithmKind::Kex => Some(&mut self.kex),
+            AlgorithmKind::HostKey => Some(&mut self.host_key),
+            AlgorithmKind::Cipher => Some(&mut self.cipher),
+            AlgorithmKind::Mac => Some(&mut self.mac),
+            AlgorithmKind::Compression => None,
         }
+    }
+
+    #[cfg(test)]
+    fn list(&self, kind: AlgorithmKind) -> &[String] {
+        self.checklist(kind)
+            .map_or(self.compression.as_slice(), AlgorithmChecklist::names)
     }
 
     /// `base` with these fields (the id, name and schema version stay as they are).
     fn apply_to(&self, base: &SshConfigProfile) -> SshConfigProfile {
         let mut profile = base.clone();
-        profile.kex = self.kex.clone();
-        profile.host_key_algorithms = self.host_key.clone();
-        profile.ciphers = self.cipher.clone();
-        profile.macs = self.mac.clone();
+        profile.kex = self.kex.names().to_vec();
+        profile.host_key_algorithms = self.host_key.names().to_vec();
+        profile.ciphers = self.cipher.names().to_vec();
+        profile.macs = self.mac.names().to_vec();
         profile.compression = self.compression.clone();
         profile.allow_legacy = self.allow_legacy;
         profile
@@ -202,15 +217,11 @@ impl SshConfigEditor {
         self.draft.apply_to(&self.origin)
     }
 
-    /// The algorithms of `kind` that can still be added: the catalog without what is listed.
-    pub fn available(&self, kind: AlgorithmKind) -> Vec<AlgorithmInfo> {
-        if !LISTS.contains(&kind) {
-            return Vec::new();
-        }
-        let listed = self.draft.list(kind);
-        AlgorithmCatalog::of_kind(kind)
+    /// The compression methods that can still be added: the catalog without what is listed.
+    pub fn available_compression(&self) -> Vec<AlgorithmInfo> {
+        AlgorithmCatalog::of_kind(AlgorithmKind::Compression)
             .into_iter()
-            .filter(|info| !listed.iter().any(|name| name == info.name))
+            .filter(|info| !self.draft.compression.iter().any(|name| name == info.name))
             .collect()
     }
 
@@ -275,6 +286,11 @@ impl SshConfigEditor {
     pub fn names(&self, kind: AlgorithmKind) -> Vec<&str> {
         self.draft.list(kind).iter().map(String::as_str).collect()
     }
+
+    #[cfg(test)]
+    fn checklist(&self, kind: AlgorithmKind) -> &AlgorithmChecklist {
+        self.draft.checklist(kind).expect("a checklist kind")
+    }
 }
 
 impl ProfileEditor for SshConfigEditor {
@@ -296,31 +312,50 @@ impl ProfileEditor for SshConfigEditor {
 
     fn edit(&mut self, edit: Edit) {
         match edit {
-            Edit::Add(kind, name) => {
-                // Only what the catalog offers for that list, and only once.
-                if self.available(kind).iter().any(|info| info.name == name) {
-                    self.draft.list_mut(kind).push(name.to_owned());
+            Edit::List(kind, edit) => {
+                let allow_legacy = self.draft.allow_legacy;
+                if let Some(list) = self.draft.checklist_mut(kind) {
+                    list.edit(edit, allow_legacy);
                 }
             }
-            Edit::Remove(kind, index) => {
-                let list = self.draft.list_mut(kind);
+            Edit::AddCompression(name) => {
+                // Only what the catalog offers, and only once.
+                if self
+                    .available_compression()
+                    .iter()
+                    .any(|info| info.name == name)
+                {
+                    self.draft.compression.push(name.to_owned());
+                }
+            }
+            Edit::RemoveCompression(index) => {
+                let list = &mut self.draft.compression;
                 if index < list.len() {
                     list.remove(index);
                 }
             }
-            Edit::MoveUp(kind, index) => {
-                let list = self.draft.list_mut(kind);
+            Edit::MoveCompressionUp(index) => {
+                let list = &mut self.draft.compression;
                 if index > 0 && index < list.len() {
                     list.swap(index, index - 1);
                 }
             }
-            Edit::MoveDown(kind, index) => {
-                let list = self.draft.list_mut(kind);
+            Edit::MoveCompressionDown(index) => {
+                let list = &mut self.draft.compression;
                 if index + 1 < list.len() {
                     list.swap(index, index + 1);
                 }
             }
-            Edit::AllowLegacy(on) => self.draft.allow_legacy = on,
+            Edit::AllowLegacy(on) => {
+                if on != self.draft.allow_legacy {
+                    self.draft.allow_legacy = on;
+                    for kind in LISTS {
+                        if let Some(list) = self.draft.checklist_mut(kind) {
+                            list.set_legacy_allowed(on);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -357,6 +392,9 @@ impl ProfileEditor for SshConfigEditor {
             text(strings::SSH_ORDER_NOTE)
                 .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
+            text(strings::SSH_REORDER_NOTE)
+                .size(style::TEXT_SM)
+                .style(crate::theme::secondary_text),
             text(strings::SSH_STRICT_KEX_NOTE)
                 .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
@@ -375,8 +413,21 @@ impl ProfileEditor for SshConfigEditor {
                 .style(style::card),
             );
         }
+        let look = ChecklistLook {
+            allow_legacy: self.draft.allow_legacy,
+            locked: false,
+            issues: &issues,
+        };
         for kind in LISTS {
-            content = content.push(self.list_view(kind, &issues));
+            content = content.push(match self.draft.checklist(kind) {
+                Some(list) => column![
+                    text(strings::ssh_list_title(kind)),
+                    list.view(look, move |edit| Edit::List(kind, edit)),
+                ]
+                .spacing(6)
+                .into(),
+                None => self.compression_view(&issues),
+            });
         }
         content
             .push(
@@ -400,7 +451,8 @@ impl ProfileEditor for SshConfigEditor {
     }
 }
 
-/// An entry of the add list: an algorithm the catalog offers and the list does not have yet.
+/// An entry of the add list: a compression method the catalog offers and the list does not
+/// have yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AddChoice(AlgorithmInfo);
 
@@ -411,8 +463,9 @@ impl std::fmt::Display for AddChoice {
 }
 
 impl SshConfigEditor {
-    fn list_view<'a>(&'a self, kind: AlgorithmKind, issues: &[ProfileIssue]) -> Element<'a, Edit> {
-        let names = self.draft.list(kind);
+    fn compression_view<'a>(&'a self, issues: &[ProfileIssue]) -> Element<'a, Edit> {
+        let kind = AlgorithmKind::Compression;
+        let names = &self.draft.compression;
         let count = names.len();
         let mut entries = Column::new().spacing(4);
         for (index, name) in names.iter().enumerate() {
@@ -420,13 +473,15 @@ impl SshConfigEditor {
                 text(name.as_str()).width(Length::Fill),
                 ButtonKind::Secondary
                     .button(strings::SSH_MOVE_UP)
-                    .on_press_maybe((index > 0).then_some(Edit::MoveUp(kind, index))),
+                    .on_press_maybe((index > 0).then_some(Edit::MoveCompressionUp(index))),
                 ButtonKind::Secondary
                     .button(strings::SSH_MOVE_DOWN)
-                    .on_press_maybe((index + 1 < count).then_some(Edit::MoveDown(kind, index))),
+                    .on_press_maybe(
+                        (index + 1 < count).then_some(Edit::MoveCompressionDown(index))
+                    ),
                 ButtonKind::Danger
                     .button(strings::SSH_REMOVE)
-                    .on_press(Edit::Remove(kind, index)),
+                    .on_press(Edit::RemoveCompression(index)),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
@@ -456,11 +511,15 @@ impl SshConfigEditor {
                     .style(text::danger),
             );
         }
-        let options: Vec<AddChoice> = self.available(kind).into_iter().map(AddChoice).collect();
+        let options: Vec<AddChoice> = self
+            .available_compression()
+            .into_iter()
+            .map(AddChoice)
+            .collect();
         section
             .push(
-                key_select(options, None::<AddChoice>, move |choice| {
-                    Edit::Add(kind, choice.0.name)
+                key_select(options, None::<AddChoice>, |choice| {
+                    Edit::AddCompression(choice.0.name)
                 })
                 .placeholder(strings::SSH_ADD_PLACEHOLDER)
                 .width(Length::Fill),
@@ -477,6 +536,7 @@ mod tests {
     use super::super::kind::ProfileKind;
     use super::super::shell::{Problem as ShellProblem, Shell, ShellMessage};
     use super::*;
+    use crate::widgets::algorithm_checklist::{Place, Step};
 
     const GROUP1: &str = "diffie-hellman-group1-sha1";
 
@@ -488,8 +548,45 @@ mod tests {
         SshConfigEditor::open(&blank())
     }
 
-    fn add(editor: &mut SshConfigEditor, kind: AlgorithmKind, name: &'static str) {
-        editor.edit(Edit::Add(kind, name));
+    fn toggle(kind: AlgorithmKind, name: &str, on: bool) -> Edit {
+        Edit::List(kind, ChecklistEdit::Toggle(name.to_owned(), on))
+    }
+
+    fn tick(editor: &mut SshConfigEditor, kind: AlgorithmKind, name: &str) {
+        editor.edit(toggle(kind, name, true));
+    }
+
+    fn untick(editor: &mut SshConfigEditor, kind: AlgorithmKind, name: &str) {
+        editor.edit(toggle(kind, name, false));
+    }
+
+    fn move_by(kind: AlgorithmKind, name: &str, step: Step) -> Edit {
+        Edit::List(kind, ChecklistEdit::Move(name.to_owned(), step))
+    }
+
+    /// The names of the `kind` checklist's rows in `place`.
+    fn rows(editor: &SshConfigEditor, kind: AlgorithmKind, place: Place) -> Vec<String> {
+        editor
+            .checklist(kind)
+            .rows(editor.draft.allow_legacy)
+            .into_iter()
+            .filter(|row| row.place == place)
+            .map(|row| row.name)
+            .collect()
+    }
+
+    /// A stored profile that lists `name` in `kind` without allowing legacy algorithms, as an
+    /// older build or an import could have written it.
+    fn stored_with(kind: AlgorithmKind, name: &str) -> SshConfigProfile {
+        let mut profile = blank();
+        match kind {
+            AlgorithmKind::Kex => profile.kex.push(name.to_owned()),
+            AlgorithmKind::HostKey => profile.host_key_algorithms.push(name.to_owned()),
+            AlgorithmKind::Cipher => profile.ciphers.push(name.to_owned()),
+            AlgorithmKind::Mac => profile.macs.push(name.to_owned()),
+            AlgorithmKind::Compression => profile.compression.push(name.to_owned()),
+        }
+        profile
     }
 
     #[test]
@@ -579,32 +676,34 @@ mod tests {
     }
 
     #[test]
-    fn add_appends_only_catalog_names_that_are_not_listed_yet() {
+    fn ticking_appends_only_catalog_names_that_are_not_ticked_yet() {
+        // The modern profile ticks every modern cipher, so free one up first.
         let mut editor = editor();
+        let first = blank().ciphers[0].clone();
+        untick(&mut editor, AlgorithmKind::Cipher, &first);
         let before = editor.names(AlgorithmKind::Cipher).len();
-        let offered = editor.available(AlgorithmKind::Cipher);
-        assert!(!offered.is_empty(), "the modern profile omits some ciphers");
-        let first = offered[0].name;
+        assert!(rows(&editor, AlgorithmKind::Cipher, Place::Unticked).contains(&first));
 
-        add(&mut editor, AlgorithmKind::Cipher, first);
+        tick(&mut editor, AlgorithmKind::Cipher, &first);
 
         assert_eq!(editor.names(AlgorithmKind::Cipher).len(), before + 1);
-        assert_eq!(editor.names(AlgorithmKind::Cipher).last(), Some(&first));
+        assert_eq!(
+            editor.names(AlgorithmKind::Cipher).last(),
+            Some(&first.as_str())
+        );
         assert!(
-            !editor
-                .available(AlgorithmKind::Cipher)
-                .iter()
-                .any(|info| info.name == first),
-            "a listed algorithm is not offered again"
+            !rows(&editor, AlgorithmKind::Cipher, Place::Unticked).contains(&first),
+            "a ticked algorithm is not in the unticked rows"
         );
         assert!(editor.is_dirty());
 
-        // Listed twice, unknown, another list's name, and a kind without a list are ignored.
-        add(&mut editor, AlgorithmKind::Cipher, first);
-        add(&mut editor, AlgorithmKind::Cipher, "rot13");
-        add(&mut editor, AlgorithmKind::Cipher, "hmac-sha1");
-        add(&mut editor, AlgorithmKind::Compression, "rot13");
+        // Ticked twice, unknown, another list's name, and a kind without a checklist are ignored.
+        tick(&mut editor, AlgorithmKind::Cipher, &first);
+        tick(&mut editor, AlgorithmKind::Cipher, "rot13");
+        tick(&mut editor, AlgorithmKind::Cipher, "hmac-sha1");
+        tick(&mut editor, AlgorithmKind::Compression, "zlib");
         assert_eq!(editor.names(AlgorithmKind::Cipher).len(), before + 1);
+        assert_eq!(editor.names(AlgorithmKind::Compression), ["none"]);
     }
 
     #[test]
@@ -618,19 +717,30 @@ mod tests {
         let editor = SshConfigEditor::open(&empty);
 
         for kind in LISTS {
-            let offered: Vec<&str> = editor.available(kind).iter().map(|i| i.name).collect();
             let catalog: Vec<&str> = AlgorithmCatalog::of_kind(kind)
                 .iter()
                 .map(|i| i.name)
                 .collect();
+            let offered: Vec<String> = if kind == AlgorithmKind::Compression {
+                editor
+                    .available_compression()
+                    .iter()
+                    .map(|i| i.name.to_owned())
+                    .collect()
+            } else {
+                editor
+                    .checklist(kind)
+                    .rows(true)
+                    .into_iter()
+                    .map(|row| row.name)
+                    .collect()
+            };
             assert_eq!(offered, catalog, "{kind}");
         }
+        let kex = rows(&editor, AlgorithmKind::Kex, Place::Unticked);
         for name in transitus_ssh::algorithms::KEX_EXTENSIONS {
             assert!(
-                !editor
-                    .available(AlgorithmKind::Kex)
-                    .iter()
-                    .any(|info| info.name == name.as_ref()),
+                !kex.iter().any(|offered| offered == name.as_ref()),
                 "{} must not be offered",
                 name.as_ref()
             );
@@ -638,47 +748,82 @@ mod tests {
     }
 
     #[test]
-    fn remove_and_reordering_keep_the_order_the_profile_is_built_with() {
+    fn unticking_and_reordering_keep_the_order_the_profile_is_built_with() {
         let base = blank();
         let mut editor = SshConfigEditor::open(&base);
         let original: Vec<String> = base.macs.clone();
         assert!(original.len() >= 3);
+        let mac = AlgorithmKind::Mac;
 
-        editor.edit(Edit::MoveDown(AlgorithmKind::Mac, 0));
+        editor.edit(move_by(mac, &original[0], Step::Down));
         let mut expected = original.clone();
         expected.swap(0, 1);
         assert_eq!(editor.build(&base).expect("valid").macs, expected);
 
-        editor.edit(Edit::MoveUp(AlgorithmKind::Mac, 1));
+        editor.edit(move_by(mac, &original[0], Step::Up));
         assert_eq!(editor.build(&base).expect("valid").macs, original);
         assert!(!editor.is_dirty(), "back to what was opened");
 
-        // Off the ends and out of range do nothing.
-        let last = original.len() - 1;
-        editor.edit(Edit::MoveUp(AlgorithmKind::Mac, 0));
-        editor.edit(Edit::MoveDown(AlgorithmKind::Mac, last));
-        editor.edit(Edit::MoveDown(AlgorithmKind::Mac, 99));
-        editor.edit(Edit::Remove(AlgorithmKind::Mac, 99));
+        // Off the ends, and names that are not ticked, do nothing.
+        editor.edit(move_by(mac, &original[0], Step::Up));
+        editor.edit(move_by(mac, original.last().expect("listed"), Step::Down));
+        editor.edit(move_by(mac, "rot13", Step::Down));
+        untick(&mut editor, mac, "rot13");
         assert_eq!(editor.build(&base).expect("valid").macs, original);
 
-        editor.edit(Edit::Remove(AlgorithmKind::Mac, 0));
+        untick(&mut editor, mac, &original[0]);
         let built = editor.build(&base).expect("valid");
         assert_eq!(built.macs, original[1..]);
         assert_eq!(built.kex, base.kex, "other lists are untouched");
         assert!(
-            editor
-                .available(AlgorithmKind::Mac)
-                .iter()
-                .any(|info| info.name == original[0]),
-            "a removed algorithm can be added back"
+            rows(&editor, mac, Place::Unticked).contains(&original[0]),
+            "an unticked algorithm can be ticked again"
+        );
+        tick(&mut editor, mac, &original[0]);
+        assert_eq!(
+            editor.build(&base).expect("valid").macs.last(),
+            Some(&original[0]),
+            "ticked again, it goes last"
         );
     }
 
     #[test]
-    fn a_legacy_algorithm_is_flagged_and_refused_until_legacy_is_allowed() {
+    fn a_legacy_box_can_only_be_ticked_while_legacy_is_allowed() {
         let base = blank();
         let mut editor = SshConfigEditor::open(&base);
-        add(&mut editor, AlgorithmKind::Kex, GROUP1);
+
+        tick(&mut editor, AlgorithmKind::Kex, GROUP1);
+        assert!(!editor.is_dirty(), "refused while legacy is not allowed");
+
+        editor.edit(Edit::AllowLegacy(true));
+        tick(&mut editor, AlgorithmKind::Kex, GROUP1);
+        let built = editor.build(&base).expect("allowed");
+        assert!(built.allow_legacy && built.kex.last().map(String::as_str) == Some(GROUP1));
+    }
+
+    #[test]
+    fn turning_legacy_off_unticks_legacy_algorithms_and_back_on_restores_them() {
+        let base = blank();
+        let mut editor = SshConfigEditor::open(&base);
+        editor.edit(Edit::AllowLegacy(true));
+        tick(&mut editor, AlgorithmKind::Kex, GROUP1);
+        tick(&mut editor, AlgorithmKind::Cipher, "aes128-cbc");
+        let with_legacy = editor.build(&base).expect("allowed");
+
+        editor.edit(Edit::AllowLegacy(false));
+        let without = editor.build(&base).expect("nothing legacy is left");
+        assert!(legacy_entries(&without).is_empty());
+        assert_eq!(without.kex, base.kex);
+        assert_eq!(without.ciphers, base.ciphers);
+
+        editor.edit(Edit::AllowLegacy(true));
+        assert_eq!(editor.build(&base).expect("allowed"), with_legacy);
+    }
+
+    #[test]
+    fn a_stored_legacy_algorithm_is_flagged_and_refused_until_legacy_is_allowed() {
+        let stored = stored_with(AlgorithmKind::Kex, GROUP1);
+        let mut editor = SshConfigEditor::open(&stored);
 
         // Flagged where it sits.
         let issues = editor.issues();
@@ -692,10 +837,14 @@ mod tests {
                 .is_empty(),
             "a modern algorithm has no note"
         );
+        assert!(
+            rows(&editor, AlgorithmKind::Kex, Place::Ticked).contains(&GROUP1.to_owned()),
+            "shown ticked, so it can be unticked"
+        );
 
         // The editor's own gate refuses it, before the core validation would.
         let reason = AlgorithmCatalog::legacy_reason(AlgorithmKind::Kex, GROUP1).expect("legacy");
-        let refused = editor.build(&base).expect_err("legacy is not allowed");
+        let refused = editor.build(&stored).expect_err("legacy is not allowed");
         assert_eq!(
             refused,
             [strings::ssh_legacy_blocked(
@@ -715,19 +864,15 @@ mod tests {
 
         // Allowing legacy lets it build, and the note turns into a warning.
         editor.edit(Edit::AllowLegacy(true));
-        let built = editor.build(&base).expect("allowed");
+        let built = editor.build(&stored).expect("allowed");
         assert!(built.allow_legacy && built.kex.iter().any(|name| name == GROUP1));
         assert!(blocked_legacy(&built).is_empty());
         let notes = editor.entry_notes(AlgorithmKind::Kex, GROUP1, &editor.issues());
         assert_eq!(notes[0].severity, Severity::Warning);
-
-        // Turning it off again blocks again.
-        editor.edit(Edit::AllowLegacy(false));
-        assert!(editor.build(&base).is_err());
     }
 
     #[test]
-    fn a_legacy_algorithm_in_any_list_is_refused_and_removing_it_clears_the_refusal() {
+    fn a_stored_legacy_algorithm_in_any_list_is_refused_and_unticking_it_clears_the_refusal() {
         let cases: [(AlgorithmKind, &'static str); 4] = [
             (AlgorithmKind::Kex, GROUP1),
             (AlgorithmKind::HostKey, "ssh-rsa"),
@@ -735,14 +880,16 @@ mod tests {
             (AlgorithmKind::Mac, "hmac-sha1"),
         ];
         for (kind, name) in cases {
-            let base = blank();
-            let mut editor = SshConfigEditor::open(&base);
-            add(&mut editor, kind, name);
-            assert_eq!(editor.build(&base).expect_err("refused").len(), 1, "{name}");
+            let stored = stored_with(kind, name);
+            let mut editor = SshConfigEditor::open(&stored);
+            assert_eq!(
+                editor.build(&stored).expect_err("refused").len(),
+                1,
+                "{name}"
+            );
 
-            let last = editor.names(kind).len() - 1;
-            editor.edit(Edit::Remove(kind, last));
-            assert!(editor.build(&base).is_ok(), "{name} removed");
+            untick(&mut editor, kind, name);
+            assert!(editor.build(&stored).is_ok(), "{name} unticked");
         }
     }
 
@@ -810,17 +957,46 @@ mod tests {
         // An empty list is the list's problem.
         assert!(editor.list_is_empty_problem(AlgorithmKind::Cipher, &issues));
         assert!(!editor.list_is_empty_problem(AlgorithmKind::Kex, &issues));
+        // Each offending name has a flagged row of its own, a repeat included.
+        assert_eq!(
+            rows(&editor, AlgorithmKind::Kex, Place::Flagged),
+            [
+                "not-an-algorithm",
+                "kex-strict-c-v00@openssh.com",
+                "curve25519-sha256"
+            ]
+        );
+        assert_eq!(
+            rows(&editor, AlgorithmKind::Mac, Place::Flagged),
+            ["hmac-md5"]
+        );
 
         let refused = editor.build(&stored).expect_err("invalid");
         assert!(refused.len() >= 5, "every problem at once: {refused:?}");
     }
 
     #[test]
+    fn a_flagged_name_stays_until_removed_and_then_the_profile_builds() {
+        let mut stored = blank();
+        stored.kex.push("not-an-algorithm".to_owned());
+        let mut editor = SshConfigEditor::open(&stored);
+        assert!(editor.build(&stored).is_err());
+
+        editor.edit(Edit::List(
+            AlgorithmKind::Kex,
+            ChecklistEdit::RemoveUnknown("not-an-algorithm".to_owned()),
+        ));
+
+        assert_eq!(editor.build(&stored).expect("valid").kex, blank().kex);
+        assert!(rows(&editor, AlgorithmKind::Kex, Place::Flagged).is_empty());
+    }
+
+    #[test]
     fn an_empty_list_cannot_be_saved() {
         let base = blank();
         let mut editor = SshConfigEditor::open(&base);
-        for _ in 0..base.host_key_algorithms.len() {
-            editor.edit(Edit::Remove(AlgorithmKind::HostKey, 0));
+        for name in &base.host_key_algorithms {
+            untick(&mut editor, AlgorithmKind::HostKey, name);
         }
 
         let refused = editor.build(&base).expect_err("no host key algorithm");
@@ -843,16 +1019,16 @@ mod tests {
 
         // Only catalog names are offered; the listed one is not offered again.
         let offered: Vec<&str> = editor
-            .available(AlgorithmKind::Compression)
+            .available_compression()
             .iter()
             .map(|info| info.name)
             .collect();
         assert_eq!(offered, ["zlib@openssh.com", "zlib"]);
-        add(&mut editor, AlgorithmKind::Compression, "zlib@openssh.com");
-        add(&mut editor, AlgorithmKind::Compression, "zlib");
-        add(&mut editor, AlgorithmKind::Compression, "lz4");
-        editor.edit(Edit::MoveUp(AlgorithmKind::Compression, 2));
-        editor.edit(Edit::MoveUp(AlgorithmKind::Compression, 1));
+        editor.edit(Edit::AddCompression("zlib@openssh.com"));
+        editor.edit(Edit::AddCompression("zlib"));
+        editor.edit(Edit::AddCompression("lz4"));
+        editor.edit(Edit::MoveCompressionUp(2));
+        editor.edit(Edit::MoveCompressionUp(1));
         assert!(editor.is_dirty());
 
         let built = editor.build(&base).expect("valid");
@@ -860,8 +1036,8 @@ mod tests {
         assert!(built.compression_enabled());
         assert!(AlgorithmProfile::from_core(&built).is_ok());
 
-        editor.edit(Edit::Remove(AlgorithmKind::Compression, 2));
-        editor.edit(Edit::Remove(AlgorithmKind::Compression, 0));
+        editor.edit(Edit::RemoveCompression(2));
+        editor.edit(Edit::RemoveCompression(0));
         assert!(!editor.is_dirty(), "back to what was opened");
     }
 
@@ -869,7 +1045,7 @@ mod tests {
     fn an_empty_or_unknown_compression_list_cannot_be_saved() {
         let base = blank();
         let mut editor = SshConfigEditor::open(&base);
-        editor.edit(Edit::Remove(AlgorithmKind::Compression, 0));
+        editor.edit(Edit::RemoveCompression(0));
         assert_eq!(
             editor.build(&base).expect_err("no compression entry"),
             [strings::ssh_problem(
@@ -912,7 +1088,7 @@ mod tests {
     fn a_built_profile_keeps_the_id_and_name_of_its_base() {
         let base = blank();
         let mut editor = SshConfigEditor::open(&base);
-        editor.edit(Edit::Remove(AlgorithmKind::Kex, 0));
+        untick(&mut editor, AlgorithmKind::Kex, &base.kex[0]);
 
         let built = editor.build(&base).expect("valid");
 
@@ -927,7 +1103,7 @@ mod tests {
         let base = blank();
         let mut editor = SshConfigEditor::open(&base);
         editor.edit(Edit::AllowLegacy(true));
-        add(&mut editor, AlgorithmKind::Kex, GROUP1);
+        tick(&mut editor, AlgorithmKind::Kex, GROUP1);
         let saved = editor.build(&base).expect("allowed");
 
         editor.mark_saved(&saved);
@@ -936,7 +1112,16 @@ mod tests {
         assert!(editor.issues().is_empty());
         editor.edit(Edit::AllowLegacy(false));
         assert!(editor.is_dirty());
-        assert!(editor.build(&saved).is_err());
+        assert!(
+            !editor
+                .build(&saved)
+                .expect("the legacy name is unticked")
+                .kex
+                .iter()
+                .any(|name| name == GROUP1)
+        );
+        editor.edit(Edit::AllowLegacy(true));
+        assert!(!editor.is_dirty(), "restored to what was saved");
     }
 
     #[test]
@@ -944,15 +1129,17 @@ mod tests {
         let mut editor = editor();
         drop(editor.view());
 
-        add(&mut editor, AlgorithmKind::Kex, GROUP1);
-        drop(editor.view());
         editor.edit(Edit::AllowLegacy(true));
+        tick(&mut editor, AlgorithmKind::Kex, GROUP1);
+        drop(editor.view());
+        editor.edit(Edit::AllowLegacy(false));
         drop(editor.view());
 
         let mut invalid = blank();
         invalid.kex = vec!["nope".to_owned()];
         invalid.macs.clear();
         drop(SshConfigEditor::open(&invalid).view());
+        drop(SshConfigEditor::open(&stored_with(AlgorithmKind::Kex, GROUP1)).view());
     }
 
     #[test]
@@ -1003,13 +1190,22 @@ mod tests {
         #[test]
         fn a_profile_with_a_legacy_algorithm_is_only_written_once_legacy_is_allowed() {
             let mut f = fixture();
-            f.send(ShellMessage::New);
-            f.send(ShellMessage::Name("Old gear".to_owned()));
-            f.send(ShellMessage::Edit(Edit::Add(AlgorithmKind::Kex, GROUP1)));
+            let old = SshConfigProfile {
+                name: "Old gear".to_owned(),
+                ..stored_with(AlgorithmKind::Kex, GROUP1)
+            };
+            f.env.store.save(&old).expect("stored as is");
+            f.shell = Shell::open(&f.env);
+            f.send(ShellMessage::Select(old.id));
+            f.send(ShellMessage::Name("Renamed".to_owned()));
 
             f.send(ShellMessage::Save);
 
-            assert!(f.stored().is_empty(), "nothing written while it is refused");
+            assert_eq!(
+                f.stored()[0].name,
+                "Old gear",
+                "nothing written while refused"
+            );
             assert!(
                 f.shell
                     .problems()
@@ -1018,7 +1214,6 @@ mod tests {
                 "{:?}",
                 f.shell.problems()
             );
-            assert!(f.shell.is_new());
 
             f.send(ShellMessage::Edit(Edit::AllowLegacy(true)));
             f.send(ShellMessage::Save);
@@ -1026,7 +1221,7 @@ mod tests {
             assert!(f.shell.problems().is_empty());
             let stored = f.stored();
             assert_eq!(stored.len(), 1);
-            assert_eq!(stored[0].name, "Old gear");
+            assert_eq!(stored[0].name, "Renamed");
             assert!(stored[0].allow_legacy);
             assert!(stored[0].kex.iter().any(|name| name == GROUP1));
             assert!(
@@ -1040,11 +1235,13 @@ mod tests {
             let mut f = fixture();
             f.send(ShellMessage::New);
             f.send(ShellMessage::Name("Lab".to_owned()));
-            f.send(ShellMessage::Edit(Edit::Remove(AlgorithmKind::Cipher, 0)));
-            f.send(ShellMessage::Edit(Edit::Add(
-                AlgorithmKind::Compression,
-                "zlib",
+            let first_cipher = blank().ciphers[0].clone();
+            f.send(ShellMessage::Edit(toggle(
+                AlgorithmKind::Cipher,
+                &first_cipher,
+                false,
             )));
+            f.send(ShellMessage::Edit(Edit::AddCompression("zlib")));
             f.send(ShellMessage::Save);
             assert!(f.shell.problems().is_empty());
             let id = f.stored()[0].id;
@@ -1057,7 +1254,10 @@ mod tests {
             let editor = shell.editor().expect("open");
             assert!(!editor.is_dirty());
             assert!(editor.profile().compression_enabled());
-            assert_eq!(editor.draft.cipher.len(), blank().ciphers.len() - 1);
+            assert_eq!(
+                editor.names(AlgorithmKind::Cipher).len(),
+                blank().ciphers.len() - 1
+            );
 
             // The session editor's SSH selector lists the profiles of this same store
             // (`EditorStore::load_data` reads `TypedStore<SshConfigProfile>` under the data dir).

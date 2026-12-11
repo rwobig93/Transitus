@@ -599,7 +599,8 @@ fn every_transfer_mode_has_its_own_label_and_explanation() {
 /// The SSH tab offers Tab: the auth method, the profile, the custom algorithms switch, the
 /// delegation check, the smart card key list, its button and the typed token, key id and key
 /// label, the knock choice, the transfer mode and the forwarding group (add, agent, X11 mode),
-/// each section behind its header; a custom set adds its four lists and two checks.
+/// each section behind its header; a custom set adds the controls of its four lists, the
+/// compression choice and the legacy check.
 #[test]
 fn tab_reaches_the_new_ssh_controls() {
     use crate::dialogs::keys::harness::Ui;
@@ -629,7 +630,8 @@ fn tab_reaches_the_new_ssh_controls() {
             start: EditorContext::default().start_algorithms(None),
         },
     )));
-    assert_eq!(stops(&forms), headers + 1 + 5 + 2 + 1 + 3 + 3 + 6);
+    let lists = forms.ssh.algorithms.list_stops();
+    assert_eq!(stops(&forms), headers + 1 + 5 + 2 + 1 + 3 + 3 + lists + 2);
 }
 
 #[test]

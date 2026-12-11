@@ -8,6 +8,9 @@
 //!
 //! The pointer is tracked from the events' window positions, which a scrolling parent does not
 //! shift, so the distance stays right inside a scrollable.
+//!
+//! [`drag_handle`] is the same drag drawn as a narrow handle at the side of a list row, for
+//! moving the row up or down; it fills the height of its row.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
@@ -20,6 +23,12 @@ use crate::theme::Derived;
 
 /// Height of the strip: a few pixels either side of its line, so the pointer can find it.
 pub const GRIP_HEIGHT: f32 = 6.0;
+/// Width of a [`drag_handle`]: its lines and a little room either side.
+pub const HANDLE_WIDTH: f32 = 14.0;
+/// The handle's lines: how many, how long and how far apart.
+const HANDLE_LINES: usize = 3;
+const HANDLE_LINE_LENGTH: f32 = 8.0;
+const HANDLE_LINE_GAP: f32 = 3.0;
 
 /// A strip that reports a drag as `on_change(distance)`, then `on_end`.
 pub fn resize_grip<'a, Message>(
@@ -29,6 +38,19 @@ pub fn resize_grip<'a, Message>(
     ResizeGrip {
         on_change: Box::new(on_change),
         on_end,
+        look: Look::Strip,
+    }
+}
+
+/// A row handle that reports a drag as `on_change(distance)`, then `on_end`, like
+/// [`resize_grip`].
+pub fn drag_handle<'a, Message>(
+    on_change: impl Fn(f32) -> Message + 'a,
+    on_end: Message,
+) -> ResizeGrip<'a, Message> {
+    ResizeGrip {
+        look: Look::Handle,
+        ..resize_grip(on_change, on_end)
     }
 }
 
@@ -36,6 +58,56 @@ pub fn resize_grip<'a, Message>(
 pub struct ResizeGrip<'a, Message> {
     on_change: Box<dyn Fn(f32) -> Message + 'a>,
     on_end: Message,
+    look: Look,
+}
+
+/// How the grip is shaped and drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// A full-width strip with one line, under the box it resizes.
+    Strip,
+    /// A narrow handle of short lines at the side of a row.
+    Handle,
+}
+
+impl Look {
+    fn size(self) -> Size<Length> {
+        match self {
+            Self::Strip => Size::new(Length::Fill, Length::Fixed(GRIP_HEIGHT)),
+            Self::Handle => Size::new(Length::Fixed(HANDLE_WIDTH), Length::Fill),
+        }
+    }
+
+    fn interaction(self, pressed: bool) -> mouse::Interaction {
+        match (self, pressed) {
+            (Self::Strip, _) => mouse::Interaction::ResizingVertically,
+            (Self::Handle, false) => mouse::Interaction::Grab,
+            (Self::Handle, true) => mouse::Interaction::Grabbing,
+        }
+    }
+
+    /// The lines drawn inside `bounds`.
+    fn lines(self, bounds: Rectangle) -> Vec<Rectangle> {
+        match self {
+            Self::Strip => vec![Rectangle {
+                y: bounds.y + (bounds.height - style::BORDER) / 2.0,
+                height: style::BORDER,
+                ..bounds
+            }],
+            Self::Handle => {
+                let span = (HANDLE_LINES - 1) as f32 * HANDLE_LINE_GAP;
+                let top = bounds.y + (bounds.height - span - style::BORDER) / 2.0;
+                (0..HANDLE_LINES)
+                    .map(|line| Rectangle {
+                        x: bounds.x + (bounds.width - HANDLE_LINE_LENGTH) / 2.0,
+                        y: top + line as f32 * HANDLE_LINE_GAP,
+                        width: HANDLE_LINE_LENGTH,
+                        height: style::BORDER,
+                    })
+                    .collect()
+            }
+        }
+    }
 }
 
 /// Where the pointer is and where the current drag started.
@@ -72,11 +144,12 @@ where
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fixed(GRIP_HEIGHT))
+        self.look.size()
     }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
-        layout::atomic(limits, Length::Fill, Length::Fixed(GRIP_HEIGHT))
+        let size = self.look.size();
+        layout::atomic(limits, size.width, size.height)
     }
 
     fn update(
@@ -126,8 +199,9 @@ where
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        if tree.state.downcast_ref::<Drag>().pressed || cursor.is_over(layout.bounds()) {
-            mouse::Interaction::ResizingVertically
+        let pressed = tree.state.downcast_ref::<Drag>().pressed;
+        if pressed || cursor.is_over(layout.bounds()) {
+            self.look.interaction(pressed)
         } else {
             mouse::Interaction::None
         }
@@ -150,18 +224,15 @@ where
         } else {
             Derived::border(theme)
         };
-        let line = Rectangle {
-            y: bounds.y + (bounds.height - style::BORDER) / 2.0,
-            height: style::BORDER,
-            ..bounds
-        };
-        renderer.fill_quad(
-            renderer::Quad {
-                bounds: line,
-                ..renderer::Quad::default()
-            },
-            color,
-        );
+        for line in self.look.lines(bounds) {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: line,
+                    ..renderer::Quad::default()
+                },
+                color,
+            );
+        }
     }
 }
 
@@ -295,6 +366,35 @@ mod tests {
             probe.interaction_at(Point::new(100.0, 30.0)),
             mouse::Interaction::None
         );
+    }
+
+    #[test]
+    fn a_handle_reports_the_same_drag_and_asks_for_the_grab_pointer() {
+        let view: Element<'_, Seen> = iced::widget::row![
+            drag_handle(Seen::Moved, Seen::Ended),
+            iced::widget::space().width(Length::Fill)
+        ]
+        .height(28.0)
+        .into();
+        let mut probe = Probe::sized(view, Size::new(200.0, 40.0));
+        let on_handle = Point::new(7.0, 14.0);
+
+        assert_eq!(probe.interaction_at(on_handle), mouse::Interaction::Grab);
+        assert_eq!(
+            probe.interaction_at(Point::new(100.0, 14.0)),
+            mouse::Interaction::None,
+            "only the handle grabs, not the rest of the row"
+        );
+        let _ = probe.send_at(&[moved(on_handle)], on_handle);
+        let _ = probe.send_at(&[press()], on_handle);
+        let below = Point::new(60.0, 50.0);
+        assert_eq!(probe.send_at(&[moved(below)], below), [Seen::Moved(36.0)]);
+        assert_eq!(
+            probe.interaction_at(below),
+            mouse::Interaction::Grabbing,
+            "held, wherever the pointer is"
+        );
+        assert_eq!(probe.send_at(&[release()], below), [Seen::Ended]);
     }
 
     #[test]

@@ -58,6 +58,18 @@ impl Workspace {
         }
     }
 
+    /// Sets what the tooltip of tab `id` says about its saved session (`None` clears it).
+    /// Returns whether it changed.
+    pub fn set_tab_session_tip(&mut self, id: TabId, tip: Option<TabSessionTip>) -> bool {
+        match self.tiling.tab_mut(id) {
+            Some(tab) if tab.session_tip() != tip.as_ref() => {
+                tab.set_session_tip(tip);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Marks tab `id` as having rung the bell, unless it is the active tab of its tile.
     pub fn ring_bell(&mut self, id: TabId) {
         for (_, tile) in self.tiling.tiles_mut() {

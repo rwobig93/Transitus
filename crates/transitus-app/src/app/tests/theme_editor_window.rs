@@ -526,6 +526,65 @@ fn editing_the_color_of_a_session_updates_its_open_tabs_without_reconnecting() {
 }
 
 #[test]
+fn editing_a_session_updates_the_tip_of_its_open_tabs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_in(&dir, LockedFields::default());
+    let main = app.windows.main_window();
+    let mut saved = crate::panels::session_tree::test_support::root_session("core", "h1", &[]);
+    saved.description = "Edge router".to_owned();
+    let _ = app.windows.open_session(
+        "tab",
+        Some(SessionKey::Saved(saved.id).to_string()),
+        crate::workspace::Content::Placeholder { kind: "x".into() },
+    );
+    let _ = app.windows.open_session(
+        "quick",
+        Some("quick:telnet:quick.example:23".to_owned()),
+        crate::workspace::Content::Placeholder { kind: "x".into() },
+    );
+    let tips = |app: &App| -> Vec<Option<(String, String, String)>> {
+        app.windows
+            .workspace(main)
+            .expect("workspace")
+            .tabs()
+            .filter(|tab| tab.session().is_some())
+            .map(|tab| {
+                tab.session_tip()
+                    .map(|tip| (tip.name.clone(), tip.host.clone(), tip.description.clone()))
+            })
+            .collect()
+    };
+    let show = |app: &mut App, session: &transitus_core::model::Session| {
+        app.panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+            .expect("the tree")
+            .show_sessions(Vec::new(), vec![session.clone()]);
+        let _ = app.session_tree_action(session_tree::Action::StoreChanged(vec![
+            StoreEvent::SessionUpdated {
+                session: session.id,
+            },
+        ]));
+    };
+
+    show(&mut app, &saved);
+    assert_eq!(
+        tips(&app),
+        [
+            Some(("core".into(), "h1".into(), "Edge router".into())),
+            None
+        ]
+    );
+
+    saved.name = "core2".to_owned();
+    saved.description = String::new();
+    show(&mut app, &saved);
+    assert_eq!(
+        tips(&app)[0],
+        Some(("core2".into(), "h1".into(), String::new()))
+    );
+}
+
+#[test]
 fn the_open_tabs_of_a_saved_session_are_found_whatever_their_protocol() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut app = app_in(&dir, LockedFields::default());

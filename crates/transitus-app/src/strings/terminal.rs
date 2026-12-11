@@ -554,6 +554,11 @@ pub fn tab_label_tip(name: &str, label: &str) -> String {
     format!("{name} - {label}")
 }
 
+/// The saved session's name and the address it connects to, for the tab's tooltip.
+pub fn tab_session_tip(name: &str, host: &str) -> String {
+    format!("{name} - {host}")
+}
+
 /// Which of several open tabs of one session a tab is, as its tip and accessible name.
 pub fn tab_number_tip(number: u32, of: usize) -> String {
     format!("{number} of {of}")

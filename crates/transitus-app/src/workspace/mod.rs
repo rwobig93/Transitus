@@ -164,7 +164,7 @@ use transitus_term::security_gate::SharedEscapePolicy;
 
 pub use content::{
     Chrome, ChromeMessage, ConnState, Content, LiveGuard, LiveTracker, SessionOverlay, Tab, TabId,
-    TabSignal, TitleRule,
+    TabSessionTip, TabSignal, TitleRule,
 };
 pub use persist::{SavedLayout, SavedWindow, SavedWindows, WindowsStore};
 use persist::{SavedTab, WorkspaceStore};

@@ -138,7 +138,7 @@ use crate::widgets::protocol_tag::{ProtocolTag, secondary_in_row};
 use crate::widgets::split::{Axis, SplitChange, SplitState, split};
 use crate::widgets::ui::ButtonKind;
 use crate::windows::FromWindow;
-use crate::workspace::DRAG_DEADBAND;
+use crate::workspace::{DRAG_DEADBAND, TabSessionTip};
 use crate::{strings, theme};
 
 pub use self::menu::MenuCommand;
@@ -538,6 +538,16 @@ impl SessionTree {
     /// The color the session `id` is marked with.
     pub fn accent_of(&self, id: SessionId) -> Option<SessionAccent> {
         self.model.session(id)?.accent
+    }
+
+    /// What a tab of the saved session `id` says about it in its tooltip.
+    pub fn tip_of(&self, id: SessionId) -> Option<TabSessionTip> {
+        let session = self.model.session(id)?;
+        Some(TabSessionTip {
+            name: session.name.clone(),
+            host: model::host_of(session).to_owned(),
+            description: session.description.trim().to_owned(),
+        })
     }
 
     /// The protocol profile the saved session `id` is set to; none for a session that is not

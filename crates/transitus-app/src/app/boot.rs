@@ -478,7 +478,7 @@ impl App {
             .set_panel_focus(self.panels.holds_keyboard() || self.toolbar_has_focus());
         self.refresh_command_panel();
         self.refresh_connect_matches();
-        self.refresh_tab_accents();
+        self.refresh_tab_session_marks();
         let tabs = self.reconcile_tabs();
         // Closed monitor windows end their RDP session and their VNC split.
         let closed = self.windows.take_closed_monitor_groups();

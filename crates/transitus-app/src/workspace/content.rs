@@ -389,6 +389,16 @@ pub struct LabelParts<'a> {
     pub host_suffix: Option<&'a str>,
 }
 
+/// What the tab's tooltip says about its saved session; never saved with the layout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabSessionTip {
+    pub name: String,
+    /// The address the session connects to; empty when it has none.
+    pub host: String,
+    /// The session's description, trimmed; empty when it has none.
+    pub description: String,
+}
+
 /// One tab: a title, the session key it is bound to, and its content.
 pub struct Tab {
     id: TabId,
@@ -412,6 +422,8 @@ pub struct Tab {
     broadcast_member: bool,
     /// The color of the saved session the tab shows; never saved with the layout.
     accent: Option<SessionAccent>,
+    /// What the tooltip says about the saved session the tab shows.
+    session_tip: Option<TabSessionTip>,
     /// The tab showed new output while in the background.
     changed: bool,
     /// What the app last reported about the tab's session.
@@ -451,6 +463,7 @@ impl Tab {
             bell: false,
             broadcast_member: false,
             accent: None,
+            session_tip: None,
             changed: false,
             signal: TabSignal::default(),
             overlay: None,
@@ -557,6 +570,14 @@ impl Tab {
 
     pub fn set_accent(&mut self, accent: Option<SessionAccent>) {
         self.accent = accent;
+    }
+
+    pub fn session_tip(&self) -> Option<&TabSessionTip> {
+        self.session_tip.as_ref()
+    }
+
+    pub fn set_session_tip(&mut self, tip: Option<TabSessionTip>) {
+        self.session_tip = tip;
     }
 
     /// Binds the tab to another session key and title without touching its content, and

@@ -594,25 +594,40 @@ fn title_label(tab: &Tab, active: bool) -> Element<'_, Message> {
 }
 
 /// The tooltip of a tab's text: the whole of it, with the session name when the tab shows
-/// something else.
+/// something else. A tab of a saved session opens with its name, host and description, and
+/// names its own title only where that differs from the session name.
 fn label_tip(tab: &Tab) -> String {
     let parts = tab.label_parts();
-    let text = match parts.host_suffix {
-        Some(host) => strings::tab_host_title_tip(parts.main, host),
-        None if parts.main != tab.title() => strings::tab_label_tip(tab.title(), parts.main),
-        None => tab.title().to_owned(),
+    let saved = tab.session_tip();
+    let name = saved.map_or_else(|| tab.title(), |saved| saved.name.as_str());
+    let shown = match parts.host_suffix {
+        Some(host) if saved.is_some() && parts.main == name => Some(host.to_owned()),
+        Some(host) => Some(strings::tab_host_title_tip(parts.main, host)),
+        None if saved.is_some() && parts.main == name => None,
+        None if parts.main != tab.title() => Some(strings::tab_label_tip(tab.title(), parts.main)),
+        None => Some(tab.title().to_owned()),
     };
-    let text = match tab.number() {
-        Some(number) => format!(
-            "{text} ({})",
-            strings::tab_number_tip(number.number, number.of)
-        ),
-        None => text,
+    let number = tab
+        .number()
+        .map(|number| format!("({})", strings::tab_number_tip(number.number, number.of)));
+    let detail = match (shown, number) {
+        (Some(shown), Some(number)) => Some(format!("{shown} {number}")),
+        (shown, number) => shown.or(number),
     };
-    match tab.accent() {
-        Some(accent) => format!("{text}\n{}", strings::session_accent_tip(accent)),
-        None => text,
+    let mut lines = Vec::new();
+    if let Some(saved) = saved {
+        lines.push(if saved.host.is_empty() {
+            saved.name.clone()
+        } else {
+            strings::tab_session_tip(&saved.name, &saved.host)
+        });
+        if !saved.description.is_empty() {
+            lines.push(saved.description.clone());
+        }
     }
+    lines.extend(detail);
+    lines.extend(tab.accent().map(strings::session_accent_tip));
+    lines.join("\n")
 }
 
 /// The glyph and name that tell the tab's status without color; a neutral tab has none.
@@ -1515,6 +1530,57 @@ mod tests {
         tab.set_accent(Some(SessionAccent::Orange));
 
         assert_eq!(label_tip(&tab), "core\nColor: Orange");
+    }
+
+    fn saved_tip(host: &str, description: &str) -> crate::workspace::TabSessionTip {
+        crate::workspace::TabSessionTip {
+            name: "core".to_owned(),
+            host: host.to_owned(),
+            description: description.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_tip_of_a_saved_session_tab_leads_with_its_name_host_and_description() {
+        let tracker = LiveTracker::default();
+        let mut tab = tab(&tracker, "core");
+        tab.set_session_tip(Some(saved_tip("10.0.0.1", "Edge router")));
+        assert_eq!(label_tip(&tab), "core - 10.0.0.1\nEdge router");
+
+        tab.set_accent(Some(SessionAccent::Orange));
+        assert_eq!(
+            label_tip(&tab),
+            "core - 10.0.0.1\nEdge router\nColor: Orange"
+        );
+    }
+
+    #[test]
+    fn the_tip_leaves_out_a_blank_description_and_a_blank_host() {
+        let tracker = LiveTracker::default();
+        let mut tab = tab(&tracker, "core");
+
+        tab.set_session_tip(Some(saved_tip("10.0.0.1", "")));
+        assert_eq!(label_tip(&tab), "core - 10.0.0.1");
+
+        tab.set_session_tip(Some(saved_tip("", "")));
+        assert_eq!(label_tip(&tab), "core");
+    }
+
+    #[test]
+    fn the_tip_names_the_tab_title_only_when_it_differs_from_the_session_name() {
+        let tracker = LiveTracker::default();
+        let mut tab = tab(&tracker, "renamed");
+        tab.set_session_tip(Some(saved_tip("10.0.0.1", "")));
+
+        assert_eq!(label_tip(&tab), "core - 10.0.0.1\nrenamed");
+    }
+
+    #[test]
+    fn a_tab_without_a_saved_session_keeps_its_plain_tip() {
+        let tracker = LiveTracker::default();
+        let tab = tab(&tracker, "quick");
+
+        assert_eq!(label_tip(&tab), "quick");
     }
 
     #[test]

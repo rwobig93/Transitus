@@ -856,10 +856,10 @@ impl App {
         }
     }
 
-    /// Gives every open tab of a saved session the color the session has now, so editing the
-    /// color shows on open tabs without a reconnect. Waits for the tree to have loaded: until
-    /// then no session is known.
-    fn refresh_tab_accents(&mut self) {
+    /// Gives every open tab of a saved session the color and tooltip text the session has now,
+    /// so editing the session shows on open tabs without a reconnect. Waits for the tree to
+    /// have loaded: until then no session is known.
+    fn refresh_tab_session_marks(&mut self) {
         let Some(tree) = self.panels.host::<SessionTree>(&SessionTree::panel_id()) else {
             return;
         };
@@ -873,13 +873,20 @@ impl App {
                 workspace.tabs().filter_map(move |tab| {
                     let id = saved_session_id(tab.session()?)?;
                     let accent = tree.accent_of(id);
-                    (accent != tab.accent()).then_some((window, tab.id(), accent))
+                    let tip = tree.tip_of(id);
+                    (accent != tab.accent() || tip.as_ref() != tab.session_tip()).then_some((
+                        window,
+                        tab.id(),
+                        accent,
+                        tip,
+                    ))
                 })
             })
             .collect();
-        for (window, tab, accent) in changes {
+        for (window, tab, accent, tip) in changes {
             if let Some(workspace) = self.windows.workspace_mut(window) {
                 workspace.set_tab_accent(tab, accent);
+                workspace.set_tab_session_tip(tab, tip);
             }
         }
     }
@@ -2286,7 +2293,7 @@ impl App {
                     })
                     .collect();
                 self.automation.publish_store_change(events);
-                self.refresh_tab_accents();
+                self.refresh_tab_session_marks();
                 let mut tasks = Vec::new();
                 for closed in deleted
                     .iter()

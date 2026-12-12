@@ -3153,9 +3153,9 @@ checksum = "f69800329d37810d4d9e493d254646fd8d5ce8e63435cdc7593dd994cde3fa01"
 
 [[package]]
 name = "ironrdp-cliprdr"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56772c18e4bceb03aa81157cd663080f5b88bc0983c8a4eae6a5784fbce33e85"
+checksum = "f7a3fa4ece68f64d5cfcd659c1038351133f5cf5f06176aa1225d8db1d2c0748"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -3195,9 +3195,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-displaycontrol"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2df22ebcea939c428e31f8e920cb7fe25d342fa63a445f64d185dedf0072d5a"
+checksum = "3f8a64e2260754509baf37a45c952839283ee1c0aa49250a31b28fb535a43f12"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -3208,9 +3208,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-dvc"
-version = "0.10.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47afd86754e12bebc45f32c9f62d8bb51df50b7bafea8cab7addbcf83c456338"
+checksum = "a0c236f21515b251da173bcf67bd57a0d66c22883fb083ac5c58c36e0ecce559"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
@@ -3221,9 +3221,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-dvc-com-plugin"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e05cc598e3f04311192360f3078de25e95a3ee8553cdb8e0ef99c7ea6e103f38"
+checksum = "09dd0cda7d99ffbb7cd35cdb0e79c244343237556ac06dbc5da06c99ed82cfc3"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -3236,9 +3236,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-egfx"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc4c4b1897e3008a2744fa5e780e939e7e8bd4c516b2a10b32d592ea41480df1"
+checksum = "e37c1bdd5558a43bd9dfe989b548dba66f15c533251ffbaf0e6ade44b238fd2a"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -3257,9 +3257,9 @@ checksum = "97c5b444931aeea5d2967c94d493bcc809de63b491ec96389e643c224ba60849"
 
 [[package]]
 name = "ironrdp-graphics"
-version = "0.11.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09c38878a0a7ea52a64be174283e67c7e2a6655933437367cec38a5e23129cc6"
+checksum = "72f1404ca653f90186b2ddfb16a8734d1b742004d8a4a861f024c621a2e36892"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -3299,9 +3299,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-pdu"
-version = "0.11.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52d2251374ed85a74ece0cbf582db91257d7b078aa377dd89feac649fb61769f"
+checksum = "199cd96ac3aa7dada01763d8bc7451e06b899538b259dfcc01a730e2df50b037"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -3323,9 +3323,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-rdpdr"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5bc4a7412d2939a0e7cd3430d0287508a68728870d1f01934fb5b38ee304ebac"
+checksum = "5f833072a9fe580aac081f8a438d783ffe2bd0ea929e8332cbc9a0f23f1e4fa7"
 dependencies = [
  "bitflags 2.13.2",
  "getrandom 0.3.4",
@@ -3338,9 +3338,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-rdpei"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09efc2b197da253f420c5b4cff77f828e6c6773261503b36c137b6fff63b50b0"
+checksum = "e5a0084c226dc52ffde722ee4c6de804c9df6f8c87568e288e26180f55fddf94"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -3352,9 +3352,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-rdpewa"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d21acac0dc081d9dbf3ba38e963fe96ac00a0d6679988a049d04f4c1fb222e8"
+checksum = "8cfd584282f45f78eb140ce485f3dea6193ccebd2dd74b3e4c1d706c864b129b"
 dependencies = [
  "ironrdp-core",
  "ironrdp-dvc",
@@ -3365,9 +3365,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-rdpewa-native"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc4e43b591ee464e42a3b9f4204a2b7b6feb5b61e98448b95f625306b514baa5"
+checksum = "b746d0d2ee0ec2488ecc60b7652e87b4e80c954c63cc9977f2d0946827705b91"
 dependencies = [
  "ironrdp-rdpewa",
  "tracing",
@@ -3376,9 +3376,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-rdpsnd"
-version = "0.11.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96e87a8b2a50e2be2203b7db13c6038b598f7b741080da5fc2854c111dbdc855"
+checksum = "45e718a02456d5c2d78f8ef3229ccd218f1f81bd017f72200c32a5f4f2a243bb"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -3391,9 +3391,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-rdpsnd-native"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03efdf6b486987efb6c1c0f9038742f0fb5a5d7e527955f8dbde11cfe46c0e89"
+checksum = "2aac22f50bee8e6c373c58a522244a504a7f5edf1893b968efd6e8052d948851"
 dependencies = [
  "cpal",
  "ironrdp-core",
@@ -3406,9 +3406,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-session"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "962ae82b680b3e60ad2f847f74a2b94af3330aa7a146cdb1c2be13420afa8493"
+checksum = "c6071ac211dbbd0f3f163ebdfbee8efd5e68590a54c8213d6b2c69868bd60d21"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
@@ -3425,9 +3425,9 @@ dependencies = [
 
 [[package]]
 name = "ironrdp-svc"
-version = "0.10.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8643434c98343ca0c52e951af4a7c3be52dc60753d2b2b48e4353a3fcf38ac8b"
+checksum = "0879d8871543eba79f536754669a3f2041443def2ef52af15ff15c326b13515a"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
@@ -4861,9 +4861,9 @@ dependencies = [
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]

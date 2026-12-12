@@ -12,44 +12,45 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-# IronRDP (Devolutions, MIT OR Apache-2.0), 2026-10 release train (no umbrella release). Only
+# IronRDP (Devolutions, MIT OR Apache-2.0), 2026-12 release train (no umbrella release). Only
 # the sans-IO connector/session crates and the tokio framing carry the RDP leg, whose TLS is our
 # own (`tls` module): `ironrdp-tls` checks only native roots and always honours SSLKEYLOGFILE.
 # Virtual channels (`channels` module): cliprdr for clipboard text, rdpdr with our own drive
 # backend (`ironrdp-rdpdr-native` escapes the shared folder), rdpsnd for audio output when a
 # session turns it on and otherwise as the silent companion Windows needs next to rdpdr.
-ironrdp-cliprdr = "0.9.0"
+ironrdp-cliprdr = "0.9.1"
 # sspi stays 0.23.0 until a connector release pins picky >= 7.0.0-rc.27 (sspi 0.23.1 needs it).
 ironrdp-connector = "0.12.0"
 ironrdp-core = "0.3.1"
-ironrdp-displaycontrol = "0.10.0"
-ironrdp-dvc = "0.10.0"
+ironrdp-displaycontrol = "0.11.0"
+ironrdp-dvc = "0.10.1"
 # The graphics pipeline (MS-RDPEGFX, `graphics` module), offered when a session turns H.264 or
 # the pipeline on. Its optional decoder features stay off: the H.264 decoder is `rust_h264`.
-ironrdp-egfx = "0.5.0"
-ironrdp-graphics = "0.11.0"
+ironrdp-egfx = "0.5.1"
+ironrdp-graphics = "0.11.1"
 # RD Gateway transport (`gateway` module): `GwClient` opens the MS-TSGU tunnel itself, securing it
 # through `ironrdp-tls` with our pins in its validation callback. No TLS feature of its own: the
 # `ironrdp-tls` line below selects rustls on `ring`. Its sspi `network_client` feature brings
 # reqwest with rustls on aws-lc-rs (aws-lc-sys, a C build; ISC, Apache-2.0, MIT, BSD-3-Clause),
 # so both providers are compiled and `gateway::ensure_process_provider` installs `ring` as the
-# process default `ironrdp-tls` needs.
+# process default `ironrdp-tls` needs. Held at 0.1.0: 0.1.1 pins picky =7.0.0-rc.31 (through sspi
+# 0.24) while ironrdp-connector 0.12.0 pins rc.26, and the lock holds only one picky 7.
 ironrdp-mstsgu = { version = "0.1.0", default-features = false }
-ironrdp-pdu = "0.11.0"
-ironrdp-rdpdr = "0.9.0"
+ironrdp-pdu = "0.11.1"
+ironrdp-rdpdr = "0.9.1"
 # WebAuthn redirection (MS-RDPEWA, `channels::webauthn`): only its CBOR codec and request and
 # response types (`pdu`). The channel processor is our own so one request guard sees every
 # request whatever the backend; the crate's `RdpewaClient` answers GET_CREDENTIALS and
 # GET_AUTHENTICATOR_LIST itself and hides the raw request the Windows plugin backend needs.
-ironrdp-rdpewa = "0.2.0"
-ironrdp-rdpsnd = "0.11.0"
+ironrdp-rdpewa = "0.3.0"
+ironrdp-rdpsnd = "0.11.1"
 # Audio output (`channels::audio`): the CPAL playback backend (cpal Apache-2.0; ALSA on Linux,
 # which needs libasound2-dev to build; WASAPI on Windows). No default features: Opus and AAC stay
 # off, so it decodes only PCM, ADPCM and G.711.
-ironrdp-rdpsnd-native = { version = "0.8.0", default-features = false }
-ironrdp-session = "0.13.0"
+ironrdp-rdpsnd-native = { version = "0.9.0", default-features = false }
+ironrdp-session = "0.14.0"
 # `ChannelFlags` for the multi-monitor layout PDU (encode_dvc_messages); already in the tree.
-ironrdp-svc = "0.10.0"
+ironrdp-svc = "0.10.1"
 # The gateway leg's TLS (through `ironrdp-mstsgu`) and its callback types.
 ironrdp-tls = { version = "0.3.0", default-features = false, features = ["rustls-ring"] }
 ironrdp-tokio = "0.12.0"
@@ -92,8 +93,8 @@ windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_F
 # client plugin (the path mstsc takes; it serves hosts that send only the clientDataHash), and the
 # public WebAuthn API for hosts that send clientDataJSON when the plugin cannot load. Their COM
 # and FFI code is unsafe; the workspace `unsafe_code = "deny"` covers this repo's crates only.
-ironrdp-dvc-com-plugin = "0.3.0"
-ironrdp-rdpewa-native = "0.2.0"
+ironrdp-dvc-com-plugin = "0.3.1"
+ironrdp-rdpewa-native = "0.3.0"
 
 [dev-dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }

@@ -15,7 +15,7 @@
 //!   `ironrdp-rdpdr-native` is not used); requests it does not implement (flush, security,
 //!   newer IRPs) are refused, and IronRDP itself refuses unknown information classes. Smart
 //!   card calls (MS-RDPESC) are decoded too; what it leaves out is listed in [`smartcard`].
-//! - `ironrdp-rdpsnd` 0.11 with `ironrdp-rdpsnd-native` 0.8: the `WaveInfo` + `Wave` PDUs of
+//! - `ironrdp-rdpsnd` 0.11 with `ironrdp-rdpsnd-native` 0.9: the `WaveInfo` + `Wave` PDUs of
 //!   older servers such as xrdp and the version 8 `Wave2` PDU, played through CPAL when the
 //!   session turns audio output on ([`audio`]). Otherwise a silent rdpsnd channel with no
 //!   formats rides along with RDPDR, because Windows servers only use RDPDR when rdpsnd is

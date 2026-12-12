@@ -664,7 +664,11 @@ impl RdpDriver {
             | ActiveStageOutput::AutoReconnectCookie(_)
             | ActiveStageOutput::AutoReconnectFailed
             | ActiveStageOutput::WindowingOrders(_)
-            | ActiveStageOutput::WindowSurfaceUpdates(_) => {
+            | ActiveStageOutput::WindowSurfaceUpdates(_)
+            | ActiveStageOutput::KeyboardIndicators(_)
+            | ActiveStageOutput::KeyboardImeStatus(_)
+            | ActiveStageOutput::PlaySound(_)
+            | ActiveStageOutput::ServerStatus(_) => {
                 tracing::trace!("RDP session output ignored");
             }
         }

@@ -62,7 +62,7 @@ const CONTENT_LOGGING_TARGETS: &[&str] = &[
 /// Targets whose INFO events name the website a WebAuthn ceremony signs in to, capped at WARN:
 /// Transitus logs the rpId at DEBUG at most.
 ///
-/// - `ironrdp_rdpewa_native`: the public webauthn.dll API backend (0.2.0) logs `rp_id` at INFO
+/// - `ironrdp_rdpewa_native`: the public webauthn.dll API backend (0.3.0) logs `rp_id` at INFO
 ///   before every MakeCredential and GetAssertion (`backend.rs:300`, `:364`); its WARN lines
 ///   carry static error texts and HRESULTs only.
 const SITE_LOGGING_TARGETS: &[&str] = &["ironrdp_rdpewa_native"];

@@ -12,10 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-# unicode-segmentation stays on an unreleased git rev for UCD 18.0.0 tables: 1.13.3 (2026-06-01) is
-# the latest release and ships UCD 17.0.0. Return to the crates.io version once it cuts a
-# release with UNICODE_VERSION = (18, 0, 0) (see crate docs in src/lib.rs). unicode-width 0.2.3 has it.
-unicode-segmentation = { version = "1.13.3", git = "https://github.com/unicode-rs/unicode-segmentation", rev = "346f36a42592047c3f3f324141554f05ac0b5908" }
+unicode-segmentation = "1.14.0"
 unicode-width = { version = "0.2.3", default-features = false }
 # VT state machine only (0.15.0 confirmed latest on crates.io 2026-09-28). Default
 # features stay off: `std` swaps the bounded OSC buffer for an unbounded Vec (see src/parser.rs).

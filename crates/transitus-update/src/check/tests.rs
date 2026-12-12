@@ -859,11 +859,14 @@ fn other_error_statuses_are_not_retried() {
 
 #[test]
 fn an_unreachable_server_is_a_network_error() {
-    let dead = MockServer::start(|_| MockResponse::status(200));
-    let base = dead.base_url();
-    drop(dead);
-
-    let result = checker_for(&base, "1.0.0", settings(ProxyPlan::default())).check_now();
+    // Port 1 is never handed out as an ephemeral port, so no parallel test's mock can answer there
+    // (a freed mock port could be taken by another test before the request is sent).
+    let result = checker_for(
+        "http://127.0.0.1:1",
+        "1.0.0",
+        settings(ProxyPlan::default()),
+    )
+    .check_now();
 
     assert!(
         matches!(

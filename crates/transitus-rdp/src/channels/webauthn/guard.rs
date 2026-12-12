@@ -199,7 +199,7 @@ pub enum Screened {
     ApiVersion,
     Iuvpaa,
     Cancel {
-        /// `webAuthNPara.cancellationId`, when the server sent one.
+        /// The request body, else `webAuthNPara.cancellationId`, when the server sent one.
         cancellation_id: Option<Vec<u8>>,
     },
     GetCredentials {
@@ -347,7 +347,12 @@ impl RequestGuard {
             RpcCommand::ApiVersion => Screened::ApiVersion,
             RpcCommand::Iuvpaa => Screened::Iuvpaa,
             RpcCommand::CancelCurOp => Screened::Cancel {
-                cancellation_id: decoded.webauthn_para.and_then(|para| para.cancellation_id),
+                // MS-RDPEWA: the request field carries the id; the para copy is the fallback.
+                cancellation_id: if decoded.request_body.is_empty() {
+                    decoded.webauthn_para.and_then(|para| para.cancellation_id)
+                } else {
+                    Some(decoded.request_body)
+                },
             },
             RpcCommand::GetCredentials => Screened::GetCredentials {
                 rp_id: decoded.rp_id,

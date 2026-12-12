@@ -245,6 +245,7 @@ async fn a_cancel_reaches_the_plugin_and_the_plugin_answers_the_ceremony() {
     let log = log.lock().expect("log");
     let forwarded = RdpewaRequest::decode(&log.delivered[1].1).expect("a request");
     assert_eq!(forwarded.command, RpcCommand::CancelCurOp);
+    assert_eq!(forwarded.request_body, CANCELLATION_ID);
     assert_eq!(
         forwarded
             .webauthn_para

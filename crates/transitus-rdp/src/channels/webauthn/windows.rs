@@ -509,7 +509,7 @@ fn cancel_request(cancellation_id: &[u8]) -> Result<Vec<u8>, String> {
             cancellation_id: Some(cancellation_id.to_vec()),
             ..WebAuthnPara::default()
         }),
-        request_body: Vec::new(),
+        request_body: cancellation_id.to_vec(),
         raw: std::collections::BTreeMap::new(),
     }
     .encode()

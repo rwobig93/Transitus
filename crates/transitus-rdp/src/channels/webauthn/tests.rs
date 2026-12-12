@@ -211,14 +211,27 @@ pub(super) fn command(
 }
 
 pub(super) fn cancel(cancellation_id: &[u8]) -> Vec<u8> {
-    command(
-        RpcCommand::CancelCurOp,
-        Some(WebAuthnPara {
-            cancellation_id: Some(cancellation_id.to_vec()),
+    cancel_with(cancellation_id, Some(cancellation_id))
+}
+
+/// A CANCEL_CUR_OP carrying the id in the request body and/or the para copy.
+pub(super) fn cancel_with(body: &[u8], para: Option<&[u8]>) -> Vec<u8> {
+    RdpewaRequest {
+        command: RpcCommand::CancelCurOp,
+        flags: 0,
+        rp_id: None,
+        timeout_ms: 0,
+        transaction_id: TRANSACTION_ID.to_vec(),
+        client_data_json: None,
+        webauthn_para: para.map(|id| WebAuthnPara {
+            cancellation_id: Some(id.to_vec()),
             ..WebAuthnPara::default()
         }),
-        None,
-    )
+        request_body: body.to_vec(),
+        raw: BTreeMap::new(),
+    }
+    .encode()
+    .expect("request")
 }
 
 /// The authenticator's answer the fake backend sends.

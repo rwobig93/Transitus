@@ -170,3 +170,34 @@ fn client_data_members_are_read_strictly() {
         "too deep"
     );
 }
+
+#[test]
+fn a_cancel_id_in_the_request_body_is_read_and_preferred_over_the_para_copy() {
+    use crate::channels::webauthn::tests::{CANCELLATION_ID, cancel_with};
+
+    let other = [0xee_u8; 16];
+    for request in [
+        cancel_with(&CANCELLATION_ID, None),
+        cancel_with(&CANCELLATION_ID, Some(&other)),
+    ] {
+        match RequestGuard.screen(&request) {
+            Ok(Screened::Cancel { cancellation_id }) => {
+                assert_eq!(cancellation_id.as_deref(), Some(&CANCELLATION_ID[..]));
+            }
+            other => panic!("expected a cancel, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_cancel_id_only_in_the_para_is_the_fallback() {
+    use crate::channels::webauthn::tests::{CANCELLATION_ID, cancel_with};
+
+    let request = cancel_with(&[], Some(&CANCELLATION_ID));
+    match RequestGuard.screen(&request) {
+        Ok(Screened::Cancel { cancellation_id }) => {
+            assert_eq!(cancellation_id.as_deref(), Some(&CANCELLATION_ID[..]));
+        }
+        other => panic!("expected a cancel, got {other:?}"),
+    }
+}

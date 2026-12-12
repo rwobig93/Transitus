@@ -32,7 +32,7 @@ mod guard;
 use ironrdp_connector::ClientConnector;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
-use ironrdp_egfx::decode::H264Decoder;
+use ironrdp_egfx::decode::{DecoderFactory, H264Decoder};
 use ironrdp_egfx::pdu::{
     CapabilitiesV8Flags, CapabilitiesV10Flags, CapabilitiesV81Flags, CapabilitiesV103Flags,
     CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitySet,
@@ -105,12 +105,36 @@ impl GraphicsOffer {
             return;
         };
         let capabilities = PipelineCapabilities::for_decoder(decoder.is_some());
-        drdynvc.attach_dynamic_channel(GuardedPipeline::new(GraphicsPipelineClient::new(
-            Box::new(capabilities),
+        drdynvc.attach_dynamic_channel(GuardedPipeline::new(Self::client(
+            capabilities,
             decoder,
+            surface_decoders(),
         )));
         connector.config.support_dyn_vc_gfx_protocol = true;
     }
+
+    /// The pipeline client. `decoder` serves the first surface that sends H.264 and `factory`
+    /// every other one, so no two streams share a decoder; without a decoder there is no H.264
+    /// and no factory.
+    fn client(
+        capabilities: PipelineCapabilities,
+        decoder: Option<Box<dyn H264Decoder>>,
+        factory: DecoderFactory,
+    ) -> GraphicsPipelineClient {
+        let with_decoder = decoder.is_some();
+        let client = GraphicsPipelineClient::new(Box::new(capabilities), decoder);
+        if with_decoder {
+            client.with_h264_decoder_factory(factory)
+        } else {
+            client
+        }
+    }
+}
+
+/// Makes the decoder of one more surface's H.264 stream. Like the connection's first decoder it
+/// returns the YUV planes, which the pipeline requires of every decoder it holds.
+fn surface_decoders() -> DecoderFactory {
+    Box::new(|| Some(Box::new(decoder::RustH264Decoder::new()) as Box<dyn H264Decoder>))
 }
 
 /// The pipeline's handler: the capability sets it advertises, newest first, by whether there
@@ -267,11 +291,19 @@ impl GraphicsPipelineHandler for PipelineCapabilities {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
     use ironrdp_core::{Decode as _, ReadCursor, encode_vec};
     use ironrdp_dvc::DvcProcessor as _;
-    use ironrdp_egfx::decode::{DecodedFrame, DecoderResult};
-    use ironrdp_egfx::pdu::{CapabilitiesAdvertisePdu, CapabilityVersion, GfxPdu};
+    use ironrdp_egfx::decode::{DecodedFrame, DecoderError, DecoderResult};
+    use ironrdp_egfx::pdu::{
+        Avc420BitmapStream, CapabilitiesAdvertisePdu, CapabilitiesConfirmPdu, CapabilityVersion,
+        Codec1Type, CreateSurfacePdu, GfxPdu, PixelFormat, QuantQuality, ResetGraphicsPdu,
+        WireToSurface1Pdu,
+    };
     use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags;
+    use ironrdp_pdu::geometry::ExclusiveRectangle;
     use transitus_core::logging::Secret;
 
     use super::*;
@@ -494,6 +526,138 @@ mod tests {
                 ("8", false),
             ]
         );
+    }
+
+    /// The factory makes a new decoder with planes on every call.
+    #[test]
+    fn the_surface_factory_makes_distinct_decoders_with_planes() {
+        let mut factory = surface_decoders();
+        let first = factory().expect("a decoder");
+        let second = factory().expect("a decoder");
+
+        assert!(first.supports_yuv420());
+        assert!(second.supports_yuv420());
+        let address = |decoder: &dyn H264Decoder| std::ptr::from_ref(decoder).cast::<()>();
+        assert_ne!(address(first.as_ref()), address(second.as_ref()));
+    }
+
+    /// A decoder that logs its label when asked to decode, then refuses.
+    struct Labelled {
+        label: usize,
+        log: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl H264Decoder for Labelled {
+        fn decode(&mut self, _data: &[u8]) -> DecoderResult<DecodedFrame> {
+            self.log.lock().expect("log").push(self.label);
+            Err(DecoderError::msg("recording only"))
+        }
+    }
+
+    /// `pdu` as the server sends it: one ZGFX segment holding the data uncompressed.
+    fn gfx(pdu: &GfxPdu) -> Vec<u8> {
+        let mut segment = vec![0xE0, 0x04];
+        segment.extend(encode_vec(pdu).expect("encode"));
+        segment
+    }
+
+    fn square() -> ExclusiveRectangle {
+        ExclusiveRectangle {
+            left: 0,
+            top: 0,
+            right: 16,
+            bottom: 16,
+        }
+    }
+
+    fn avc420_update(surface_id: u16) -> Vec<u8> {
+        let stream = Avc420BitmapStream {
+            rectangles: vec![square()],
+            quant_qual_vals: vec![QuantQuality {
+                quantization_parameter: 20,
+                progressive: false,
+                quality: 100,
+            }],
+            data: &[0, 0, 0, 1, 9, 0xf0],
+        };
+        gfx(&GfxPdu::WireToSurface1(WireToSurface1Pdu {
+            surface_id,
+            codec_id: Codec1Type::Avc420,
+            pixel_format: PixelFormat::XRgb,
+            destination_rectangle: square(),
+            bitmap_data: encode_vec(&stream).expect("encode stream"),
+        }))
+    }
+
+    /// Two surfaces sending H.264 each decode with their own decoder: the connection's first
+    /// decoder serves the first one and the factory makes one for the second.
+    #[test]
+    fn surfaces_do_not_share_a_decoder() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let made = Arc::new(AtomicUsize::new(0));
+        let factory: DecoderFactory = Box::new({
+            let (log, made) = (Arc::clone(&log), Arc::clone(&made));
+            move || {
+                Some(Box::new(Labelled {
+                    label: made.fetch_add(1, Ordering::SeqCst) + 1,
+                    log: Arc::clone(&log),
+                }) as Box<dyn H264Decoder>)
+            }
+        });
+        let first = Labelled {
+            label: 0,
+            log: Arc::clone(&log),
+        };
+        let mut client =
+            GraphicsOffer::client(PipelineCapabilities::H264, Some(Box::new(first)), factory);
+
+        let confirmed = CapabilitySet::V8_1 {
+            flags: CapabilitiesV81Flags::AVC420_ENABLED | CapabilitiesV81Flags::SMALL_CACHE,
+        };
+        let _ = client.start(7).expect("start");
+        let mut setup = vec![
+            GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(&confirmed)),
+            GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                width: 64,
+                height: 64,
+                monitors: Vec::new(),
+            }),
+        ];
+        for surface_id in [1, 2] {
+            setup.push(GfxPdu::CreateSurface(CreateSurfacePdu {
+                surface_id,
+                width: 16,
+                height: 16,
+                pixel_format: PixelFormat::XRgb,
+            }));
+        }
+        for pdu in &setup {
+            client.process(7, &gfx(pdu)).expect("setup");
+        }
+
+        for surface_id in [1, 2, 1, 2] {
+            // The recording decoders refuse, which the pipeline reports as an error.
+            let _ = client.process(7, &avc420_update(surface_id));
+        }
+
+        assert_eq!(*log.lock().expect("log"), [0, 1, 0, 1]);
+        assert_eq!(made.load(Ordering::SeqCst), 1);
+    }
+
+    /// Without a decoder the factory is not attached, so it is never asked.
+    #[test]
+    fn without_a_decoder_the_factory_is_not_attached() {
+        let made = Arc::new(AtomicUsize::new(0));
+        let factory: DecoderFactory = Box::new({
+            let made = Arc::clone(&made);
+            move || {
+                made.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+        });
+        let mut client = GraphicsOffer::client(PipelineCapabilities::WithoutH264, None, factory);
+        let _ = client.start(7).expect("start");
+        assert_eq!(made.load(Ordering::SeqCst), 0);
     }
 
     /// A decoder gets the same list with the pipeline switch on as with H.264 alone.

@@ -782,7 +782,7 @@ mod tests {
             let theme = app_theme.iced();
             let strip = theme.palette().background;
             let high = app_theme.id.starts_with("high-contrast");
-            let min = if high { floor::HIGH_TAB } else { 1.1 };
+            let min = if high { floor::HIGH_TAB } else { floor::TAB };
             for status in STATUSES {
                 let fill = |active| match tab_style(&theme, active, false, false, status).background
                 {

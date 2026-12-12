@@ -173,8 +173,6 @@ fn client_data_members_are_read_strictly() {
 
 #[test]
 fn a_cancel_id_in_the_request_body_is_read_and_preferred_over_the_para_copy() {
-    use crate::channels::webauthn::tests::{CANCELLATION_ID, cancel_with};
-
     let other = [0xee_u8; 16];
     for request in [
         cancel_with(&CANCELLATION_ID, None),
@@ -191,8 +189,6 @@ fn a_cancel_id_in_the_request_body_is_read_and_preferred_over_the_para_copy() {
 
 #[test]
 fn a_cancel_id_only_in_the_para_is_the_fallback() {
-    use crate::channels::webauthn::tests::{CANCELLATION_ID, cancel_with};
-
     let request = cancel_with(&[], Some(&CANCELLATION_ID));
     match RequestGuard.screen(&request) {
         Ok(Screened::Cancel { cancellation_id }) => {
@@ -200,4 +196,30 @@ fn a_cancel_id_only_in_the_para_is_the_fallback() {
         }
         other => panic!("expected a cancel, got {other:?}"),
     }
+}
+
+// Kept local rather than shared with the channel tests: the fuzz crate includes this module on its
+// own, without the rest of the channel code.
+const CANCELLATION_ID: [u8; 16] = [
+    0x5a, 0x0c, 0x77, 0x31, 0xe2, 0x4b, 0x9d, 0x08, 0x6f, 0x15, 0xa3, 0xc4, 0x2e, 0x91, 0xb0, 0x6d,
+];
+
+/// A CANCEL_CUR_OP carrying the id in the request body and/or the para copy.
+fn cancel_with(body: &[u8], para: Option<&[u8]>) -> Vec<u8> {
+    RdpewaRequest {
+        command: RpcCommand::CancelCurOp,
+        flags: 0,
+        rp_id: None,
+        timeout_ms: 0,
+        transaction_id: vec![0x10; 16],
+        client_data_json: None,
+        webauthn_para: para.map(|id| ironrdp_rdpewa::pdu::WebAuthnPara {
+            cancellation_id: Some(id.to_vec()),
+            ..ironrdp_rdpewa::pdu::WebAuthnPara::default()
+        }),
+        request_body: body.to_vec(),
+        raw: BTreeMap::new(),
+    }
+    .encode()
+    .expect("request")
 }

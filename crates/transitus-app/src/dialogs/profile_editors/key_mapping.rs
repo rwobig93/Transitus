@@ -21,6 +21,10 @@ use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::ui::ButtonKind;
 
+/// The Insert key list sizes itself to its widest label, and the open menu is as wide as the
+/// closed list, so a fixed width would cut off the longer group headings.
+const INSERT_KEY_WIDTH: Length = Length::Shrink;
+
 /// What a binding does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
@@ -312,7 +316,7 @@ impl KeyMappingEditor {
                         },
                     )
                     .placeholder(strings::KEY_MAPPING_INSERT_KEY)
-                    .width(130),
+                    .width(INSERT_KEY_WIDTH),
                 );
         }
         lines = lines.push(when_pressed).push(send).push(
@@ -465,6 +469,17 @@ mod tests {
             .into_iter()
             .find(|profile| !profile.bindings.is_empty())
             .expect("a built-in with bindings")
+    }
+
+    #[test]
+    fn the_insert_key_list_is_as_wide_as_its_widest_label() {
+        assert_eq!(INSERT_KEY_WIDTH, Length::Shrink);
+        assert!(
+            InsertChoice::all()
+                .iter()
+                .any(|choice| choice.to_string().len() > 20),
+            "the longest headings are what a fixed width would cut off"
+        );
     }
 
     #[test]

@@ -59,11 +59,16 @@ class LaneDriver:
 
 	def run(self, distros: Sequence[str], lanes: Sequence[str]) -> list[LaneResult]:
 		results: list[LaneResult] = []
+		host_kernel = self.host_kernel()
 		for key in distros:
 			for name in lanes:
 				lane = LANES[name]
 				if not lane.applies_to(self.images.distro(key)):
 					print(f"SKIPPED  {key:11} {name:9} (the lane runs on {', '.join(lane.distros or ())} only)", flush=True)
+					continue
+				reason = lane.skip_reason(self.images.distro(key), host_kernel)
+				if reason:
+					print(f"SKIPPED  {key:11} {name:9} ({reason})", flush=True)
 					continue
 				result = self.__run_one(key, lane)
 				results.append(result)
@@ -71,6 +76,14 @@ class LaneDriver:
 				if result.status == "failed" or self.verbose:
 					self.__report(result)
 		return results
+
+	def host_kernel(self) -> str | None:
+		"""The kernel version of the Docker host, or `None` when docker does not tell."""
+		try:
+			done = self.docker.run("info", "--format", "{{.KernelVersion}}", timeout_s=30)
+		except OSError:
+			return None
+		return (done.output.strip() or None) if done.ok else None
 
 	def __run_one(self, key: str, lane: Lane) -> LaneResult:
 		pending = lane.pending()

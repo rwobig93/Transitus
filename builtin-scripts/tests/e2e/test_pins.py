@@ -14,7 +14,7 @@ from pathlib import Path
 # Local packages
 from transitus_sysadmin import CommandResult
 
-from .containers import SCRIPT_PATH, Container, ImageTable
+from .containers import SCRIPT_PATH, Container, Distro, ImageTable
 from .exec_remote import Docker
 from .lanes import LANES
 
@@ -135,6 +135,30 @@ class ListingTests(unittest.TestCase):
 		for lane in LANES.values():
 			for slug in lane.pending():
 				self.assertIn(slug, {"cert-expiry", "firewall-status"}, f"{lane.name} names {slug}, which does not exist")
+
+
+class SkipReasonTests(unittest.TestCase):
+	WSL = "6.18.33.2-microsoft-standard-WSL2"
+
+	def test_leap_on_a_four_part_host_kernel_gives_a_reason(self) -> None:
+		reason = LANES["lvm"].skip_reason(ImageTable.read().distro("leap"), self.WSL)
+		self.assertIsNotNone(reason)
+		self.assertIn(self.WSL, reason or "")
+
+	def test_leap_on_a_three_part_host_kernel_runs(self) -> None:
+		self.assertIsNone(LANES["lvm"].skip_reason(ImageTable.read().distro("leap"), "6.8.0-45-generic"))
+
+	def test_leap_on_an_unknown_host_kernel_runs(self) -> None:
+		self.assertIsNone(LANES["lvm"].skip_reason(ImageTable.read().distro("leap"), None))
+
+	def test_another_distro_on_a_four_part_host_kernel_runs(self) -> None:
+		self.assertIsNone(LANES["lvm"].skip_reason(ImageTable.read().distro("rocky9"), self.WSL))
+
+	def test_the_other_lanes_never_skip(self) -> None:
+		distro: Distro = ImageTable.read().distro("leap")
+		for lane in LANES.values():
+			if lane.name != "lvm":
+				self.assertIsNone(lane.skip_reason(distro, self.WSL), lane.name)
 
 
 # endregion

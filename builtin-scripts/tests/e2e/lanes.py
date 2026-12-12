@@ -10,7 +10,7 @@ from typing import ClassVar
 # Local packages
 from transitus_sysadmin import ExitCode
 
-from .containers import Container
+from .containers import Container, Distro
 from .exec_remote import ExecUi
 from .lane_base import Lane, LaneContext
 
@@ -258,9 +258,16 @@ class LvmLane(Lane):
 	privileged = True
 	default = False
 
+	# The growpart of Leap cannot read a kernel version of four numbers, such as 6.18.33.2-microsoft-standard-WSL2 of Docker Desktop.
+	FOUR_PART_KERNEL = re.compile(r"^\d+\.\d+\.\d+\.\d+")
 	GROW_GIB = 2
 	# Extent rounding, the partition table and the filesystem's own structures keep a little of the added space.
 	SLACK = 128 * 1024**2
+
+	def skip_reason(self, distro: Distro, host_kernel: str | None) -> str | None:
+		if distro.key == "leap" and host_kernel and self.FOUR_PART_KERNEL.match(host_kernel):
+			return f"growpart of leap cannot read the host kernel version {host_kernel}; run it on a native Linux Docker host"
+		return None
 
 	def prepare(self, container: Container) -> None:
 		super().prepare(container)

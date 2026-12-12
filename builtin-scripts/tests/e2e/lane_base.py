@@ -137,6 +137,10 @@ class Lane(ABC):
 	def applies_to(self, distro: Distro) -> bool:
 		return self.distros is None or distro.key in self.distros
 
+	def skip_reason(self, distro: Distro, host_kernel: str | None) -> str | None:
+		"""Why the lane cannot run on this distribution and Docker host kernel, or `None` to run it; `host_kernel` is `None` when it is unknown."""
+		return None
+
 	def prepare(self, container: Container) -> None:
 		"""Installs the prerequisites; a lane overrides this when it needs more than packages."""
 		if container.systemd:

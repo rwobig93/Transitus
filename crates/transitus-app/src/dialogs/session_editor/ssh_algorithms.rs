@@ -314,6 +314,7 @@ pub fn view<'a>(
     let look = ChecklistLook {
         allow_legacy: form.allow_legacy,
         locked: fields.form.field_state(FieldId::SshAlgorithms) != RowState::Editable,
+        owner: "session",
         issues: &issues,
     };
     for list in form.lists() {

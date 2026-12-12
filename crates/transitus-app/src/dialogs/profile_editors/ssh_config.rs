@@ -416,6 +416,7 @@ impl ProfileEditor for SshConfigEditor {
         let look = ChecklistLook {
             allow_legacy: self.draft.allow_legacy,
             locked: false,
+            owner: "profile",
             issues: &issues,
         };
         for kind in LISTS {

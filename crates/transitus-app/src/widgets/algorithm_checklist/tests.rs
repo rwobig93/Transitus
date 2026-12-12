@@ -290,8 +290,79 @@ fn look(allow_legacy: bool, locked: bool) -> ChecklistLook<'static> {
     ChecklistLook {
         allow_legacy,
         locked,
+        owner: "profile",
         issues: &[],
     }
+}
+
+#[test]
+fn the_legacy_lockout_reason_names_the_switch_the_owner_and_the_legacy_reason() {
+    let text = strings::ssh_legacy_locked_out("session", "weak cipher");
+
+    assert!(text.contains(strings::SSH_ALLOW_LEGACY), "{text}");
+    assert!(text.contains("this session"), "{text}");
+    assert!(text.contains("weak cipher"), "{text}");
+}
+
+/// How many pixels below the row of `name` change when the pointer rests on its label, which
+/// only a tip opened by that row can do.
+fn tip_pixels(list: &AlgorithmChecklist, look: ChecklistLook<'_>, name: &str) -> usize {
+    use crate::panels::row_cues::paint::render_with_pointer;
+    use crate::theme::ThemeCatalog;
+
+    crate::widgets::named_button::TipDelay::instant_on_this_thread();
+    let catalog = ThemeCatalog::builtin();
+    let theme = catalog.themes().first().expect("a theme").iced();
+    let background = theme.palette().background;
+    let index = list
+        .rows(look.allow_legacy)
+        .iter()
+        .position(|row| row.name == name)
+        .expect("a row");
+    let (width, height) = (700, 600);
+    let below = (index as f32 + 1.0) * ROW_HEIGHT;
+    let pointer = Point::new(HANDLE_WIDTH + 50.0, below - ROW_HEIGHT / 2.0);
+    let size = iced::Size::new(width, height);
+    let draw = |pointer| {
+        render_with_pointer(
+            list.view(look, |edit| edit),
+            &theme,
+            size,
+            1.0,
+            background,
+            pointer,
+        )
+    };
+    let (hovered, idle) = (draw(Some(pointer)), draw(None));
+    (below as u32 + 1..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .filter(|&(x, y)| hovered.rgb(x, y) != idle.rgb(x, y))
+        .count()
+}
+
+#[test]
+fn hovering_a_legacy_row_that_cannot_be_ticked_shows_why_but_not_when_allowed_or_locked() {
+    let list = ciphers(&[CHACHA]);
+
+    assert!(
+        tip_pixels(&list, look(false, false), CBC) > 0,
+        "a gated legacy row"
+    );
+    assert_eq!(
+        tip_pixels(&list, look(true, false), CBC),
+        0,
+        "legacy allowed"
+    );
+    assert_eq!(
+        tip_pixels(&list, look(false, true), CBC),
+        0,
+        "a locked list"
+    );
+    assert_eq!(
+        tip_pixels(&list, look(false, false), AES128),
+        0,
+        "a modern row"
+    );
 }
 
 #[test]
@@ -422,6 +493,7 @@ fn a_flagged_row_says_what_is_wrong_and_an_empty_list_says_to_tick_one() {
         ChecklistLook {
             allow_legacy: false,
             locked: false,
+            owner: "profile",
             issues: &issues,
         },
         |edit| edit,

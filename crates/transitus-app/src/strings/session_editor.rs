@@ -1699,6 +1699,14 @@ pub fn ssh_legacy_entry(reason: &str, allowed: bool) -> String {
     }
 }
 
+/// Why a legacy algorithm cannot be ticked: what to turn on, for which `owner` (a profile or a
+/// session), then why it counts as legacy.
+pub fn ssh_legacy_locked_out(owner: &str, reason: &str) -> String {
+    format!(
+        "\"{SSH_ALLOW_LEGACY}\" is turned off. Turn it on for this {owner} to select this algorithm. Legacy: {reason}"
+    )
+}
+
 /// What is wrong with one entry, short enough to sit under it.
 pub fn ssh_issue_note(problem: &IssueKind) -> String {
     match problem {

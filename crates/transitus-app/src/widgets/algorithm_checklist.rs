@@ -30,7 +30,7 @@ use crate::style;
 use crate::widgets::icon::Icon;
 use crate::widgets::key_check::key_check;
 use crate::widgets::keyed_rows::keyed_rows;
-use crate::widgets::named_button::{named_icon, tip};
+use crate::widgets::named_button::{named_icon, tip, with_reason};
 use crate::widgets::resize_grip::{HANDLE_WIDTH, drag_handle};
 use crate::widgets::ui::ButtonKind;
 
@@ -83,6 +83,9 @@ pub struct ChecklistLook<'i> {
     pub allow_legacy: bool,
     /// Draws every control disabled.
     pub locked: bool,
+    /// What the legacy switch belongs to ("profile" or "session"), named in the reason a legacy
+    /// box cannot be ticked.
+    pub owner: &'static str,
     /// What validation found; the problems of this list's kind are shown on their rows.
     pub issues: &'i [ProfileIssue],
 }
@@ -439,7 +442,7 @@ fn ticked_row<'a>(
     );
     line(row![
         handle,
-        check(&row, true, editable, look.allow_legacy),
+        check(&row, true, editable, look),
         named_icon(Icon::ChevronUp, strings::SSH_MOVE_UP_HINT, up)
             .padding(2.0)
             .position(Position::Top),
@@ -454,7 +457,7 @@ fn unticked_row<'a>(row: ChecklistRow, look: ChecklistLook<'_>) -> Element<'a, C
     let editable = !look.locked && row.enabled;
     line(row![
         space().width(HANDLE_WIDTH),
-        check(&row, false, editable, look.allow_legacy),
+        check(&row, false, editable, look),
     ])
 }
 
@@ -464,8 +467,15 @@ fn check<'a>(
     row: &ChecklistRow,
     on: bool,
     editable: bool,
-    allow_legacy: bool,
+    look: ChecklistLook<'_>,
 ) -> Element<'a, ChecklistEdit> {
+    let allow_legacy = look.allow_legacy;
+    // One tip over the whole row says why the box is dead; the tag keeps none then, so two tips
+    // never stack.
+    let gate = row
+        .legacy
+        .filter(|_| !allow_legacy && !on && !look.locked)
+        .map(|reason| strings::ssh_legacy_locked_out(look.owner, reason));
     let name = row.name.clone();
     let toggle = editable.then_some(move |on: bool| ChecklistEdit::Toggle(name.clone(), on));
     let mut content = iced::widget::Row::new()
@@ -484,15 +494,20 @@ fn check<'a>(
         } else {
             text::warning
         };
-        content = content.push(tip(
-            text(strings::SSH_LEGACY_TAG)
-                .size(style::TEXT_SM)
-                .style(style),
-            text(strings::ssh_legacy_entry(reason, allow_legacy)).size(style::TEXT_SM),
-            Position::Top,
-        ));
+        let tag = text(strings::SSH_LEGACY_TAG)
+            .size(style::TEXT_SM)
+            .style(style);
+        content = if gate.is_some() {
+            content.push(tag)
+        } else {
+            content.push(tip(
+                tag,
+                text(strings::ssh_legacy_entry(reason, allow_legacy)).size(style::TEXT_SM),
+                Position::Top,
+            ))
+        };
     }
-    content.into()
+    with_reason(content, gate.as_deref(), Position::Top)
 }
 
 /// One row at the fixed row height.

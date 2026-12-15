@@ -633,9 +633,6 @@ impl Sessions {
                 return Effects::none();
             }
         };
-        if let Some(report) = &launch.legacy {
-            entry.status.apply_legacy_report(report);
-        }
         for warning in launch.warnings {
             entry.status.warn(warning);
         }

@@ -173,11 +173,11 @@ impl SystemConnector {
         let profiles = self
             .profiles(keepalive, ProfileProtocol::Ssh)
             .ending_on_misses();
-        let legacy =
-            match profiles.algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref()) {
-                Ok(algorithms) => algorithms.legacy_report(),
-                Err(error) => return error.into_launch(),
-            };
+        if let Err(error) =
+            profiles.algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())
+        {
+            return error.into_launch();
+        }
         let attempts = ConnectAttempts::from(&ssh.connect);
         let shared = self
             .shared(&username, profiles, Some(tab), ssh.connect.per_attempt())
@@ -263,7 +263,6 @@ impl SystemConnector {
         launch.sources.ssh_events = Some(ssh_events);
         launch.forwards = Some(self.session_forwards(ssh, tap.clone()));
         launch.ssh_client = Some(tap);
-        launch.legacy = Some(legacy);
         launch.warnings = warnings;
         Ok(launch)
     }
@@ -283,9 +282,7 @@ impl SystemConnector {
             .ok_or_else(|| "no username".to_owned())?;
         let options = &ssh.options;
         let profiles = self.profiles(keepalive, protocol);
-        let legacy = profiles
-            .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
-            .legacy_report();
+        profiles.algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?;
         let shared = self
             .shared(&username, profiles, None, ssh.connect.per_attempt())
             .noting(ssh);
@@ -313,7 +310,6 @@ impl SystemConnector {
             prompter: shared.prompter.clone(),
             chain,
             attempts: ConnectAttempts::from(&ssh.connect),
-            legacy: legacy.needs_warning().then(|| legacy.summary()),
             knock_notice: ssh
                 .knock_warning(shared.knock_forbidden.get())
                 .map(|warning| warning.text()),

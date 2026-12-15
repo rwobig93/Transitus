@@ -417,7 +417,6 @@ fn session_endpoint(host: &str, port: u16) -> String {
 pub fn session_warning(warning: &SessionWarning) -> String {
     match warning {
         SessionWarning::Unencrypted { message } => format!("Warning: {message}"),
-        SessionWarning::LegacyProfile { summary } => format!("Warning: {summary}"),
         SessionWarning::LegacyNegotiated { names } => format!(
             "Warning: this connection uses legacy SSH algorithms: {}",
             names.join(", ")

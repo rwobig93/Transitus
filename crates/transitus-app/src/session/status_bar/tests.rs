@@ -46,18 +46,12 @@ fn negotiated(strict_kex: bool, host_key: &str) -> NegotiatedAlgorithms {
 #[test]
 fn legacy_and_terrapin_warnings_show_together_and_neither_replaces_the_other() {
     let mut status = SessionStatus::new(Protocol::Ssh, "alice@router:22");
-    status.apply_legacy_report(&AlgorithmProfile::legacy_network_gear().legacy_report());
 
     status.on_ssh_event(&SshEvent::Warning(SshWarning::StrictKexNotNegotiated));
     status.on_ssh_event(&SshEvent::Negotiated(negotiated(false, "ssh-rsa")));
     status.on_ssh_event(&SshEvent::Warning(SshWarning::AgentForwardingEnabled));
 
     let warnings = status.warnings();
-    assert!(
-        warnings
-            .iter()
-            .any(|w| matches!(w, Warning::LegacyProfile { .. }))
-    );
     assert!(
         warnings.iter().any(
             |w| matches!(w, Warning::LegacyNegotiated { names } if names.contains(&"ssh-rsa"))
@@ -76,6 +70,34 @@ fn legacy_and_terrapin_warnings_show_together_and_neither_replaces_the_other() {
     for warning in warnings {
         assert!(!warning.text().is_empty());
     }
+}
+
+#[test]
+fn a_legacy_allowing_profile_shows_no_legacy_warning_until_legacy_is_negotiated() {
+    let profile = AlgorithmProfile::legacy_network_gear();
+    assert!(profile.legacy_report().needs_warning());
+    let mut status = SessionStatus::new(Protocol::Ssh, "alice@router:22");
+
+    assert!(status.warnings().is_empty());
+    status.on_ssh_event(&SshEvent::Negotiated(negotiated(true, "ssh-ed25519")));
+
+    assert!(status.warnings().is_empty(), "{:?}", status.warnings());
+}
+
+#[test]
+fn a_rekey_onto_modern_algorithms_clears_the_legacy_warning() {
+    let mut status = SessionStatus::new(Protocol::Ssh, "alice@router:22");
+    status.on_ssh_event(&SshEvent::Negotiated(negotiated(true, "ssh-rsa")));
+    assert!(
+        status
+            .warnings()
+            .iter()
+            .any(|w| matches!(w, Warning::LegacyNegotiated { .. }))
+    );
+
+    status.on_ssh_event(&SshEvent::Negotiated(negotiated(true, "ssh-ed25519")));
+
+    assert!(status.warnings().is_empty(), "{:?}", status.warnings());
 }
 
 #[test]

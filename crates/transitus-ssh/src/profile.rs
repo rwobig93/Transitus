@@ -408,9 +408,9 @@ pub struct LegacyUse {
     pub reason: &'static str,
 }
 
-/// What a session's standing legacy warning shows (the profile editors tab indicator, the session layer status bar). The
-/// indicator is derived from the active profile, not from an event, so it stays visible for
-/// the life of the session regardless of tab focus.
+/// What a profile allows or offers in legacy algorithms (the profile editors tab indicator). It
+/// describes the profile, not a connection: whether a connection actually uses legacy
+/// algorithms is what [`legacy_in_use`] reports for its negotiated set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LegacyReport {
     pub profile: String,

@@ -78,9 +78,7 @@ use transitus_ssh::hostkey::HostKeyPolicy;
 use transitus_ssh::jump::{
     ChainConnector, ChainEnvironment, HopSetupError, ProxyChain, ProxyHop, SshHop, SshHopSetup,
 };
-use transitus_ssh::profile::{
-    AlgorithmPolicy, AlgorithmProfile, LegacyReport, ProfileLibrary, SelectError,
-};
+use transitus_ssh::profile::{AlgorithmPolicy, AlgorithmProfile, ProfileLibrary, SelectError};
 use transitus_ssh::prompt::{AuthPause, AuthPrompter};
 use transitus_ssh::proxy::ProxyCredentials;
 use transitus_ssh::pty::{
@@ -258,8 +256,6 @@ pub struct Launch {
     pub errors: ErrorSlot,
     /// The live SSH client (SSH sessions).
     pub ssh_client: Option<ClientTap>,
-    /// The algorithm profile's standing legacy warning (SSH).
-    pub legacy: Option<LegacyReport>,
     /// Standing warnings known before connecting (an option that cannot be used).
     pub warnings: Vec<Warning>,
     /// The session's port forwards, started by the registry on each connect (SSH).
@@ -335,7 +331,6 @@ impl Launch {
             },
             errors,
             ssh_client: None,
-            legacy: None,
             warnings: Vec::new(),
             forwards: None,
             serial: None,
@@ -384,8 +379,6 @@ pub struct SshDialer {
     prompter: Arc<dyn AuthPrompter>,
     chain: Option<(ChainConnector, ProxyChain)>,
     attempts: ConnectAttempts,
-    /// The algorithm profile's standing legacy warning, when it needs one.
-    pub legacy: Option<String>,
     /// The standing notice that the port knock is not sent: through a jump host or proxy, or
     /// because the administrator forbids knocking.
     pub knock_notice: Option<String>,

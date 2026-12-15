@@ -24,7 +24,7 @@ use transitus_core::model::ForwardingFeature;
 use transitus_core::settings::Tightened;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
 use transitus_ssh::forward::ForwardKind;
-use transitus_ssh::profile::{LegacyReport, legacy_in_use};
+use transitus_ssh::profile::legacy_in_use;
 use transitus_ssh::transfer::paths::is_bidi_control;
 
 use super::connect::ConnectionState;
@@ -59,8 +59,6 @@ pub enum Protocol {
 pub enum Warning {
     /// Telnet sends everything in cleartext, shown in every state.
     Unencrypted { message: &'static str },
-    /// The algorithm profile offers legacy algorithms.
-    LegacyProfile { summary: String },
     /// The connection negotiated legacy algorithms.
     LegacyNegotiated { names: Vec<&'static str> },
     /// Anything the SSH layer warned about.
@@ -215,15 +213,6 @@ impl SessionStatus {
             .retain(|warning| !matches!(warning, Warning::PolicyTightened(_)));
     }
 
-    /// The active algorithm profile's standing legacy warning.
-    pub fn apply_legacy_report(&mut self, report: &LegacyReport) {
-        if report.needs_warning() {
-            self.warn(Warning::LegacyProfile {
-                summary: report.summary(),
-            });
-        }
-    }
-
     /// Takes in an SSH event.
     pub fn on_ssh_event(&mut self, event: &SshEvent) {
         match event {
@@ -233,7 +222,10 @@ impl SessionStatus {
             }
             SshEvent::Negotiated(negotiated) => {
                 let legacy = legacy_in_use(negotiated);
-                if !legacy.is_empty() {
+                if legacy.is_empty() {
+                    self.warnings
+                        .retain(|w| !matches!(w, Warning::LegacyNegotiated { .. }));
+                } else {
                     self.warn(Warning::LegacyNegotiated {
                         names: legacy.iter().map(|used| used.name).collect(),
                     });

@@ -21,9 +21,28 @@ hex = "0.4.3"
 cryptoki = "0.12.1"
 hmac = "0.13.0"
 # `ring` instead of the default `aws-lc-rs` backend: aws-lc-sys carries the OpenSSL license,
-# which `deny.toml` does not allow. `rsa` keeps RSA user keys working (see russh#758). `des`
-# only backs `3des-cbc`, which the Legacy network gear profile alone offers.
-russh = { version = "0.65.1", default-features = false, features = ["des", "flate2", "ring", "rsa"] }
+# which `deny.toml` does not allow. Without default features russh builds only Ed25519,
+# Curve25519 and ChaCha20-Poly1305, so the algorithm features list what the catalog in
+# `algorithms.rs` offers: `key-rsa` keeps RSA user keys working (see russh#758),
+# `key-encryption` decodes passphrase-protected and PuTTY keys, `hash-sha1` backs
+# `hmac-sha1`, `ssh-rsa` signatures and the SHA-1 key exchanges, and `cipher-3des` only backs
+# `3des-cbc`, which the Legacy network gear profile alone offers. The post-quantum NIST-curve key
+# exchanges, ML-DSA keys, sntrup761 and DSA stay off.
+russh = { version = "0.66.1", default-features = false, features = [
+    "cipher-3des",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "flate2",
+    "hash-sha1",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-encryption",
+    "key-rsa",
+    "ring",
+] }
 # SFTP: v3 client and server (the server side backs the integration-test fixture).
 russh-sftp = "4.0.0"
 sha1 = "0.11.0"

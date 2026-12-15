@@ -2,20 +2,19 @@
 //! be told apart by phase: only a close while CredSSP runs means the account was refused (see
 //! [`crate::error::RdpError::from_credssp`]).
 //!
-//! `run_credssp` is `perform_credssp_step` of `ironrdp-async` 0.12.0 (`src/connector.rs`), which
+//! `run_credssp` is `perform_credssp_step` of `ironrdp-async` 0.13.0 (`src/connector.rs`), which
 //! is private and part of `connect_finalize`; the exchange itself is the public
-//! `perform_credssp`. Compare it with that file whenever `ironrdp-tokio` or `ironrdp-async` is
-//! bumped.
+//! `perform_credssp_with_context`. Compare it with that file whenever `ironrdp-tokio` or
+//! `ironrdp-async` is bumped.
 
-use ironrdp_connector::credssp::{CredsspSequence, KerberosConfig};
-use ironrdp_connector::{
-    ClientConnector, ClientConnectorState, ConnectorResult, ServerName, general_err,
-};
+use ironrdp_connector::credssp::{CredsspAuth, CredsspSequence, KerberosConfig};
+use ironrdp_connector::{ClientConnector, ConnectorResult, ServerName};
 use ironrdp_core::WriteBuf;
 use ironrdp_tokio::{Framed, FramedRead, FramedWrite, NetworkClient};
 
-/// Runs CredSSP on a connector in the `Credssp` state and marks it done, so the rest of the
-/// connection can continue with `ironrdp_tokio::connect_finalize`.
+/// Runs CredSSP on a connector in the `Credssp` state and completes it, so the rest of the
+/// connection can continue with `ironrdp_tokio::connect_finalize`. Without a Kerberos
+/// configuration the exchange is raw NTLM, with one SPNEGO with Kerberos preferred.
 pub(crate) async fn run_credssp<S, N>(
     connector: &mut ClientConnector,
     framed: &mut Framed<S>,
@@ -28,25 +27,26 @@ where
     S: FramedRead + FramedWrite,
     N: NetworkClient,
 {
-    let ClientConnectorState::Credssp { selected_protocol } = connector.state else {
-        return Err(general_err!("invalid connector state for CredSSP sequence"));
-    };
-    let (sequence, ts_request) = CredsspSequence::init(
-        connector.config.credentials.clone(),
-        connector.config.domain.as_deref(),
-        selected_protocol,
-        server_name,
-        server_public_key,
-        kerberos_config,
-    )?;
+    let auth = kerberos_config.map_or(CredsspAuth::Ntlm, |config| {
+        CredsspAuth::Negotiate(Some(config))
+    });
+    let (sequence, ts_request) =
+        CredsspSequence::init_for_connector(connector, server_name, server_public_key, auth)?;
     let mut buf = WriteBuf::new();
-    ironrdp_tokio::perform_credssp(framed, network_client, &mut buf, sequence, ts_request).await?;
-    connector.mark_credssp_as_done();
-    Ok(())
+    let sequence = ironrdp_tokio::perform_credssp_with_context(
+        framed,
+        network_client,
+        &mut buf,
+        sequence,
+        ts_request,
+    )
+    .await?;
+    connector.complete_credssp(sequence)
 }
 
 #[cfg(test)]
 mod tests {
+    use ironrdp_connector::ClientConnectorState;
     use ironrdp_pdu::nego::SecurityProtocol;
     use ironrdp_tokio::TokioFramed;
     use tokio::io::{AsyncReadExt as _, duplex};

@@ -21,9 +21,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
-use tokio_rustls::rustls::crypto::ring;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use transitus_ftp::Fingerprint;
+use transitus_proto::certificate_trust::ring_provider;
 use transitus_ssh::sftp::{EntryKind, MemoryFs, RemoteFs, WriteMode};
 
 pub const USER: &str = "alice";
@@ -68,7 +68,7 @@ impl TestCert {
         let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into(), "localhost".into()])
             .expect("certificate");
         let der = key.cert.der().to_vec();
-        let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        let config = ServerConfig::builder_with_provider(Arc::new(ring_provider()))
             .with_safe_default_protocol_versions()
             .expect("versions")
             .with_no_client_auth()

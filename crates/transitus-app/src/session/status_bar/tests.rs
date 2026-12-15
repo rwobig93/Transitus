@@ -35,7 +35,8 @@ fn negotiated(strict_kex: bool, host_key: &str) -> NegotiatedAlgorithms {
     NegotiatedAlgorithms {
         kex: "curve25519-sha256".into(),
         host_key: host_key.into(),
-        cipher: "chacha20-poly1305@openssh.com".into(),
+        client_cipher: "chacha20-poly1305@openssh.com".into(),
+        server_cipher: "chacha20-poly1305@openssh.com".into(),
         client_mac: "none".into(),
         server_mac: "none".into(),
         strict_kex,
@@ -376,7 +377,8 @@ fn algorithms(fingerprint: Option<&str>) -> NegotiatedAlgorithms {
     NegotiatedAlgorithms {
         kex: "curve25519-sha256".into(),
         host_key: "ssh-ed25519".into(),
-        cipher: "chacha20-poly1305@openssh.com".into(),
+        client_cipher: "chacha20-poly1305@openssh.com".into(),
+        server_cipher: "aes256-gcm@openssh.com".into(),
         client_mac: "hmac-sha2-256".into(),
         server_mac: "hmac-sha2-512".into(),
         strict_kex: true,
@@ -418,7 +420,7 @@ fn an_ssh_session_lists_its_negotiation_host_key_fingerprint_and_auth() {
                 row(strings::SESSION_DETAIL_HOST_KEY_FINGERPRINT, "SHA256:abc"),
                 row(
                     strings::SESSION_DETAIL_CIPHER,
-                    "chacha20-poly1305@openssh.com"
+                    "chacha20-poly1305@openssh.com (client), aes256-gcm@openssh.com (server)"
                 ),
                 row(
                     strings::SESSION_DETAIL_MACS,

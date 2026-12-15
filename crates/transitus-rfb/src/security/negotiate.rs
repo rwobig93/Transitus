@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey as RsaPrivateKey;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::classification::{Classification, NegotiatedSecurity};

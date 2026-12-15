@@ -604,11 +604,10 @@ mod tests {
     #[test]
     fn local_signatures_verify_against_the_public_key() {
         use russh::keys::signature::Verifier;
-        use russh::keys::ssh_encoding::Decode;
         let private =
             PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
         let blob = sign_with_private_key(&private, None, b"session data").unwrap();
-        let signature = russh::keys::ssh_key::Signature::decode(&mut blob.as_slice()).unwrap();
+        let signature = russh::keys::ssh_key::Signature::try_from(blob.as_slice()).unwrap();
         private
             .public_key()
             .key_data()

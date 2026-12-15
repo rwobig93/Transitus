@@ -278,8 +278,8 @@ pub fn spki(public: &PublicKey) -> Vec<u8> {
         KeyData::Rsa(rsa) => {
             let mut params = der(0x06, OID_RSA);
             params.extend([0x05, 0x00]);
-            let mut key = der(0x02, &positive(rsa.n().as_positive_bytes().unwrap()));
-            key.extend(der(0x02, &positive(rsa.e().as_positive_bytes().unwrap())));
+            let mut key = der(0x02, &positive(rsa.n().as_bytes()));
+            key.extend(der(0x02, &positive(rsa.e().as_bytes())));
             (params, der(0x30, &key))
         }
         KeyData::Ecdsa(ecdsa) => {
@@ -392,8 +392,8 @@ fn generate(session: &cryptoki::session::Session, spec: KeySpec) -> PublicKey {
     let public = match spec.kind {
         KeyKind::Rsa => PublicKey::from(KeyData::Rsa(
             RsaPublicKey::new(
-                Mpint::from_positive_bytes(&exponent),
-                Mpint::from_positive_bytes(&modulus),
+                Mpint::from_bytes(&exponent).unwrap(),
+                Mpint::from_bytes(&modulus).unwrap(),
             )
             .expect("rsa public key"),
         )),

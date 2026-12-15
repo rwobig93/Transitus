@@ -1,8 +1,9 @@
 //! Private key and certificate loading.
 //!
 //! Format reconciliation (the SSH client Context): PuTTY PPK is parsed by the `ssh-key` crate's `ppk`
-//! feature (PPK v2 and v3, unencrypted and `aes256-cbc`, Argon2i/d/id), which russh 0.65
-//! enables and dispatches to from [`russh::keys::decode_secret_key`] when the text starts with
+//! feature (PPK v2 and v3, unencrypted and `aes256-cbc`, Argon2i/d/id), which russh's
+//! `key-encryption` feature enables and dispatches to from [`russh::keys::decode_secret_key`]
+//! when the text starts with
 //! `PuTTY-User-Key-File-`. The same function handles OpenSSH (`openssh-key-v1`, incl.
 //! bcrypt-pbkdf encryption), PKCS#1 RSA PEM, PKCS#8 (plain and encrypted) and legacy PEM with
 //! `DEK-Info: AES-128-CBC`. This module adds format/encryption detection so an encrypted key

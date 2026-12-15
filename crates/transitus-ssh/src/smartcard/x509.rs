@@ -136,9 +136,12 @@ fn public_key_from_spki(spki: &[u8]) -> Result<PublicKey, KeyParseError> {
 
 /// An RSA public key from big-endian unsigned modulus and exponent bytes.
 pub fn rsa_public_key(modulus: &[u8], exponent: &[u8]) -> Result<PublicKey, KeyParseError> {
-    let n = Mpint::from_positive_bytes(modulus);
-    let e = Mpint::from_positive_bytes(exponent);
-    let key = RsaPublicKey::new(e, n).map_err(|_| KeyParseError::Der("invalid RSA key"))?;
+    fn invalid<E>(_: E) -> KeyParseError {
+        KeyParseError::Der("invalid RSA key")
+    }
+    let n = Mpint::from_bytes(modulus).map_err(invalid)?;
+    let e = Mpint::from_bytes(exponent).map_err(invalid)?;
+    let key = RsaPublicKey::new(e, n).map_err(invalid)?;
     Ok(PublicKey::from(KeyData::Rsa(key)))
 }
 
@@ -324,8 +327,8 @@ pub(crate) mod tests {
         let cert = certificate_around(&rsa_spki(&modulus, &[0x01, 0x00, 0x01]));
         let key = public_key_from_certificate(&cert).unwrap();
         let rsa = key.key_data().rsa().unwrap();
-        assert_eq!(rsa.n().as_positive_bytes().unwrap()[0], 0xC5);
-        assert_eq!(rsa.e().as_positive_bytes().unwrap(), [0x01, 0x00, 0x01]);
+        assert_eq!(rsa.n().as_bytes()[0], 0xC5);
+        assert_eq!(rsa.e().as_bytes(), [0x01, 0x00, 0x01]);
     }
 
     #[test]

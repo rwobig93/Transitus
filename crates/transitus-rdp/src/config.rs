@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use ironrdp_connector::{BitmapConfig, ClientConnector, DesktopSize};
-use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_connector::{AudioPlaybackMode, BitmapConfig, ClientConnector, DesktopSize};
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp_pdu::nego::NegoRequestData;
 use ironrdp_pdu::rdp::capability_sets::{
     MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
@@ -347,6 +347,7 @@ impl RdpConfig {
                 lossy_compression: true,
                 color_depth: 32,
                 codecs,
+                drawing_orders: false,
             }),
             dig_product_id: String::new(),
             client_dir: String::new(),
@@ -362,8 +363,11 @@ impl RdpConfig {
                 RoutingCookie::Empty => Some(NegoRequestData::cookie(String::new())),
             },
             autologon: self.sends_password_on_connect(),
+            // Superseded by `audio_playback_mode`, which wins when set.
+            #[expect(deprecated)]
             enable_audio_playback: false,
             enable_audio_capture: false,
+            audio_playback_mode: Some(AudioPlaybackMode::Disabled),
             performance_flags: PerformanceFlags::default(),
             license_cache: None,
             timezone_info: TimezoneInfo::default(),
@@ -374,6 +378,7 @@ impl RdpConfig {
             pointer_software_rendering: false,
             multitransport_flags: None,
             support_dyn_vc_gfx_protocol: false,
+            rdp_version: RdpVersion::V5_PLUS,
         })
     }
 }

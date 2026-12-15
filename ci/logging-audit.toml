@@ -7,13 +7,20 @@
 # adjust CONTENT_LOGGING_TARGETS if needed, then update the versions and the date below.
 # Earlier audit dates are not recorded.
 
-audited = "2026-12-11"
+audited = "2026-12-15"
 
 [crates]
-ironrdp-async = "0.12.0"
+# 2026-12-15: ironrdp-graphics 0.11.2, ironrdp-mstsgu 0.1.1, ironrdp-session 0.14.1, ironrdp-tls
+# 0.3.1, ironrdp-tokio 0.13.0, picky 7.0.0-rc.31, picky-asn1-x509 0.16.1 and picky-krb 0.13.3 diffed
+# against the previous versions: no logging macros added or changed. ironrdp-async 0.13.0 adds one
+# trace span that skips all its arguments.
+ironrdp-async = "0.13.0"
 ironrdp-bulk = "0.2.0"
 ironrdp-cliprdr = "0.9.1"
-ironrdp-connector = "0.12.0"
+# 2026-12-15: 0.13.0 adds debug lines for Auto-Detect Requests, RDSTLS PDUs (password and GUID
+# redacted to lengths in ironrdp-pdu) and licensing PDUs (secrets withheld in ironrdp-pdu); its
+# `Credentials` and `SmartCardIdentity` `Debug` no longer print passwords, PINs or keys.
+ironrdp-connector = "0.13.0"
 ironrdp-core = "0.3.1"
 ironrdp-displaycontrol = "0.11.0"
 ironrdp-dvc = "0.10.1"
@@ -22,8 +29,8 @@ ironrdp-dvc = "0.10.1"
 ironrdp-dvc-com-plugin = "0.3.1"
 ironrdp-egfx = "0.5.1"
 ironrdp-error = "0.2.1"
-ironrdp-graphics = "0.11.1"
-ironrdp-mstsgu = "0.1.0"
+ironrdp-graphics = "0.11.2"
+ironrdp-mstsgu = "0.1.1"
 ironrdp-pdu = "0.11.1"
 ironrdp-rdpdr = "0.9.1"
 ironrdp-rdpei = "0.3.1"
@@ -37,17 +44,19 @@ ironrdp-rdpsnd = "0.11.1"
 # 2026-11-09: debug, info, warn and error lines carry audio formats, volume, latency, local output
 # device ids and error texts; no wave data. Only its playback path is built (no `capture` feature).
 ironrdp-rdpsnd-native = "0.9.0"
-ironrdp-session = "0.14.0"
+ironrdp-session = "0.14.1"
 ironrdp-svc = "0.10.1"
-ironrdp-tls = "0.3.0"
-ironrdp-tokio = "0.12.0"
-picky = "7.0.0-rc.26"
-# 2026-11-07: 0.10.2, 0.5.7 and 0.15.6 diffed against the previous versions; no logging macros added or changed.
+ironrdp-tls = "0.3.1"
+ironrdp-tokio = "0.13.0"
+picky = "7.0.0-rc.31"
+# 2026-11-07: 0.10.2 and 0.5.7 diffed against the previous versions; no logging macros added or changed.
 picky-asn1 = "0.10.2"
 picky-asn1-der = "0.5.7"
-picky-asn1-x509 = "0.15.6"
-picky-krb = "0.12.4"
-sspi = "0.23.0"
+picky-asn1-x509 = "0.16.1"
+picky-krb = "0.13.3"
+# 2026-12-15: 0.24.0 new INFO and above lines carry KDC errors, KDC URLs and static texts; the
+# capped debug and trace paths still include the clear TSCredentials (see init.rs).
+sspi = "0.24.0"
 # The RD Gateway WebSocket (CONTENT_LOGGING_TARGETS caps both at INFO).
 tokio-tungstenite = "0.29.0"
 tungstenite = "0.29.0"

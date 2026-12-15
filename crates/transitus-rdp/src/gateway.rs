@@ -72,9 +72,9 @@ use ironrdp_tls::{CertificateValidation, CertificateValidationCallback};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
-use tokio_rustls::rustls::crypto::ring;
 use transitus_core::logging::Secret;
 use transitus_core::model::RdpGatewayTransport;
+use transitus_proto::certificate_trust::ring_provider;
 use zeroize::Zeroize as _;
 
 use crate::BoxFuture;
@@ -110,7 +110,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// on its own while both `ring` (this crate) and `aws-lc-rs` (sspi's HTTP client) are compiled in.
 pub fn ensure_process_provider() {
     // Fails only when a provider is installed already, which serves as well.
-    let _ = ring::default_provider().install_default();
+    let _ = ring_provider().install_default();
 }
 
 /// Where the gateway listens. The host is a name or an IP address (an IPv6 address with or

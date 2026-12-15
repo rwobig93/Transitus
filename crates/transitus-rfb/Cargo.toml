@@ -24,7 +24,7 @@ md-5 = "0.11.0"
 num-bigint = "0.4.8"
 png = "0.18.1"
 rand = "0.10.3"
-rsa = "0.10.0-rc.18"
+rsa = "0.10.0"
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 sha1 = "0.11.0"

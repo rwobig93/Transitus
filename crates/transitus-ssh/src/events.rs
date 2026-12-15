@@ -17,7 +17,10 @@ pub(crate) const EVENTS_CAPACITY: usize = 64;
 pub struct NegotiatedAlgorithms {
     pub kex: String,
     pub host_key: String,
-    pub cipher: String,
+    /// Client-to-server cipher.
+    pub client_cipher: String,
+    /// Server-to-client cipher; SSH negotiates each direction on its own.
+    pub server_cipher: String,
     pub client_mac: String,
     pub server_mac: String,
     /// Whether strict KEX (Terrapin mitigation) was negotiated; host key verification decides how to warn.

@@ -32,6 +32,14 @@ use transitus_core::storage::{
 use transitus_core::trust::TrustDecision;
 use x509_cert::der::Decode as _;
 
+/// rustls' `ring` crypto provider, which every rustls-based TLS leg uses (aws-lc-sys carries the
+/// OpenSSL license, which `deny.toml` does not allow). rustls deprecates its constructor because
+/// `ring` has no post-quantum key exchange; the call is kept in this one place.
+#[allow(deprecated)]
+pub fn ring_provider() -> CryptoProvider {
+    crypto::ring::default_provider()
+}
+
 /// What the trust prompt shows about a server certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CertificateInfo {
@@ -280,7 +288,7 @@ impl CertificateTrust {
     /// The OS trust store plus `pins`; `protocol` names the leg in the log. Without a usable OS
     /// store every certificate needs a pin or a prompt (fails closed, never open).
     pub fn new(pins: Arc<dyn EndpointPinStore>, protocol: &'static str) -> Self {
-        let provider = Arc::new(crypto::ring::default_provider());
+        let provider = Arc::new(ring_provider());
         let os: Option<Arc<dyn ServerCertVerifier>> = match rustls_platform_verifier::Verifier::new(
             provider.clone(),
         ) {
@@ -295,12 +303,12 @@ impl CertificateTrust {
 
     /// Pins only, no OS store (tests: a certificate the test did not pin is never trusted).
     pub fn pins_only(pins: Arc<dyn EndpointPinStore>) -> Self {
-        Self::with(Arc::new(crypto::ring::default_provider()), None, pins)
+        Self::with(Arc::new(ring_provider()), None, pins)
     }
 
     /// `os` in place of the OS trust store (tests).
     pub fn with_os_store(pins: Arc<dyn EndpointPinStore>, os: Arc<dyn ServerCertVerifier>) -> Self {
-        Self::with(Arc::new(crypto::ring::default_provider()), Some(os), pins)
+        Self::with(Arc::new(ring_provider()), Some(os), pins)
     }
 
     fn with(

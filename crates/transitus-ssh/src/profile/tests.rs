@@ -808,7 +808,8 @@ fn negotiated(kex: &str, host_key: &str, cipher: &str, mac: &str) -> NegotiatedA
     NegotiatedAlgorithms {
         kex: kex.into(),
         host_key: host_key.into(),
-        cipher: cipher.into(),
+        client_cipher: cipher.into(),
+        server_cipher: cipher.into(),
         client_mac: mac.into(),
         server_mac: mac.into(),
         strict_kex: true,
@@ -837,4 +838,25 @@ fn legacy_in_use_flags_negotiated_legacy_algorithms_once() {
         "none",
     ));
     assert!(modern.is_empty());
+}
+
+#[test]
+fn legacy_in_use_flags_a_legacy_cipher_in_either_direction() {
+    for (client, server) in [
+        ("aes128-cbc", "chacha20-poly1305@openssh.com"),
+        ("chacha20-poly1305@openssh.com", "aes128-cbc"),
+    ] {
+        let used = legacy_in_use(&NegotiatedAlgorithms {
+            client_cipher: client.into(),
+            server_cipher: server.into(),
+            ..negotiated(
+                "mlkem768x25519-sha256",
+                "ssh-ed25519",
+                "chacha20-poly1305@openssh.com",
+                "none",
+            )
+        });
+        let names: Vec<_> = used.iter().map(|u| u.name).collect();
+        assert_eq!(names, ["aes128-cbc"], "client {client}, server {server}");
+    }
 }

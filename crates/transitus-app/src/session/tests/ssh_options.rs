@@ -618,7 +618,8 @@ async fn a_custom_algorithm_set_is_what_the_connection_negotiates() {
         .status(tab)
         .and_then(|status| status.negotiated().cloned())
         .expect("negotiated");
-    assert_eq!(negotiated.cipher, "aes256-ctr");
+    assert_eq!(negotiated.client_cipher, "aes256-ctr");
+    assert_eq!(negotiated.server_cipher, "aes256-ctr");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

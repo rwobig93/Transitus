@@ -42,7 +42,7 @@ use eax::Eax;
 use eax::aead::{AeadInOut, KeyInit};
 use rand::Rng;
 use rsa::traits::PublicKeyParts;
-use rsa::{BoxedUint, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
+use rsa::{BoxedUint, Pkcs1v15Encrypt, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -211,7 +211,7 @@ impl WireKey {
     }
 
     pub fn from_public_key(key: &RsaPublicKey) -> Self {
-        let bits = key.n().bits();
+        let bits = key.n().bit_width();
         let len = bits.div_ceil(8) as usize;
         Self {
             bits,
@@ -238,7 +238,7 @@ impl WireKey {
         let n = BoxedUint::from_be_slice(&self.modulus, self.bits.div_ceil(8) * 8)
             .map_err(|_| invalid("modulus does not fit its length"))?;
         // The declared length only bounds the field; the modulus itself must not be tiny.
-        if n.bits() < MIN_KEY_BITS {
+        if n.bit_width() < MIN_KEY_BITS {
             return Err(invalid("modulus is shorter than the minimum key size"));
         }
         let e = trimmed(&self.exponent);

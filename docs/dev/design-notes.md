@@ -18,7 +18,7 @@ Transitus has its own RFB client instead of a VNC crate
 
 ## SSH authentication (`transitus-ssh`, `transitus-smartcard`)
 
-Transitus keeps the `russh` transport and builds its own authentication modules on russh's hooks. An own SSH stack would mean reimplementing key exchange, strict KEX, ciphers, rekeying and constant-time hygiene with no benefit, because the hooks exist (russh 0.65.1)
+Transitus keeps the `russh` transport and builds its own authentication modules on russh's hooks. An own SSH stack would mean reimplementing key exchange, strict KEX, ciphers, rekeying and constant-time hygiene with no benefit, because the hooks exist (russh 0.66.1)
 
 - `Handle::authenticate_publickey_with<S: auth::Signer>` and `authenticate_certificate_with` take a custom `Signer::auth_sign(key, hash_alg, to_sign)`. FIDO sk keys and PKCS#11 are `Signer` implementations
 - `authenticate_gssapi_with_mic<G: auth::GssapiAuthenticator>` implements RFC 4462 on the client; the app supplies `gssapi_step` and `gssapi_error` with the real mechanism. `gssapi-keyex` is not implemented and not needed
@@ -49,7 +49,7 @@ Decision: no-go. Smart card NLA (PKINIT through sspi-rs inside IronRDP's CredSSP
 Why
 
 - RDP always sends Client Cluster Data (`REDIRECTION_SUPPORTED`, version 6): without it an RD Connection Broker refuses a client it cannot redirect. A redirected connect adds the redirected session id, the routing token as `load_balance_info` and the password cookie of the redirect PDU (`redirect.rs`). The cookie replaces the password in the Client Info PDU only; CredSSP still uses the saved password. A cookie encrypted for RDSTLS (`PASSWORD_IS_PK_ENCRYPTED`) is dropped, so a farm that needs it falls back to the sign-in screen or CredSSP
-- IronRDP cannot pass a real card to sspi. `ironrdp-connector` 0.12.0 `CredsspSequence::init` still parses `Credentials::SmartCard` config with `PrivateKey::from_pkcs1` and always builds `SmartCardType::Emulated`. A PIV card never exports its private key, so only Devolutions' emulated software cards work. Going further needs a connector patch, and Transitus no longer vendors the connector
+- `ironrdp-connector` 0.12.0 could not pass a real card to sspi: it parsed `Credentials::SmartCard` config with `PrivateKey::from_pkcs1` and always built `SmartCardType::Emulated`, and a PIV card never exports its private key. 0.13.0 adds `SmartCardKey::Device`, which hands an sspi `SmartCardType` backend to CredSSP; Transitus does not use it, so the decision above stands until it is revisited
 - sspi 0.22.1 has `SmartCardType::SystemProvided { pkcs11_module_path }` and `WindowsNative`, with limits:
   - smart card Negotiate forces Kerberos and needs a KDC for the certificate's realm; NTLM refuses smart cards
   - the PKCS#11 signer picks the slot by exact reader name and signs with the first RSA private key that `C_Sign` accepts, not the key matching the certificate, so a PIV card with several RSA keys (9a, 9c, 9d, 9e) may sign with the wrong one

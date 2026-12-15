@@ -466,7 +466,8 @@ pub fn legacy_in_use(negotiated: &NegotiatedAlgorithms) -> Vec<LegacyUse> {
     };
     check(AlgorithmKind::Kex, &negotiated.kex);
     check(AlgorithmKind::HostKey, &negotiated.host_key);
-    check(AlgorithmKind::Cipher, &negotiated.cipher);
+    check(AlgorithmKind::Cipher, &negotiated.client_cipher);
+    check(AlgorithmKind::Cipher, &negotiated.server_cipher);
     check(AlgorithmKind::Mac, &negotiated.client_mac);
     check(AlgorithmKind::Mac, &negotiated.server_mac);
     out

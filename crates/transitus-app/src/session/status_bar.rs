@@ -496,11 +496,14 @@ impl SessionDetails {
                     ),
                     (
                         strings::SESSION_DETAIL_CIPHER,
-                        negotiated.map(|n| n.cipher.clone()),
+                        negotiated.map(|n| {
+                            strings::session_directions(&n.client_cipher, &n.server_cipher)
+                        }),
                     ),
                     (
                         strings::SESSION_DETAIL_MACS,
-                        negotiated.map(|n| strings::session_macs(&n.client_mac, &n.server_mac)),
+                        negotiated
+                            .map(|n| strings::session_directions(&n.client_mac, &n.server_mac)),
                     ),
                     (
                         strings::SESSION_DETAIL_STRICT_KEX,

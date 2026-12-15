@@ -1,8 +1,8 @@
 //! The SSH algorithms Transitus can offer through russh, and validation of algorithm names.
 //!
-//! Every algorithm here is one russh 0.65.1 can negotiate with the features this crate builds
-//! it with (`ring` backend, `rsa`, `flate2`, `des`; no `dsa`). The catalog is closed on
-//! purpose: a name outside it never reaches russh. Names russh cannot negotiate (DSA,
+//! Every algorithm here is one russh 0.66.1 can negotiate with the features this crate builds
+//! it with (`ring` backend and the algorithm features in its Cargo.toml; no DSA). The catalog
+//! is closed on purpose: a name outside it never reaches russh. Names russh cannot negotiate (DSA,
 //! `none`, sntrup, ...) are rejected with a specific reason rather than a bare "unknown".
 //!
 //! Legacy algorithms (broken or deprecated primitives that old network gear still needs) are

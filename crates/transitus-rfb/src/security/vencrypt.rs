@@ -361,7 +361,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let failed = |why: String| RfbError::SecurityHandshakeFailed(format!("VeNCrypt TLS: {why}"));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(transitus_proto::certificate_trust::ring_provider());
     let recorder = Arc::new(CertificateRecorder {
         provider: provider.clone(),
         platform: rustls_platform_verifier::Verifier::new(provider.clone())

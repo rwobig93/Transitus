@@ -529,7 +529,11 @@ async fn banner_and_negotiated_algorithms_are_published() {
     let seen = drain(&mut events);
     assert!(seen.contains(&SshEvent::Banner("Authorized use only\r\n".into())));
     let negotiated = client.negotiated().expect("kex done");
-    assert!(!negotiated.kex.is_empty() && !negotiated.cipher.is_empty());
+    assert!(
+        !negotiated.kex.is_empty()
+            && !negotiated.client_cipher.is_empty()
+            && !negotiated.server_cipher.is_empty()
+    );
     assert!(
         negotiated.strict_kex,
         "russh server and client both support strict kex"

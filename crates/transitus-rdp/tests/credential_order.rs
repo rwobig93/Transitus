@@ -77,7 +77,7 @@ async fn server(security: ironrdp_pdu::nego::SecurityProtocol) -> (u16, Arc<Mute
 fn acceptor() -> TlsAcceptor {
     let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("cert");
     let config = ServerConfig::builder_with_provider(Arc::new(
-        tokio_rustls::rustls::crypto::ring::default_provider(),
+        transitus_proto::certificate_trust::ring_provider(),
     ))
     .with_safe_default_protocol_versions()
     .expect("versions")

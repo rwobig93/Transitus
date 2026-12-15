@@ -19,7 +19,7 @@ use transitus_rfb::security::{
 const CHALLENGE: [u8; 16] = [0x5A; 16];
 
 fn acceptor() -> TlsAcceptor {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(transitus_proto::certificate_trust::ring_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()

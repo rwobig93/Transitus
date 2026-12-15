@@ -168,11 +168,10 @@ Implemented in `crates/transitus-app/src/credential_origin.rs` and the connect p
 
 ## RSA and the Marvin advisory
 
-RUSTSEC-2023-0071 (Marvin timing side channel in the `rsa` crate) has no upstream fix, so `deny.toml` ignores it and the ignore is reviewed when `rsa` ships a fix or `russh` drops it.
+RUSTSEC-2023-0071 (Marvin timing side channel in the `rsa` crate) is fixed in `rsa` 0.10.0 (the `crypto-bigint` migration and constant-time mitigations), which the lock carries, so `deny.toml` no longer ignores it.
 
 - RSA is used for SSH RSA host key verification, SSH RSA user-key signing (russh) and the RA2 VNC security type
 - Transitus signs locally and verifies server signatures, and RA2 decrypts one server-supplied ciphertext per connection, so no decryption oracle is offered to a network attacker
-- Mitigation: prefer Ed25519 keys and VNC security types other than RA2
 
 ## Incidents in other apps that the design avoids
 

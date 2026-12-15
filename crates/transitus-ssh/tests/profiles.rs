@@ -105,7 +105,8 @@ async fn legacy_network_gear_profile_connects_to_the_same_server() {
         .expect("legacy profile connects");
     let negotiated = client.negotiated().expect("kex finished");
     assert_eq!(negotiated.kex, "diffie-hellman-group1-sha1");
-    assert_eq!(negotiated.cipher, "aes128-cbc");
+    assert_eq!(negotiated.client_cipher, "aes128-cbc");
+    assert_eq!(negotiated.server_cipher, "aes128-cbc");
     assert_eq!(negotiated.client_mac, "hmac-sha1");
 
     // The standing indicator: the profile is flagged and the live session is on legacy
@@ -140,7 +141,8 @@ async fn legacy_network_gear_profile_negotiates_3des_cbc_and_modern_does_not() {
     .await
     .expect("legacy profile connects");
     let negotiated = client.negotiated().expect("kex finished");
-    assert_eq!(negotiated.cipher, "3des-cbc");
+    assert_eq!(negotiated.client_cipher, "3des-cbc");
+    assert_eq!(negotiated.server_cipher, "3des-cbc");
     assert!(
         legacy_in_use(&negotiated)
             .iter()
@@ -155,7 +157,8 @@ async fn modern_profile_negotiates_modern_algorithms_with_a_default_server() {
         .expect("modern connects");
     let negotiated = client.negotiated().expect("kex finished");
     assert_eq!(negotiated.kex, "mlkem768x25519-sha256");
-    assert_eq!(negotiated.cipher, "chacha20-poly1305@openssh.com");
+    assert_eq!(negotiated.client_cipher, "chacha20-poly1305@openssh.com");
+    assert_eq!(negotiated.server_cipher, "chacha20-poly1305@openssh.com");
     assert_eq!(
         negotiated.host_key, "ssh-ed25519",
         "the certificate offer does not break a server without certificates"

@@ -54,7 +54,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use russh::keys::ssh_encoding::{Decode, Encode};
+use russh::keys::ssh_encoding::Encode;
 use russh::keys::ssh_key::public::{EcdsaPublicKey, KeyData};
 use russh::keys::ssh_key::{Algorithm, EcdsaCurve, Mpint, Signature};
 use russh::keys::{Certificate, HashAlg, PublicKey};
@@ -213,12 +213,12 @@ impl SignScheme {
                     )));
                 }
                 let (r, s) = raw.split_at(field);
-                let mut data = Mpint::from_positive_bytes(r)
-                    .encode_vec()
+                let mut data = Mpint::from_bytes(r)
+                    .and_then(|r| r.encode_vec())
                     .map_err(|err| sign_err(&err))?;
                 data.extend(
-                    Mpint::from_positive_bytes(s)
-                        .encode_vec()
+                    Mpint::from_bytes(s)
+                        .and_then(|s| s.encode_vec())
                         .map_err(|err| sign_err(&err))?,
                 );
                 data
@@ -233,7 +233,7 @@ impl SignScheme {
 /// Checks `blob` (an SSH signature blob) over `data` against `public_key`.
 fn verify_blob(public_key: &PublicKey, data: &[u8], blob: &[u8]) -> Result<(), SignerError> {
     use russh::keys::signature::Verifier;
-    let signature = Signature::decode(&mut &*blob)
+    let signature = Signature::try_from(blob)
         .map_err(|err| SignerError::Sign(format!("undecodable signature: {err}")))?;
     public_key.key_data().verify(data, &signature).map_err(|_| {
         SignerError::Sign("the token produced a signature that does not verify".into())
@@ -687,6 +687,7 @@ impl PinAsker<'_> {
 #[cfg(test)]
 mod tests {
     use russh::keys::PrivateKey;
+    use russh::keys::ssh_encoding::{Decode, Reader};
     use russh::keys::ssh_key::EcdsaCurve;
 
     use super::*;
@@ -766,18 +767,18 @@ mod tests {
         raw.extend([0x00, 0x00]);
         raw.extend([0x22; 30]);
         let blob = SignScheme::EcdsaP256.encode_signature(&raw).unwrap();
-        let signature = Signature::decode(&mut blob.as_slice()).unwrap();
+        let signature = Signature::try_from(blob.as_slice()).unwrap();
         assert_eq!(
             signature.algorithm(),
             Algorithm::Ecdsa {
                 curve: EcdsaCurve::NistP256
             }
         );
-        let mut data = signature.as_bytes();
+        let mut data = signature.as_bytes().into_decoder().unwrap();
         let r = Mpint::decode(&mut data).unwrap();
         let s = Mpint::decode(&mut data).unwrap();
-        assert_eq!(r.as_positive_bytes().unwrap(), &raw[..32]);
-        assert_eq!(s.as_positive_bytes().unwrap(), &raw[34..]);
+        assert_eq!(r.as_bytes(), &raw[..32]);
+        assert_eq!(s.as_bytes(), &raw[34..]);
     }
 
     #[test]
@@ -790,18 +791,18 @@ mod tests {
         raw.extend([0x22; 64]);
         assert_eq!(raw.len(), 132);
         let blob = SignScheme::EcdsaP521.encode_signature(&raw).unwrap();
-        let signature = Signature::decode(&mut blob.as_slice()).unwrap();
+        let signature = Signature::try_from(blob.as_slice()).unwrap();
         assert_eq!(
             signature.algorithm(),
             Algorithm::Ecdsa {
                 curve: EcdsaCurve::NistP521
             }
         );
-        let mut data = signature.as_bytes();
+        let mut data = signature.as_bytes().into_decoder().unwrap();
         let r = Mpint::decode(&mut data).unwrap();
         let s = Mpint::decode(&mut data).unwrap();
-        assert_eq!(r.as_positive_bytes().unwrap(), &raw[..66]);
-        assert_eq!(s.as_positive_bytes().unwrap(), &raw[68..]);
+        assert_eq!(r.as_bytes(), &raw[..66]);
+        assert_eq!(s.as_bytes(), &raw[68..]);
     }
 
     #[test]
@@ -841,7 +842,7 @@ mod tests {
     #[test]
     fn rsa_signature_blob_names_the_negotiated_algorithm() {
         let blob = SignScheme::RsaSha512.encode_signature(&[7; 256]).unwrap();
-        let signature = Signature::decode(&mut blob.as_slice()).unwrap();
+        let signature = Signature::try_from(blob.as_slice()).unwrap();
         assert_eq!(
             signature.algorithm(),
             Algorithm::Rsa {

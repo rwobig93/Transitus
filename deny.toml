@@ -18,12 +18,6 @@
 # silently. `unsound = "all"` below makes every unsound advisory fail;
 # accepted ones carry an `ignore` with a reason, like vulnerabilities.
 #
-# Note: RUSTSEC-2023-0071 (rsa, Marvin timing side-channel) is a real vulnerability advisory
-# with no fixed upstream version; ignoring it was explicitly approved by the user. Drop the
-# ignore (`unused-ignored-advisory` will flag it) once rsa ships a fix. Revisit when rsa ships a
-# fix or russh drops it. Keep the id in sync with
-# `fuzz/deny.toml`, which ignores the same advisory (as it does the zbus split-crate notices below).
-#
 # Only the platforms the product ships on are checked (scope.md: Windows and Linux; macOS is out
 # of scope). Every check (advisories, bans, licenses, sources) sees only the dependency graph of
 # these targets, so Apple-only crates (metal -> paste via wgpu-hal) are not evaluated. This is a
@@ -51,8 +45,8 @@ targets = [
 # (`unused-ignored-advisory` will flag them) once all three move to zbus 6.
 # Review condition: iced, ashpd and keyring move to zbus 6.
 #
-# heapless 0.7.17 (RUSTSEC-2026-0574 to 0582, unsound): pulled by iso7816 0.1 -> winscard 0.4 ->
-# sspi 0.23 -> ironrdp-connector and ironrdp-mstsgu. winscard 0.4.x still requires iso7816 ^0.1,
+# heapless 0.7.17 (RUSTSEC-2026-0574 to 0582, unsound): pulled by iso7816 0.1 -> winscard 0.5 ->
+# sspi 0.24 -> ironrdp-connector and ironrdp-mstsgu. winscard 0.5.x still requires iso7816 ^0.1,
 # and iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release. The affected APIs
 # are heapless collections that Transitus does not call. Drop these ignores
 # (`unused-ignored-advisory` will flag them) once heapless leaves the lock.
@@ -63,18 +57,17 @@ targets = [
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "rsa: no fix upstream; needed by russh for RSA host key verification and RSA user-key signing, and by the RA2 VNC security type; the client signs locally and verifies server signatures, and RA2 decrypts a single server-supplied ciphertext per connection with a fresh blinded key, so no decryption oracle is offered to a network attacker" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (all versions); required by croner, keepass and russh-sftp as well as transitus-core, transitus-app and transitus-update; no patched version, jiff is the suggested replacement; unmaintained notice only" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; iced 0.14 (pinned) needs cosmic-text 0.15 -> fontdb 0.23 -> ttf-parser, and winit 0.30 sctk-adwaita -> ab_glyph -> ttf-parser; fontdb 0.24 drops it but no iced 0.14 compatible cosmic-text uses it, so it needs the iced migration" },
-    { id = "RUSTSEC-2026-0574", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.4 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; FindMutView::pop is not used by Transitus; unsound notice only" },
-    { id = "RUSTSEC-2026-0575", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.4 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; Spsc::peek is not used by Transitus; unsound notice only" },
-    { id = "RUSTSEC-2026-0576", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.4 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; IndexMap::truncate is not used by Transitus; unsound notice only" },
-    { id = "RUSTSEC-2026-0577", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.4 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; the panicking Drop implementation is not used by Transitus; unsound notice only" },
-    { id = "RUSTSEC-2026-0578", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.4 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; SortedLinkedList::zeroize is not used by Transitus; unsound notice only" },
-    { id = "RUSTSEC-2026-0579", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.4 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; Deque TryFrom is not used by Transitus; unsound notice only" },
-    { id = "RUSTSEC-2026-0580", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.4 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; the treiber stack is not used by Transitus; unsound notice only" },
-    { id = "RUSTSEC-2026-0581", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.4 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; Deque::make_contiguous is not used by Transitus; unsound notice only" },
-    { id = "RUSTSEC-2026-0582", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.4 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; IndexMap::insert is not used by Transitus; unsound notice only" },
+    { id = "RUSTSEC-2026-0574", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.5 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; FindMutView::pop is not used by Transitus; unsound notice only" },
+    { id = "RUSTSEC-2026-0575", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.5 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; Spsc::peek is not used by Transitus; unsound notice only" },
+    { id = "RUSTSEC-2026-0576", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.5 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; IndexMap::truncate is not used by Transitus; unsound notice only" },
+    { id = "RUSTSEC-2026-0577", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.5 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; the panicking Drop implementation is not used by Transitus; unsound notice only" },
+    { id = "RUSTSEC-2026-0578", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.5 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; SortedLinkedList::zeroize is not used by Transitus; unsound notice only" },
+    { id = "RUSTSEC-2026-0579", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.5 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; Deque TryFrom is not used by Transitus; unsound notice only" },
+    { id = "RUSTSEC-2026-0580", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.5 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; the treiber stack is not used by Transitus; unsound notice only" },
+    { id = "RUSTSEC-2026-0581", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.5 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; Deque::make_contiguous is not used by Transitus; unsound notice only" },
+    { id = "RUSTSEC-2026-0582", reason = "heapless 0.7 is pulled by iso7816 0.1 -> winscard 0.5 -> sspi -> ironrdp-connector and ironrdp-mstsgu; iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release; IndexMap::insert is not used by Transitus; unsound notice only" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; zbus 5 (iced 0.14 via mundy, ashpd, keyring secret-service) still depends on it; unmaintained notice only" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; zbus 5 (iced 0.14 via mundy, ashpd, keyring secret-service) still depends on it; unmaintained notice only" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; zbus 5 (iced 0.14 via mundy, ashpd, keyring secret-service) still depends on it; unmaintained notice only" },

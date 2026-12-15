@@ -127,7 +127,7 @@ impl fmt::Display for HostKeyFingerprint {
 /// that does not fit the 17-column frame.
 fn randomart_title(key: &KeyData) -> String {
     let (kind, bits) = match key {
-        KeyData::Dsa(dsa) => ("DSA", mpint_bits(dsa.p().as_positive_bytes())),
+        KeyData::Dsa(dsa) => ("DSA", mpint_bits(dsa.p().as_bytes())),
         KeyData::Ecdsa(ecdsa) => (
             "ECDSA",
             match ecdsa.curve() {
@@ -150,8 +150,7 @@ fn randomart_title(key: &KeyData) -> String {
     }
 }
 
-fn mpint_bits(bytes: Option<&[u8]>) -> u32 {
-    let bytes = bytes.unwrap_or_default();
+fn mpint_bits(bytes: &[u8]) -> u32 {
     let Some((&first, rest)) = bytes.split_first() else {
         return 0;
     };

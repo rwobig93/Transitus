@@ -296,7 +296,6 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_rustls::TlsAcceptor;
     use tokio_rustls::rustls::ServerConfig;
-    use tokio_rustls::rustls::crypto;
     use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 
     use super::*;
@@ -312,7 +311,7 @@ mod tests {
             rcgen::generate_simple_self_signed(vec!["rdp.test".to_owned()]).expect("certificate");
         let der = key.cert.der().to_vec();
         let config =
-            ServerConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
+            ServerConfig::builder_with_provider(Arc::new(certificate_trust::ring_provider()))
                 .with_safe_default_protocol_versions()
                 .expect("versions")
                 .with_no_client_auth()

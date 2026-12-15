@@ -539,7 +539,7 @@ async fn tls_gateway() -> (GatewayEndpoint, Vec<u8>) {
     let key =
         rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("certificate");
     let der = key.cert.der().to_vec();
-    let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    let config = ServerConfig::builder_with_provider(Arc::new(ring_provider()))
         .with_safe_default_protocol_versions()
         .expect("versions")
         .with_no_client_auth()

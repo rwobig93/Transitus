@@ -890,6 +890,10 @@ impl UpdateChecker {
         Ok(())
     }
 
+    // rustls deprecates its `ring` provider constructor because `ring` has no post-quantum key
+    // exchange; `ring` stays the provider here as on the other TLS legs (aws-lc-sys carries the
+    // OpenSSL license, which `deny.toml` does not allow).
+    #[allow(deprecated)]
     fn build_agent(&self, timeout: Duration) -> Result<ureq::Agent, UpdateCheckError> {
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)

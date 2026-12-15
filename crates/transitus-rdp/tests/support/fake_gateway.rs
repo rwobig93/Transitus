@@ -21,12 +21,12 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
-use tokio_rustls::rustls::crypto::ring;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::server::TlsStream;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Message, Role};
+use transitus_proto::certificate_trust::ring_provider;
 use transitus_rdp::GatewayEndpoint;
 
 /// The address the fake listens on and its certificate names.
@@ -132,7 +132,7 @@ impl FakeGateway {
     pub async fn start(options: GatewayOptions) -> (GatewayEndpoint, Self) {
         let key = rcgen::generate_simple_self_signed(vec![HOST.to_owned()]).expect("certificate");
         let certificate = key.cert.der().to_vec();
-        let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        let config = ServerConfig::builder_with_provider(Arc::new(ring_provider()))
             .with_safe_default_protocol_versions()
             .expect("versions")
             .with_no_client_auth()

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ironrdp_connector::connection_activation::ConnectionActivationState;
-use ironrdp_connector::credssp::KerberosConfig;
+use ironrdp_connector::credssp::{KdcResolution, KerberosConfig};
 use ironrdp_connector::{
     ClientConnector, ConnectionOutcome, ConnectionResult, ConnectorResult, Sequence, ServerName,
     Written,
@@ -328,7 +328,8 @@ impl RdpDriver {
         let realm = crate::kdc::realm(username, domain)?;
         ironrdp_connector::sspi::detect_kdc_url(&realm)?;
         Some(KerberosConfig {
-            kdc_proxy_url: None,
+            // No KDC proxy: sspi finds the KDC of the realm itself.
+            kdc_resolution: KdcResolution::KdcUrl(None),
             hostname: self.config.client_name.clone(),
         })
     }

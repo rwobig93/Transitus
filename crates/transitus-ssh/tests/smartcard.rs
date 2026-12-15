@@ -21,7 +21,6 @@ use common::*;
 use cryptoki::session::SessionState;
 use p256::ecdsa::signature::hazmat::PrehashSigner;
 use russh::MethodKind;
-use russh::keys::ssh_encoding::Decode;
 use russh::keys::ssh_key::public::{EcdsaPublicKey, KeyData};
 use russh::keys::ssh_key::{Algorithm, EcdsaCurve, Signature};
 use russh::keys::{Certificate, HashAlg, PrivateKey, PublicKey};
@@ -104,7 +103,7 @@ async fn sign_and_verify(
         .sign(context, identity, hash_alg, data)
         .await
         .unwrap_or_else(|err| panic!("sign failed: {err}"));
-    let signature = Signature::decode(&mut blob.as_slice()).expect("decodable blob");
+    let signature = Signature::try_from(blob.as_slice()).expect("decodable blob");
     identity
         .public_key
         .key_data()
@@ -1257,8 +1256,8 @@ async fn cng_rsa_schemes_hash_on_the_host_and_reach_the_provider() {
     // the provider are asserted (the token's answer fails local verification).
     let rsa_public = PublicKey::from(KeyData::Rsa(
         russh::keys::ssh_key::public::RsaPublicKey::new(
-            russh::keys::ssh_key::Mpint::from_positive_bytes(&[1, 0, 1]),
-            russh::keys::ssh_key::Mpint::from_positive_bytes(&[0xC5; 256]),
+            russh::keys::ssh_key::Mpint::from_bytes(&[1, 0, 1]).unwrap(),
+            russh::keys::ssh_key::Mpint::from_bytes(&[0xC5; 256]).unwrap(),
         )
         .unwrap(),
     ));

@@ -30,15 +30,14 @@ pub(crate) const LOG_FILE_EXTENSION: &str = "log";
 ///
 /// - `ironrdp_rdpdr`: the file data and paths of a redirected drive.
 /// - `ironrdp_rdpsnd`: audio data.
-/// - `sspi`: the CredSSP/NLA credential path (sspi 0.23.0). `#[instrument(ret)]` on
-///   `write_password_credentials` (`credssp/ts_request/mod.rs:320`, debug) and
-///   `write_smart_card_credentials` (`:256`, debug) logs the encoded TSCredentials, which hold
-///   the password or smart card PIN in the clear; `write_ts_credentials` (`:293`, trace) does the
-///   same; the smart card identity's `Debug` prints its private key PEM; and the Kerberos paths
-///   trace session and sub-session keys and the plain authenticator.
+/// - `sspi`: the CredSSP/NLA credential path (sspi 0.24.0). `#[instrument(level = "trace", ret)]`
+///   on `write_ts_credentials` (`credssp/ts_request/mod.rs:314`) logs the encoded TSCredentials,
+///   which hold the password or smart card PIN in the clear, and the Kerberos paths trace the
+///   sub-session key (`kerberos/client/mod.rs:717`) and the KRB_PRIV encryption key
+///   (`kerberos/client/generators.rs:871`).
 /// - `ironrdp_session::x224`: logs the whole Save Session Info PDU, whose auto-reconnect cookie
-///   (`random_bits`) is a session secret (`x224/mod.rs:403`, debug).
-/// - `tungstenite`, `tokio_tungstenite`: the RD Gateway WebSocket (`ironrdp-mstsgu` 0.1.0,
+///   (`random_bits`) is a session secret (`x224/mod.rs:503`, debug).
+/// - `tungstenite`, `tokio_tungstenite`: the RD Gateway WebSocket (`ironrdp-mstsgu` 0.1.1,
 ///   tungstenite 0.29.0) traces every frame with its payload in hex (`protocol/frame/mod.rs:228`,
 ///   `:257`, trace): the gateway's NTLM extended-auth tokens and the tunnelled RDP bytes.
 /// - `ironrdp_dvc_com_plugin`: webauthn.dll as the WebAuthn channel plugin (0.3.0). Its debug and

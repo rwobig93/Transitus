@@ -396,7 +396,8 @@ impl russh::client::Handler for ClientHandler {
         let negotiated = NegotiatedAlgorithms {
             kex: names.kex.as_ref().to_owned(),
             host_key: names.key.to_string(),
-            cipher: names.cipher.as_ref().to_owned(),
+            client_cipher: names.client_cipher.as_ref().to_owned(),
+            server_cipher: names.server_cipher.as_ref().to_owned(),
             client_mac: names.client_mac.as_ref().to_owned(),
             server_mac: names.server_mac.as_ref().to_owned(),
             strict_kex: names.strict_kex(),
@@ -410,7 +411,7 @@ impl russh::client::Handler for ClientHandler {
         if std::mem::replace(&mut self.initial_kex_done, true) {
             return Ok(());
         }
-        // Initial key exchange. russh 0.65.1 calls this only after `check_server_key`
+        // Initial key exchange. russh 0.66.1 calls this only after `check_server_key`
         // accepted the host key, so a policy refusal follows any TOFU prompt.
         if !negotiated.strict_kex {
             tracing::warn!(host = %self.context.host, port = self.context.port, "server does not support strict KEX (Terrapin, CVE-2023-48795)");

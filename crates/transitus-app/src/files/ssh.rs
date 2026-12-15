@@ -256,7 +256,8 @@ mod tests {
         NegotiatedAlgorithms {
             kex: "curve25519-sha256".into(),
             host_key: host_key.into(),
-            cipher: "chacha20-poly1305@openssh.com".into(),
+            client_cipher: "chacha20-poly1305@openssh.com".into(),
+            server_cipher: "chacha20-poly1305@openssh.com".into(),
             client_mac: "none".into(),
             server_mac: "none".into(),
             strict_kex: true,

@@ -89,8 +89,8 @@ pub fn session_detail_size(width: u32, height: u32) -> String {
     format!("{width}x{height}")
 }
 
-/// The MACs of both directions: one name when they agree.
-pub fn session_macs(client: &str, server: &str) -> String {
+/// An algorithm SSH negotiates per direction (cipher, MAC): one name when both agree.
+pub fn session_directions(client: &str, server: &str) -> String {
     if client == server {
         client.to_owned()
     } else {
@@ -241,7 +241,7 @@ pub fn session_route(route: &str) -> String {
 pub fn session_algorithms(negotiated: &NegotiatedAlgorithms) -> String {
     format!(
         "KEX {}, host key {}, cipher {}, MAC {}",
-        negotiated.kex, negotiated.host_key, negotiated.cipher, negotiated.client_mac
+        negotiated.kex, negotiated.host_key, negotiated.client_cipher, negotiated.client_mac
     )
 }
 

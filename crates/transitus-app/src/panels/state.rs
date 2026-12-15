@@ -329,6 +329,11 @@ pub struct PanelLayout {
     /// A plain value, so also declared before the tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawer: Option<PanelId>,
+    /// The bottom panel last selected as the drawer's tab. Only the tab is restored, never the
+    /// open drawer. Saved as `drawer_tab` so the key never reads as the legacy `drawer` one. A
+    /// plain value, so also declared before the tables.
+    #[serde(rename = "drawer_tab", skip_serializing_if = "Option::is_none")]
+    pub active_drawer: Option<PanelId>,
     /// The width the user gave the toolbar's connect bar, in logical pixels; absent until the
     /// user resizes it ([`PanelLayout::connect_width`] then gives the default). A plain value,
     /// so also declared before the tables.
@@ -526,6 +531,7 @@ impl Default for PanelLayout {
             folder_mode: FolderMode::default(),
             legacy_remember_folders: None,
             drawer: None,
+            active_drawer: None,
             connect_width: None,
             profile_list_split: None,
             history_split: HISTORY_SPLIT_DEFAULT,

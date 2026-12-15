@@ -221,7 +221,22 @@ impl Dock {
     /// are already registered pick the new flags up immediately.
     pub fn apply_layout(&mut self, layout: PanelLayout) {
         self.layout = layout.sanitized();
+        // The saved tab is selected only when it is a shown bottom panel; the drawer stays
+        // closed, and a layout without a usable tab leaves the current one alone.
+        if let Some(id) = self.layout.active_drawer.clone()
+            && self.slot_of(&id) == Some(Slot::Bottom)
+            && self.slot_shown(Slot::Bottom)
+        {
+            self.last_drawer = Some(id);
+        }
         self.normalize();
+    }
+
+    /// Selects `id` as the drawer tab and records it in the layout to persist. The layout keeps
+    /// its saved tab when the selection is cleared, as it does for an unregistered panel.
+    fn select_drawer_tab(&mut self, id: PanelId) {
+        self.layout.active_drawer = Some(id.clone());
+        self.last_drawer = Some(id);
     }
 
     /// Drops the saved preferences of `id`; every other flag, the focus and the overlay stay.
@@ -382,7 +397,7 @@ impl Dock {
         if self.drawer().is_some() {
             self.open_drawer(id);
         } else {
-            self.last_drawer = Some(id.clone());
+            self.select_drawer_tab(id.clone());
         }
     }
 
@@ -846,8 +861,8 @@ impl Dock {
         if self.expanded.as_ref() != self.drawer() {
             self.expanded = None;
         }
-        if let Some(id) = self.drawer() {
-            self.last_drawer = Some(id.clone());
+        if let Some(id) = self.drawer().cloned() {
+            self.select_drawer_tab(id);
         }
         if let Some(id) = self.focus.clone()
             && !self.is_visible(&id)

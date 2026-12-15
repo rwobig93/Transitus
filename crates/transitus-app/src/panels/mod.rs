@@ -1800,6 +1800,47 @@ mod tests {
     }
 
     #[test]
+    fn the_selected_drawer_tab_survives_a_restart_with_the_drawer_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let entries = [
+            ("tree", Slot::Left),
+            ("cmd", Slot::Bottom),
+            ("scripts", Slot::Bottom),
+        ];
+        let mut panels = panels_with(&entries);
+        panels.load_persisted(dir.path());
+        assert_eq!(panels.dock().active_drawer(), Some(&id("cmd")));
+
+        let _ = panels.update(Message::TabActivated(id("scripts")));
+
+        let mut restarted = panels_with(&entries);
+        restarted.load_persisted(dir.path());
+        assert_eq!(restarted.dock().active_drawer(), Some(&id("scripts")));
+        assert_eq!(restarted.dock().drawer(), None, "the drawer stays closed");
+    }
+
+    #[test]
+    fn a_saved_drawer_tab_that_is_not_a_bottom_panel_falls_back_to_the_first() {
+        for saved in ["tree", "gone"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join("panel-layout.toml"),
+                format!("schema_version = 2\ndrawer_tab = \"{saved}\"\n"),
+            )
+            .expect("write");
+            let mut panels = panels_with(&[
+                ("tree", Slot::Left),
+                ("cmd", Slot::Bottom),
+                ("scripts", Slot::Bottom),
+            ]);
+
+            panels.load_persisted(dir.path());
+
+            assert_eq!(panels.dock().active_drawer(), Some(&id("cmd")), "{saved}");
+        }
+    }
+
+    #[test]
     fn the_keyboard_resizes_the_open_drawer() {
         let mut panels = panels_with(&[("cmd", Slot::Bottom)]);
         let start = size_of(&panels, Slot::Bottom);

@@ -130,7 +130,7 @@ These are not part of `cargo xtask ci`. Each script documents its options in its
 | [`scripts/fuzz-docker.sh`](../../scripts/fuzz-docker.sh) | Builds, tests and runs the cargo-fuzz targets in the CI Rust container, for hosts without Linux, see [Fuzzing](../../fuzz/README.md) |
 | [`scripts/semgrep.sh`](../../scripts/semgrep.sh) | The Semgrep scan against its triaged baseline, see [CI security](ci-security.md) |
 | [`scripts/ci-lint.sh`](../../scripts/ci-lint.sh) | Validates the working tree's GitLab CI files with the project's CI lint API, which `glab ci lint` cannot do for unpushed changes under `ci/` |
-| [`scripts/mr-pipeline-watch.sh`](../../scripts/mr-pipeline-watch.sh), [`scripts/worktree-land.sh`](../../scripts/worktree-land.sh) | Orchestration helpers: wait for the pipeline of a merge request and list its failed jobs, and cherry-pick the commits of a secondary worktree onto the current branch (a dry run without `--yes`) |
+| [`scripts/mr-pipeline-watch.sh`](../../scripts/mr-pipeline-watch.sh), [`scripts/worktree-land.sh`](../../scripts/worktree-land.sh) | Orchestration helpers: wait for the merge request pipeline of the pushed commit (`--sha`, default HEAD) and list its failed jobs, and cherry-pick the commits of a secondary worktree onto the current branch (a dry run without `--yes`) |
 
 To try the terminal widget without a connection, run the app with `TRANSITUS_DEV_TERMINAL_DEMO=1`. `TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1` opens a remote display demo panel
 

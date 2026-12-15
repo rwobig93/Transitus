@@ -310,7 +310,7 @@ fn typed_answers_are_held_in_zeroizing_buffers() {
 use iced::keyboard::key::Named;
 use transitus_ssh::verifier::HostKeyDecision;
 
-use crate::dialogs::keys::harness::{Ui, press};
+use crate::dialogs::keys::harness::{Ui, press, press_with};
 
 /// The messages as the names they debug-print to.
 fn names(messages: &[Message]) -> Vec<String> {
@@ -459,6 +459,112 @@ async fn accepting_an_unknown_host_key_needs_focus_on_an_accept_button_and_a_pre
     .await;
     assert_eq!(sent, ["HostKey(AcceptAndStore)"]);
     assert_eq!(decision, Some(HostKeyDecision::Accept));
+}
+
+#[tokio::test]
+async fn routed_tab_and_shift_tab_cycle_the_unknown_host_key_buttons() {
+    use iced::keyboard::Modifiers;
+
+    let tab = || press(Named::Tab, false);
+    let shift_tab = || press_with(Named::Tab, Modifiers::SHIFT);
+    let (sent, decision) = ask_host_key(|ui| {
+        ui.focus(PROMPT_INPUT_ID);
+        assert!(ui.send_routed(&[tab()]).is_empty());
+        assert_eq!(ui.focused_position(), Some(1), "Accept once");
+        assert!(ui.send_routed(&[tab()]).is_empty());
+        assert_eq!(ui.focused_position(), Some(2), "Accept and remember");
+        assert!(ui.send_routed(&[shift_tab()]).is_empty());
+        assert_eq!(ui.focused_position(), Some(1), "back to Accept once");
+        assert!(ui.send_routed(&[shift_tab()]).is_empty());
+        assert_eq!(ui.focused_position(), Some(0), "back to Reject");
+        Vec::new()
+    })
+    .await;
+    assert!(sent.is_empty());
+    assert_eq!(decision, None, "tabbing answers nothing");
+}
+
+#[tokio::test]
+async fn arrows_move_focus_between_the_unknown_host_key_buttons_and_stop_at_the_ends() {
+    let right = || press(Named::ArrowRight, false);
+    let left = || press(Named::ArrowLeft, false);
+    let (sent, decision) = ask_host_key(|ui| {
+        ui.focus(PROMPT_INPUT_ID);
+        assert!(ui.send_routed(&[left()]).is_empty());
+        assert_eq!(ui.focused_position(), Some(0), "no wrap before Reject");
+        assert!(ui.send_routed(&[right()]).is_empty());
+        assert_eq!(ui.focused_position(), Some(1), "Accept once");
+        assert!(ui.send_routed(&[right()]).is_empty());
+        assert_eq!(ui.focused_position(), Some(2), "Accept and remember");
+        assert!(ui.send_routed(&[right()]).is_empty());
+        assert_eq!(ui.focused_position(), Some(2), "no wrap after the last");
+        assert!(ui.send_routed(&[left()]).is_empty());
+        assert_eq!(ui.focused_position(), Some(1));
+        ui.tap(Named::Enter)
+    })
+    .await;
+    assert_eq!(sent, ["HostKey(AcceptOnce)"], "only the focused button");
+    assert_eq!(decision, Some(HostKeyDecision::Accept));
+}
+
+#[tokio::test]
+async fn an_arrow_with_nothing_focused_or_a_chord_moves_nothing() {
+    use iced::keyboard::Modifiers;
+
+    let (sent, decision) = ask_host_key(|ui| {
+        ui.send_routed(&[press(Named::ArrowRight, false)]);
+        assert_eq!(ui.focused_position(), None);
+        ui.focus(PROMPT_INPUT_ID);
+        ui.send_routed(&[
+            press_with(Named::ArrowRight, Modifiers::CTRL),
+            press_with(Named::ArrowRight, Modifiers::SHIFT),
+        ]);
+        assert_eq!(ui.focused_position(), Some(0));
+        Vec::new()
+    })
+    .await;
+    assert!(sent.is_empty());
+    assert_eq!(decision, None);
+}
+
+#[tokio::test]
+async fn an_enter_armed_on_one_button_does_not_fire_the_next_after_an_arrow() {
+    let (sent, decision) = ask_host_key(|ui| {
+        ui.focus(PROMPT_INPUT_ID);
+        ui.send_routed(&[
+            press(Named::Enter, false),
+            press(Named::ArrowRight, false),
+            crate::dialogs::keys::harness::release(Named::Enter),
+        ])
+    })
+    .await;
+    assert!(sent.is_empty(), "published {sent:?}");
+    assert_eq!(decision, None);
+}
+
+#[tokio::test]
+async fn arrows_in_the_changed_key_field_move_the_caret_and_between_its_buttons_move_focus() {
+    let queue = changed_queue("SHA256:typed").await;
+    let mut ui = Ui::new(queue.view().expect("dialog"));
+    ui.focus(PROMPT_FINGERPRINT_ID);
+    ui.send_routed(&[
+        press(Named::ArrowLeft, false),
+        press(Named::ArrowRight, false),
+    ]);
+    assert_eq!(ui.focused(), Some(fingerprint_id()), "the caret moved");
+
+    ui.focus(PROMPT_INPUT_ID);
+    assert_eq!(ui.focused_position(), Some(1), "Close");
+    ui.send_routed(&[press(Named::ArrowRight, false)]);
+    assert_eq!(ui.focused_position(), Some(2), "Override");
+    ui.send_routed(&[press(Named::ArrowLeft, false)]);
+    assert_eq!(ui.focused_position(), Some(1), "Close");
+    ui.send_routed(&[press(Named::ArrowLeft, false)]);
+    assert_eq!(
+        ui.focused_position(),
+        Some(1),
+        "the field is not in the row"
+    );
 }
 
 #[tokio::test]

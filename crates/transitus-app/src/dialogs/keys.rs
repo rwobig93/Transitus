@@ -18,6 +18,11 @@
 //! default: Enter presses the focused button and does nothing with nothing focused, so neither
 //! key ever accepts (see the security notes in `session::prompt` and `rdp_session::prompt`).
 //!
+//! - **Left and Right** are not the wrapper's: a [`ButtonRow`](crate::widgets::ui::ButtonRow)
+//!   with a focused button moves focus to the previous or next enabled button of that row and
+//!   stops at its ends. They never act while a text field has focus, never press anything, and
+//!   an Enter armed on the button focus left does not fire on the one it reached.
+//!
 //! # Fresh state per dialog
 //!
 //! iced keeps widget state by position in the tree, so a button focused in one dialog would be
@@ -529,6 +534,9 @@ pub(crate) mod harness {
     use iced::keyboard::{Location, Modifiers, key};
     use iced::{Element, Event, Font, Pixels, Point, Rectangle, Size, Theme, keyboard, mouse};
     use iced_runtime::user_interface::{Cache, UserInterface};
+    use std::slice;
+
+    use super::{FocusKeys, FocusMove};
 
     /// A built dialog and the renderer it was built with.
     pub struct Ui<'a, M> {
@@ -611,6 +619,20 @@ pub(crate) mod harness {
             modifiers: Modifiers::empty(),
             text: None,
             repeat,
+        })
+    }
+
+    /// A fresh press of a named key with `modifiers` held.
+    pub fn press_with(key: key::Named, modifiers: Modifiers) -> Event {
+        let key = keyboard::Key::Named(key);
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
         })
     }
 
@@ -795,6 +817,34 @@ pub(crate) mod harness {
                 &mut clipboard::Null,
                 &mut messages,
             );
+            messages
+        }
+
+        /// Sends `events` one by one the way the app routes keys: the dialog sees each event
+        /// first, and a Tab it left uncaptured then moves focus as the app-level listener does.
+        pub fn send_routed(&mut self, events: &[Event]) -> Vec<M> {
+            let mut messages = Vec::new();
+            for event in events {
+                let (_, statuses) = self.ui.as_mut().expect("built").update(
+                    slice::from_ref(event),
+                    mouse::Cursor::Unavailable,
+                    &mut self.renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                );
+                let status = statuses
+                    .first()
+                    .copied()
+                    .unwrap_or(iced::event::Status::Ignored);
+                if let Event::Keyboard(key) = event
+                    && let Some(direction) = FocusKeys::shortcut(key, status)
+                {
+                    self.run(match direction {
+                        FocusMove::Next => Box::new(focusable::focus_next::<()>()),
+                        FocusMove::Previous => Box::new(focusable::focus_previous::<()>()),
+                    });
+                }
+            }
             messages
         }
 
@@ -1197,5 +1247,46 @@ mod tests {
         ui.focus("missing");
         assert_eq!(ui.focused(), None);
         let _ = Id::new("name");
+    }
+
+    #[test]
+    fn arrows_never_reach_a_focused_button_under_a_modal() {
+        use crate::dialogs::focus::inert_when;
+        use crate::dialogs::modal;
+        use crate::widgets::ui::{ButtonKind, ButtonRow};
+        use iced::widget::Space;
+
+        let base = || {
+            ButtonRow::new()
+                .push(ButtonKind::Secondary.button("One").on_press(Msg::Other))
+                .push(ButtonKind::Secondary.button("Two").on_press(Msg::Other))
+                .into()
+        };
+        let dialog = || -> Element<'static, Msg> {
+            ButtonRow::new()
+                .push(ButtonKind::Secondary.button("Yes").on_press(Msg::Accept))
+                .push(ButtonKind::Secondary.button("No").on_press(Msg::Cancel))
+                .into()
+        };
+        let mut before =
+            Ui::new(iced::widget::stack![inert_when(base(), false), Space::new()].into());
+        before.tab();
+        assert_eq!(
+            before.focused_position(),
+            Some(0),
+            "the first base button has focus"
+        );
+        let mut covered = Ui::rebuild(modal(base(), dialog()), before.into_cache());
+        covered.send_routed(&[press(Named::ArrowRight, false)]);
+        let after = Ui::rebuild(
+            iced::widget::stack![inert_when(base(), false), Space::new()].into(),
+            covered.into_cache(),
+        );
+        let mut after = after;
+        assert_eq!(
+            after.focused_position(),
+            Some(0),
+            "the arrow did not move it"
+        );
     }
 }

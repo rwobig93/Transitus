@@ -25,7 +25,8 @@
 //!
 //! # Keyboard
 //!
-//! Every prompt can be answered without a mouse (the contract is in `dialogs`). A new dialog
+//! Every prompt can be answered without a mouse (the contract is in `dialogs`). Left and Right
+//! move focus between the buttons of a row (not past its ends) like Tab and Shift+Tab. A new dialog
 //! starts with focus on its first input or, when it has none, on its safest button. Escape is
 //! the dialog's cancel; Enter presses the focused button, and neither is ever an accepting
 //! answer. On an unknown host key focus starts on Reject, Escape rejects from any focus, and

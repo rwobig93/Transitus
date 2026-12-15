@@ -1,14 +1,19 @@
 //! The button kinds of the app and the row that right-aligns a dialog's buttons.
 
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::operation::{Focusable, TextInput};
+use iced::advanced::widget::{Id, Operation, Tree, Widget};
+use iced::advanced::{Clipboard, Shell, overlay, renderer};
+use iced::keyboard::key::Named;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, rich_text, row, space, span, text};
-use iced::{Element, Theme};
+use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, keyboard, mouse};
 
 use super::Part;
 use crate::style;
 use crate::widgets::annotated::annotate;
 use crate::widgets::icon::Icon;
-use crate::widgets::key_button::{KeyButton, key_button};
+use crate::widgets::key_button::{KeyButton, is_plain, key_button};
 use crate::widgets::named_button::{NamedButton, named_icon};
 
 /// How a button looks and what it asks for.
@@ -83,6 +88,8 @@ impl ButtonKind {
 }
 
 /// The buttons at the foot of a dialog: pushed to the right edge, in the order they are added.
+/// With a button of the row focused, Left and Right move focus to the previous or next enabled
+/// button of the row and stop at its ends; Tab still walks the whole dialog.
 pub struct ButtonRow<'a, M> {
     buttons: Vec<Element<'a, M>>,
 }
@@ -101,10 +108,12 @@ impl<'a, M: 'a> ButtonRow<'a, M> {
     }
 
     pub fn view(self) -> Element<'a, M> {
-        row![space::horizontal()]
+        let row = row![space::horizontal()]
             .extend(self.buttons)
-            .spacing(style::SPACE_SM)
-            .into()
+            .spacing(style::SPACE_SM);
+        Element::new(ArrowFocus {
+            content: row.into(),
+        })
     }
 }
 
@@ -117,6 +126,229 @@ impl<'a, M: 'a> Default for ButtonRow<'a, M> {
 impl<'a, M: 'a> From<ButtonRow<'a, M>> for Element<'a, M> {
     fn from(row: ButtonRow<'a, M>) -> Self {
         row.view()
+    }
+}
+
+/// Where focus sits among the focusable widgets of a row.
+#[derive(Default)]
+struct Locate {
+    seen: usize,
+    focused: Option<usize>,
+    in_text_input: bool,
+}
+
+impl Operation for Locate {
+    fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        if state.is_focused() {
+            self.focused = Some(self.seen);
+        }
+        self.seen += 1;
+    }
+
+    fn text_input(&mut self, _: Option<&Id>, _: Rectangle, _: &mut dyn TextInput) {
+        // A text input reports itself right after its focus state: arrows belong to its caret.
+        if self.seen > 0 && self.focused == Some(self.seen - 1) {
+            self.in_text_input = true;
+        }
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+}
+
+/// Gives focus to the `target`th focusable widget and takes it from the others.
+struct Place {
+    target: usize,
+    seen: usize,
+}
+
+impl Operation for Place {
+    fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        if self.seen == self.target {
+            state.focus();
+        } else {
+            state.unfocus();
+        }
+        self.seen += 1;
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+}
+
+/// The Left and Right arrows of a [`ButtonRow`]. A disabled button is not focusable, so the
+/// move skips it without special care.
+struct ArrowFocus<'a, M> {
+    content: Element<'a, M>,
+}
+
+impl<M> ArrowFocus<'_, M> {
+    /// The step an event asks for: -1 for Left, 1 for Right, on a press with no modifier.
+    fn step(event: &Event) -> Option<isize> {
+        let Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(key),
+            modifiers,
+            ..
+        }) = event
+        else {
+            return None;
+        };
+        if !is_plain(*modifiers) || modifiers.shift() {
+            return None;
+        }
+        match key {
+            Named::ArrowLeft => Some(-1),
+            Named::ArrowRight => Some(1),
+            _ => None,
+        }
+    }
+}
+
+impl<M> Widget<M, Theme, iced::Renderer> for ArrowFocus<'_, M> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        let Some(step) = Self::step(event) else {
+            return;
+        };
+        if shell.is_event_captured() {
+            return;
+        }
+        let mut here = Locate::default();
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, &mut here);
+        let Some(focused) = here.focused.filter(|_| !here.in_text_input) else {
+            return;
+        };
+        let target = focused
+            .saturating_add_signed(step)
+            .min(here.seen.saturating_sub(1));
+        if target != focused {
+            let mut place = Place { target, seen: 0 };
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut place,
+            );
+            shell.request_redraw();
+        }
+        shell.capture_event();
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 
@@ -494,6 +726,47 @@ mod tests {
         let source = "fn a() { let b = key_button(text(\"x\")); other().style(1); }";
 
         assert_eq!(ProductionSource::new(source).unstyled_buttons().len(), 1);
+    }
+
+    fn arrow(key: Named) -> iced::Event {
+        crate::widgets::key_button::test_support::key_event(true, key, false)
+    }
+
+    #[test]
+    fn arrows_move_focus_along_the_row_skip_disabled_buttons_and_stop_at_the_ends() {
+        let row = ButtonRow::new()
+            .push(ButtonKind::Secondary.button("A").on_press("a"))
+            .push(ButtonKind::Secondary.button("B"))
+            .push(ButtonKind::Secondary.button("C").on_press("c"))
+            .push(ButtonKind::Secondary.button("D").on_press("d"));
+        let mut window = Probe::sized(row.into(), Size::new(400.0, 80.0));
+
+        window.send(&[arrow(Named::ArrowRight)]);
+        assert_eq!(window.focused_position(), None, "nothing focused: no move");
+        window.apply(iced::widget::operation::focus_next::<()>());
+        assert_eq!(window.focused_position(), Some(0));
+        window.send(&[arrow(Named::ArrowLeft)]);
+        assert_eq!(window.focused_position(), Some(0), "no wrap at the start");
+        window.send(&[arrow(Named::ArrowRight)]);
+        assert_eq!(window.focused_position(), Some(1), "C: B is disabled");
+        window.send(&[arrow(Named::ArrowRight), arrow(Named::ArrowRight)]);
+        assert_eq!(window.focused_position(), Some(2), "no wrap at the end");
+        window.send(&[arrow(Named::ArrowLeft)]);
+        assert_eq!(window.focused_position(), Some(1));
+    }
+
+    #[test]
+    fn a_text_input_in_the_row_keeps_its_arrows() {
+        let row = ButtonRow::new()
+            .push(iced::widget::text_input("", "abc").on_input(|_| "typed"))
+            .push(ButtonKind::Secondary.button("Go").on_press("go"));
+        let mut window = Probe::sized(row.into(), Size::new(400.0, 80.0));
+        window.apply(iced::widget::operation::focus_next::<()>());
+        assert_eq!(window.focused_position(), Some(0));
+
+        window.send(&[arrow(Named::ArrowRight)]);
+
+        assert_eq!(window.focused_position(), Some(0));
     }
 
     #[test]

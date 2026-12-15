@@ -123,7 +123,7 @@ Typed passwords, PINs, prompt answers and the RPC bearer token that Transitus co
 
 - iced `text_input` keeps its own `String` of what is typed, and iced clones messages carrying typed text
 - russh and ssh-key parse buffers, including keyboard-interactive answers handed to russh
-- the IronRDP connector `Credentials` hold the RDP password as a plain `String`, and its `Debug` prints it (not known to be reported upstream; Transitus never `Debug`-prints the connector)
+- the IronRDP connector `Credentials` hold the RDP password as a plain `String`; since connector 0.13.0 its `Debug` redacts the password, and Transitus never `Debug`-prints the connector
 - the tokio `BufReader` that wraps each connection of the local API server keeps the `rpc.authenticate` line in its 8 KiB buffer until the connection is dropped and the buffer is freed, unwiped. The same user can read process memory, and the same bearer token sits in `BearerToken` and the keyring
 
 The local API's own frame buffer is not on this list: `FrameBuf` (`transitus-script/src/rpc/protocol.rs`, used by `read_frame`) grows by copying into a larger buffer and wiping the old one, so it never leaves an earlier copy of an `rpc.authenticate` line behind. That guarantee covers `FrameBuf` only, not the `BufReader` buffer above

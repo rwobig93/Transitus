@@ -12,6 +12,11 @@
 #   WATCH_INTERVAL         seconds between polls (default 30)
 #   WATCH_TIMEOUT          seconds to wait for the pipeline to finish (default 3600)
 #   WATCH_APPEAR_TIMEOUT   seconds to wait for the pipeline to be created (default 300)
+#   WATCH_API_RETRIES      attempts per glab api call before giving up (default 5); a failing call is
+#                          retried unless GitLab answered 401, 403 or 404, and retries count toward
+#                          WATCH_TIMEOUT / WATCH_APPEAR_TIMEOUT
+#   WATCH_API_RETRY_DELAY  seconds before the first retry, doubled for each further one and capped
+#                          at 60 (default 5)
 # Exit status: 0 the pipeline passed, 1 it failed, was cancelled, skipped or needs a manual
 # action, 2 a missing tool, an API error, an unknown pipeline state, no pipeline for the commit
 # or the timeout.
@@ -20,6 +25,8 @@ set -euo pipefail
 interval="${WATCH_INTERVAL:-30}"
 timeout="${WATCH_TIMEOUT:-3600}"
 appear_timeout="${WATCH_APPEAR_TIMEOUT:-300}"
+api_retries="${WATCH_API_RETRIES:-5}"
+api_retry_delay="${WATCH_API_RETRY_DELAY:-5}"
 
 # Prints the message on stderr and exits with the given status.
 fail() {
@@ -27,6 +34,40 @@ fail() {
     shift
     echo "mr-pipeline-watch: $*" >&2
     exit "$code"
+}
+
+# Prints the response of `glab api <path>`. A failing call is retried with a doubling delay (capped
+# at 60s) up to WATCH_API_RETRIES attempts, except when GitLab answered 401, 403 or 404, which a
+# retry cannot fix. The optional second argument is a $SECONDS deadline: no retry is started that
+# would sleep past it. Returns 1 once it gives up, after printing the last error on stderr.
+api_get() {
+    local path="$1" deadline="${2:-}" attempt=1 delay="$api_retry_delay" errfile out line
+    errfile="$(mktemp)"
+    while :; do
+        if out="$(glab api "$path" 2> "$errfile")"; then
+            rm -f "$errfile"
+            printf '%s' "$out"
+            return 0
+        fi
+        line="$(head -n 1 "$errfile")"
+        [ -n "$line" ] || line="$(printf '%s' "$out" | head -n 1)"
+        if grep -Eiq 'HTTP 40[134]|unauthorized|forbidden|not found' "$errfile" ||
+            printf '%s' "$out" | grep -Eiq '"message":"40[134]|unauthorized|forbidden|not found'; then
+            echo "mr-pipeline-watch: glab api error, not retried: ${line:-no output}" >&2
+            rm -f "$errfile"
+            return 1
+        fi
+        if [ "$attempt" -ge "$api_retries" ] || { [ -n "$deadline" ] && [ $((SECONDS + delay)) -ge "$deadline" ]; }; then
+            echo "mr-pipeline-watch: glab api error after $attempt attempt(s): ${line:-no output}" >&2
+            rm -f "$errfile"
+            return 1
+        fi
+        echo "mr-pipeline-watch: glab api failed (attempt $attempt/$api_retries), retrying in ${delay}s: ${line:-no output}" >&2
+        sleep "$delay"
+        attempt=$((attempt + 1))
+        delay=$((delay * 2))
+        [ "$delay" -le 60 ] || delay=60
+    done
 }
 
 # Prints the first value of a numeric JSON key in the input.
@@ -42,7 +83,7 @@ first_string() {
 # Prints the name and web URL of every failed job of the pipeline.
 report_failed_jobs() {
     local pipeline="$1" url="$2" jobs lines
-    jobs="$(glab api "projects/:id/pipelines/$pipeline/jobs?scope=failed&per_page=100")" ||
+    jobs="$(api_get "projects/:id/pipelines/$pipeline/jobs?scope=failed&per_page=100")" ||
         fail 2 "glab api failed while listing the jobs of pipeline $pipeline"
     # One line per job object: each starts with its id and status, and its own web_url is the
     # one that points at /-/jobs/ (the nested pipeline, commit and user URLs do not).
@@ -84,9 +125,13 @@ watch() {
                 ;;
         esac
     done
-    case "$interval$timeout$appear_timeout" in
-        *[!0-9]* | "") fail 2 "WATCH_INTERVAL, WATCH_TIMEOUT and WATCH_APPEAR_TIMEOUT must be whole seconds" ;;
+    case "$interval$timeout$appear_timeout$api_retry_delay" in
+        *[!0-9]* | "") fail 2 "WATCH_INTERVAL, WATCH_TIMEOUT, WATCH_APPEAR_TIMEOUT and WATCH_API_RETRY_DELAY must be whole seconds" ;;
     esac
+    case "$api_retries" in
+        *[!0-9]* | "") fail 2 "WATCH_API_RETRIES must be a whole number" ;;
+    esac
+    [ "$api_retries" -ge 1 ] || api_retries=1
 
     command -v glab > /dev/null 2>&1 || fail 2 "glab is required (https://gitlab.com/gitlab-org/cli) and was not found on PATH"
 
@@ -105,7 +150,7 @@ watch() {
     if [ -z "$iid" ]; then
         [ -n "$branch" ] || fail 2 "no current branch (detached HEAD or not a git checkout): pass the MR iid"
         encoded="$(printf '%s' "$branch" | sed 's/%/%25/g; s/+/%2B/g; s/&/%26/g; s/#/%23/g')"
-        response="$(glab api "projects/:id/merge_requests?source_branch=$encoded&state=opened&order_by=updated_at")" ||
+        response="$(api_get "projects/:id/merge_requests?source_branch=$encoded&state=opened&order_by=updated_at")" ||
             fail 2 "glab api failed while looking up the MR of $branch"
         iid="$(printf '%s' "$response" | first_number iid)"
         [ -n "$iid" ] || fail 2 "no open MR found for branch $branch"
@@ -124,7 +169,7 @@ watch() {
 
     appear_start="$SECONDS"
     while :; do
-        response="$(glab api "projects/:id/pipelines?sha=$sha&source=merge_request_event&order_by=id&sort=desc")" ||
+        response="$(api_get "projects/:id/pipelines?sha=$sha&source=merge_request_event&order_by=id&sort=desc" "$((appear_start + appear_timeout))")" ||
             fail 2 "glab api failed while looking for the pipeline of $short"
         pipeline="$(printf '%s' "$response" | first_number id)"
         [ -z "$pipeline" ] || break
@@ -134,7 +179,7 @@ watch() {
     done
 
     while :; do
-        response="$(glab api "projects/:id/pipelines/$pipeline")" ||
+        response="$(api_get "projects/:id/pipelines/$pipeline" "$timeout")" ||
             fail 2 "glab api failed while reading pipeline $pipeline"
         status="$(printf '%s' "$response" | first_string status)"
         url="$(printf '%s' "$response" | first_string web_url)"
@@ -177,6 +222,15 @@ self_test() {
 # Serves canned responses; FAKE_DIR holds the state, FAKE_EMPTY_POLLS the empty list polls.
 path="$2"
 echo "$path" >> "$FAKE_DIR/calls.log"
+# FAKE_FAIL_MSG makes the first FAKE_FAIL_TIMES calls (default: all) fail with that message.
+if [ -n "${FAKE_FAIL_MSG:-}" ]; then
+    f="$(cat "$FAKE_DIR/fails" 2> /dev/null || echo 0)"
+    if [ "$f" -lt "${FAKE_FAIL_TIMES:-999999}" ]; then
+        echo $((f + 1)) > "$FAKE_DIR/fails"
+        echo "$FAKE_FAIL_MSG" >&2
+        exit 1
+    fi
+fi
 case "$path" in
     "projects/:id/pipelines?"*)
         n="$(cat "$FAKE_DIR/polls" 2> /dev/null || echo 0)"
@@ -204,8 +258,8 @@ FAKE
     # Runs the script from a non-checkout directory with the fake glab first on PATH.
     run() {
         : > "$work/calls.log"
-        rm -f "$work/polls"
-        out="$(cd "$work" && PATH="$work/bin:$PATH" FAKE_DIR="$work" WATCH_INTERVAL=0 bash "$self" "$@" 2>&1)" && code=0 || code=$?
+        rm -f "$work/polls" "$work/fails"
+        out="$(cd "$work" && PATH="$work/bin:$PATH" FAKE_DIR="$work" WATCH_INTERVAL=0 WATCH_API_RETRY_DELAY=0 bash "$self" "$@" 2>&1)" && code=0 || code=$?
     }
     check() {
         local label="$1" ok="$2"
@@ -243,6 +297,22 @@ FAKE
 
     run 7 --sha 'not a sha'
     check "rejects a malformed sha" "$([ "$code" = 2 ] && has 'not a commit sha')"
+
+    tls='Get "https://gitlab/api/v4/x": net/http: TLS handshake timeout'
+    FAKE_FAIL_MSG="$tls" FAKE_FAIL_TIMES=2 run 7 --sha abc123
+    check "transient API errors are retried, then the watch ends 0" "$([ "$code" = 0 ] && [ "$(cat "$work/fails")" = 2 ] && has 'attempt 2/5), retrying.*TLS handshake timeout')"
+
+    FAKE_FAIL_MSG="$tls" WATCH_API_RETRIES=3 run 7 --sha abc123
+    check "exits 2 after the retry limit" "$([ "$code" = 2 ] && [ "$(cat "$work/fails")" = 3 ] && has 'after 3 attempt')"
+
+    FAKE_FAIL_MSG='glab: 404 Not Found (HTTP 404)' run 7 --sha abc123
+    check "a 404 exits 2 without retrying" "$([ "$code" = 2 ] && [ "$(cat "$work/fails")" = 1 ] && has 'not retried')"
+
+    FAKE_FAIL_MSG='glab: 401 Unauthorized (HTTP 401)' run 7 --sha abc123
+    check "a 401 exits 2 without retrying" "$([ "$code" = 2 ] && [ "$(cat "$work/fails")" = 1 ] && has 'not retried')"
+
+    WATCH_API_RETRIES=x run 7 --sha abc123
+    check "rejects a malformed WATCH_API_RETRIES" "$([ "$code" = 2 ] && has 'WATCH_API_RETRIES must')"
 
     if [ "$failures" -ne 0 ]; then
         echo "self-test: $failures check(s) failed" >&2

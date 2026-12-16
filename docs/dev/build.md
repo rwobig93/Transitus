@@ -131,7 +131,7 @@ These are not part of `cargo xtask ci`. Each script documents its options in its
 | [`scripts/semgrep.sh`](../../scripts/semgrep.sh) | The Semgrep scan against its triaged baseline, see [CI security](ci-security.md) |
 | [`scripts/ci-lint.sh`](../../scripts/ci-lint.sh) | Validates the working tree's GitLab CI files with the project's CI lint API, which `glab ci lint` cannot do for unpushed changes under `ci/` |
 | [`scripts/ci/clean-target.sh`](../../scripts/ci/clean-target.sh) | CI cleanup: removes `target/` and `fuzz/target/` at the end of a Linux job, except the paths in `CI_KEEP_TARGET_PATHS`, see [Reclaiming disk space](#reclaiming-disk-space) |
-| [`scripts/mr-pipeline-watch.sh`](../../scripts/mr-pipeline-watch.sh), [`scripts/worktree-land.sh`](../../scripts/worktree-land.sh) | Orchestration helpers: wait for the merge request pipeline of the pushed commit (`--sha`, default HEAD) and list its failed jobs, and cherry-pick the commits of a secondary worktree onto the current branch (a dry run without `--yes`) |
+| [`scripts/mr-pipeline-watch.sh`](../../scripts/mr-pipeline-watch.sh), [`scripts/worktree-land.sh`](../../scripts/worktree-land.sh) | Orchestration helpers: wait for the merge request pipeline of the pushed commit (`--sha`, default HEAD) and list its failed jobs (transient API errors are retried, `WATCH_API_RETRIES` and `WATCH_API_RETRY_DELAY`), and cherry-pick the commits of a secondary worktree onto the current branch (a dry run without `--yes`) |
 
 To try the terminal widget without a connection, run the app with `TRANSITUS_DEV_TERMINAL_DEMO=1`. `TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1` opens a remote display demo panel
 

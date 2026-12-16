@@ -39,6 +39,8 @@ script-examples:lua-js:
     - .linux_job
     - .mr_job
   stage: test
+  variables:
+    CI_KEEP_TARGET_PATHS: target/debug/examples/rpc_fixture
   script:
     - cargo build --locked -p transitus-script --example rpc_fixture
     - bash scripts/script-examples-smoke.sh
@@ -57,6 +59,9 @@ script-examples:python:
     - script-examples:lua-js
   variables:
     TRANSITUS_RPC_FIXTURE: $CI_PROJECT_DIR/target/debug/examples/rpc_fixture
+  # Downloads the rpc_fixture artifact into target/; nothing is published from there.
+  after_script:
+    - !reference [.linux_job, after_script]
   script:
     - bash scripts/python-client-tests.sh --typecheck --lint
     - bash scripts/python-client-tests.sh

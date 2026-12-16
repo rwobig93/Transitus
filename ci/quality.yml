@@ -67,6 +67,16 @@ secret_detection:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
+# Linux runs on a docker executor whose per-slot /builds volume persists between jobs, so a
+# job's target/ (tens of GB) would sit on disk once per concurrency slot (and again for the
+# protected runner's volumes) until the next job's git clean (-ffdx) removes it. after_script
+# runs scripts/ci/clean-target.sh, which removes target/ and fuzz/target/ except the paths in
+# CI_KEEP_TARGET_PATHS: GitLab uploads artifacts and the cache AFTER after_script runs, so every
+# job that publishes from under target/ (or caches it) lists those same paths there
+# (whitespace-separated, globs allowed). A new job publishing from target/ only sets that
+# variable. The script never fails the job. after_script is a separate shell: it sees job
+# `variables:` but nothing exported by `script:`. Jobs on other images use it through
+# `!reference [.linux_job, after_script]` (.smoke_linux, script-examples:python).
 .linux_job:
   image: $CI_LINUX_IMAGE
   tags:
@@ -79,6 +89,10 @@ secret_detection:
     # CI builds each tree once, so incremental artefacts only cost disk and time (24 GB on a
     # full local workspace build). Local developer builds keep incremental on.
     CARGO_INCREMENTAL: "0"
+    # Paths below target/ that stay after the job; empty removes everything.
+    CI_KEEP_TARGET_PATHS: ""
+  after_script:
+    - bash scripts/ci/clean-target.sh || true
   # Registry and git checkouts only: target/ is not cached. The runner has no shared cache
   # server, so every concurrency slot kept a cache volume plus a build volume, each holding a
   # full target/, and restoring it cost minutes (215 s in pipeline 857 test:linux) for little

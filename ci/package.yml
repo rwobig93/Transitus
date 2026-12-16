@@ -130,6 +130,12 @@ package:windows:release:
   # No healthy run of the single job yet: one release build was 607 s (build:linux, pipeline
   # 950), and each further kind plus release-guard's release test build add a few minutes.
   timeout: 45m
+  variables:
+    # The artifacts below.
+    CI_KEEP_TARGET_PATHS: >-
+      target/package/dist/*.deb target/package/dist/*.AppImage target/package/dist/*.tar.gz
+      target/package/dist/SHA256SUMS.deb target/package/dist/SHA256SUMS.appimage
+      target/package/dist/SHA256SUMS.tarball
   script:
     - !reference [.runner_capacity, script]
     - bash scripts/xtask.sh release-guard --secrets-only
@@ -192,6 +198,9 @@ variables:
   stage: release
   interruptible: true
   timeout: 10m
+  # Downloads the package artifacts into target/package/dist; nothing is published from there.
+  after_script:
+    - !reference [.linux_job, after_script]
 
 .smoke_windows:
   extends: .windows_job

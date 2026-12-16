@@ -96,6 +96,8 @@ fuzz:scheduled:
     # crates.io latest 0.13.2 as of 2026-09-28 (confirmed).
     CARGO_FUZZ_VERSION: "0.13.2"
     FUZZ_SECONDS: "90"
+    # The cache paths below under target/ and fuzz/target/ (uploaded after the job).
+    CI_KEEP_TARGET_PATHS: "target fuzz/target"
   # Replaces the shared linux cache: adds the cargo bin dir (cargo-fuzz itself), the sanitizer
   # build in fuzz/target and the grown work corpus, keyed on the fuzz lock file so a dependency
   # change starts clean.

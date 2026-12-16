@@ -74,6 +74,7 @@ plan-release:
   variables:
     # `version next` walks history back to the latest v* tag.
     GIT_DEPTH: "0"
+    CI_KEEP_TARGET_PATHS: target/release/next-version.txt
   script:
     - git fetch --tags --force --quiet origin
     - mkdir -p target/release
@@ -110,6 +111,8 @@ merge-sha256sums:
   stage: release
   # No cache restore: the dist dir must hold only this pipeline's package:* artifacts.
   cache: []
+  variables:
+    CI_KEEP_TARGET_PATHS: target/release/SHA256SUMS target/release/release-manifest.json
   needs:
     - job: "package:windows:release"
       artifacts: true
@@ -138,6 +141,8 @@ release-sbom:
   needs: []
   # No secrets and no cache: it downloads the pinned cargo-cyclonedx and resolves the locked tree.
   timeout: 15m
+  variables:
+    CI_KEEP_TARGET_PATHS: target/package/dist/transitus-*.cdx.json
   script:
     - bash scripts/release/generate-sbom.sh
   artifacts:
@@ -154,6 +159,7 @@ release-notes:
   variables:
     # Needs the previous v* tag and every commit since it.
     GIT_DEPTH: "0"
+    CI_KEEP_TARGET_PATHS: target/release/release-notes.md
   script:
     - git fetch --tags --force --quiet origin
     - bash scripts/xtask.sh release-notes --output target/release/release-notes.md

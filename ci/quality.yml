@@ -86,9 +86,6 @@ secret_detection:
     # the registry/git/bin caches land inside $CI_PROJECT_DIR, where GitLab's Docker-executor
     # `cache:` can actually upload/download them between pipeline runs.
     CARGO_HOME: $CI_PROJECT_DIR/.cargo
-    # CI builds each tree once, so incremental artefacts only cost disk and time (24 GB on a
-    # full local workspace build). Local developer builds keep incremental on.
-    CARGO_INCREMENTAL: "0"
     # Paths below target/ that stay after the job; empty removes everything.
     CI_KEEP_TARGET_PATHS: ""
   after_script:
@@ -123,9 +120,6 @@ secret_detection:
 .windows_job:
   tags:
     - windows
-  variables:
-    # Same reason as .linux_job: one build per tree, so incremental artefacts are pure cost.
-    CARGO_INCREMENTAL: "0"
   after_script:
     - if (Test-Path target) { Get-ChildItem target -Force | Where-Object { $_.Name -ne 'package' } | Remove-Item -Recurse -Force }
     - if (Test-Path target/package) { Get-ChildItem target/package -Force | Where-Object { $_.Name -ne 'dist' } | Remove-Item -Recurse -Force }

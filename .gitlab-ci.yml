@@ -41,6 +41,10 @@ workflow:
       when: never
 
 variables:
+  # Every job builds each tree once (the next job starts from a git clean), so incremental
+  # artefacts only cost disk and time (24 GB on a full local workspace build). Set here so a job
+  # outside .linux_job and .windows_job cannot miss it; local developer builds keep it on.
+  CARGO_INCREMENTAL: "0"
   # Linux CI image (ci/linux/Dockerfile), pinned by digest per the consumer-pinning
   # convention in ci/linux/build-image.md - never a floating tag. Every Linux-tagged job in
   # this pipeline (this file's includes) references it as `image:

@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use transitus_core::sync::MutexExt;
-use transitus_proto::attempts::Attempt;
+use transitus_proto::attempts::{Attempt, Retrying};
 use transitus_proto::lifecycle::{ConnectionLifecycle, TaskProbe};
 use transitus_proto::transport::{TransportEvent, TransportState};
 use transitus_ssh::events::SshEvent;
@@ -282,16 +282,19 @@ impl Pump {
         let (resize_tx, resize_rx) = watch::channel(None);
         let task_probe = lifecycle.task_probe();
         let data = lifecycle.take_data_rx();
-        // The lifecycle is already running and may have changed state or begun an attempt before
-        // this subscription: what is read after subscribing is sent first, so nothing is missed.
+        // The lifecycle is already running and may have changed state, begun an attempt or failed
+        // one and paused before this subscription: what is read after subscribing is sent first,
+        // so nothing is missed.
         let events = lifecycle.subscribe_events();
         let initial = lifecycle.state();
         let attempt = lifecycle.attempt();
+        let retrying = lifecycle.retrying();
         let lifecycle = Arc::new(lifecycle);
 
         let output = OutputTask {
             initial: Some(initial),
             attempt,
+            retrying,
             data,
             events: Some(events),
             ssh: ssh_events,
@@ -363,6 +366,9 @@ struct OutputTask {
     initial: Option<TransportState>,
     /// The attempt of the first connect when the pump subscribed, sent before the state.
     attempt: Option<Attempt>,
+    /// The pause after that attempt failed, when the pump subscribed during it; sent after the
+    /// attempt.
+    retrying: Option<Retrying>,
     data: Option<mpsc::Receiver<Vec<u8>>>,
     events: Option<broadcast::Receiver<TransportEvent>>,
     ssh: Option<broadcast::Receiver<SshEvent>>,
@@ -414,6 +420,13 @@ impl OutputTask {
         if let Some(attempt) = self.attempt.take()
             && !self
                 .send(PumpEvent::Transport(TransportEvent::Attempt(attempt)))
+                .await
+        {
+            return false;
+        }
+        if let Some(retrying) = self.retrying.take()
+            && !self
+                .send(PumpEvent::Transport(TransportEvent::Retrying(retrying)))
                 .await
         {
             return false;
@@ -585,8 +598,9 @@ async fn input_task(
 mod tests {
     use std::time::Duration;
 
+    use transitus_proto::attempts::ConnectAttempts;
     use transitus_proto::lifecycle::ReconnectPolicy;
-    use transitus_proto::transport::ConnectTarget;
+    use transitus_proto::transport::{ConnectTarget, Transport, TransportError, TransportHalves};
 
     use super::*;
     use crate::session::test_support::{RecordingTransport, bounded, wait_until};
@@ -776,6 +790,80 @@ mod tests {
                 .iter()
                 .any(|s| matches!(s, TransportState::Failed(_))),
             "{states:?}"
+        );
+        drop(pump);
+        wait_until(|| tracker.live() == 0).await;
+    }
+
+    /// Refuses every connect, as a closed port does.
+    struct Refusing;
+
+    impl Transport for Refusing {
+        async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
+            Err(TransportError::Transient("refused".into()))
+        }
+
+        fn split(&mut self) -> TransportHalves {
+            unreachable!("never connected")
+        }
+
+        async fn resize(&mut self, _cols: u16, _rows: u16) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        async fn close(&mut self) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn state(&self) -> TransportState {
+            TransportState::Closed
+        }
+
+        fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+            broadcast::channel(1).1
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pump_that_starts_during_a_pause_between_attempts_sends_the_pause() {
+        let tracker = LiveTracker::default();
+        let lifecycle = ConnectionLifecycle::spawn_attempting(
+            Refusing,
+            ConnectTarget::new("test"),
+            ConnectAttempts::new(3, Some(Duration::from_secs(5)), Duration::from_secs(60)),
+            None,
+        );
+        // The first attempt failed before anything subscribed.
+        wait_until(|| lifecycle.retrying().is_some()).await;
+
+        let queue = InputQueue::default();
+        let (pump, mut rx) = Pump::spawn(
+            PumpSources {
+                lifecycle,
+                ssh_events: None,
+                telnet_options: None,
+            },
+            queue.attach(),
+            Some(&tracker),
+        );
+
+        let mut first = Vec::new();
+        while first.len() < 3 {
+            match bounded(rx.recv()).await.expect("pump running") {
+                PumpEvent::Transport(event) => first.push(event),
+                _ => continue,
+            }
+        }
+        assert!(
+            matches!(
+                first.as_slice(),
+                [
+                    TransportEvent::Attempt(Attempt { attempt: 1, .. }),
+                    TransportEvent::Retrying(Retrying { failed: 1, .. }),
+                    TransportEvent::StateChanged(TransportState::Connecting),
+                ]
+            ),
+            "{first:?}"
         );
         drop(pump);
         wait_until(|| tracker.live() == 0).await;

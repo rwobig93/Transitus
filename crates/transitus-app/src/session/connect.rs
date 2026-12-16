@@ -377,8 +377,10 @@ impl SessionConnection {
     pub fn on_event(&mut self, event: &TransportEvent) -> bool {
         match event {
             TransportEvent::StateChanged(state) => self.on_state(*state),
-            // The pump sends the attempt it read on subscribing, which the events may repeat.
+            // The pump sends the attempt and pause it read on subscribing, which the events may
+            // repeat.
             TransportEvent::Attempt(attempt) if self.attempt == Some(*attempt) => false,
+            TransportEvent::Retrying(retrying) if self.retrying.as_ref() == Some(retrying) => false,
             TransportEvent::Attempt(attempt) => {
                 self.attempt = Some(*attempt);
                 self.retrying = None;

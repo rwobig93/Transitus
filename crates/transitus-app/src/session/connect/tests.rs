@@ -900,6 +900,26 @@ fn an_attempt_received_again_keeps_its_clock_and_the_sign_in() {
 }
 
 #[test]
+fn a_pause_received_again_keeps_its_countdown() {
+    let t0 = Instant::now();
+    let secs = Duration::from_secs;
+    let mut c = SessionConnection::new().with_timeout(Some(secs(10)));
+    c.on_event(&attempt(1));
+    c.on_event(&retrying(1));
+    c.sync_clock(t0, false);
+
+    c.on_event(&attempt(1));
+    c.on_event(&retrying(1));
+    assert!(!c.sync_clock(t0 + secs(1), false), "the same clock");
+    assert_eq!(
+        c.clock()
+            .map(|clock| clock.label(t0 + secs(1) + Duration::from_millis(500)))
+            .as_deref(),
+        Some("Attempt 1 of 3 failed: refused - retrying in 0.5s")
+    );
+}
+
+#[test]
 fn a_connect_that_gave_up_after_several_attempts_says_so_and_keeps_the_last_error() {
     let error = "connecting to 10.100.0.144:22 timed out after 10s (opening the connection)";
     let mut c = SessionConnection::new();

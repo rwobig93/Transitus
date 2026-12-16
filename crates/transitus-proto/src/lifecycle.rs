@@ -6,7 +6,7 @@
 //! #10414) motivates.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use transitus_core::model::KeepaliveProfile;
 
-use crate::attempts::{Attempt, AttemptRun, ConnectAttempts};
+use crate::attempts::{Attempt, AttemptRun, ConnectAttempts, Retrying};
 use crate::keepalive::{ActivityTracker, KeepaliveHooks, KeepaliveScheduler};
 use crate::transport::{
     ConnectTarget, ErrorKind, Transport, TransportError, TransportEvent, TransportHalves,
@@ -261,8 +261,8 @@ pub struct ConnectionLifecycle {
     commands: mpsc::Sender<Command>,
     events: broadcast::Sender<TransportEvent>,
     state: Arc<Mutex<TransportState>>,
-    /// The attempt of the first connect in progress, kept for subscribers that come later.
-    attempt: Arc<Mutex<Option<Attempt>>>,
+    /// Where the first connect is, kept for subscribers that come later.
+    first_connect: Arc<Mutex<FirstConnect>>,
     cancel: CancellationToken,
     task_probe: TaskProbe,
     data_rx: Mutex<Option<mpsc::Receiver<Vec<u8>>>>,
@@ -337,7 +337,7 @@ impl ConnectionLifecycle {
         let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (data_tx, data_rx) = mpsc::channel(DATA_CAPACITY);
         let state = Arc::new(Mutex::new(TransportState::Connecting));
-        let attempt = Arc::new(Mutex::new(None));
+        let first_connect = Arc::new(Mutex::new(FirstConnect::default()));
         let cancel = CancellationToken::new();
         let task_probe = TaskProbe::new();
 
@@ -350,7 +350,7 @@ impl ConnectionLifecycle {
             data_tx,
             events: events.clone(),
             state: state.clone(),
-            attempt: attempt.clone(),
+            first_connect: first_connect.clone(),
             cancel: cancel.clone(),
             task_probe: task_probe.clone(),
             keepalive,
@@ -369,7 +369,7 @@ impl ConnectionLifecycle {
             commands: commands_tx,
             events,
             state,
-            attempt,
+            first_connect,
             cancel,
             task_probe,
             data_rx: Mutex::new(Some(data_rx)),
@@ -385,7 +385,21 @@ impl ConnectionLifecycle {
     /// that connect succeeded or gave up. A subscriber that comes after the lifecycle started
     /// may have missed its [`TransportEvent::Attempt`]: read this after subscribing.
     pub fn attempt(&self) -> Option<Attempt> {
-        *self.attempt.lock().unwrap_or_else(PoisonError::into_inner)
+        self.first_connect().attempt
+    }
+
+    /// The pause after a failed attempt of the first connect, until the next attempt starts. A
+    /// subscriber that comes after the lifecycle started may have missed its
+    /// [`TransportEvent::Retrying`]: read this after subscribing.
+    pub fn retrying(&self) -> Option<Retrying> {
+        self.first_connect().retrying
+    }
+
+    fn first_connect(&self) -> FirstConnect {
+        self.first_connect
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Subscribes to state-change and health events; each call returns an
@@ -453,6 +467,14 @@ impl Drop for ConnectionLifecycle {
     }
 }
 
+/// The attempt of the first connect that is running or about to run again, and the pause after
+/// it failed; both `None` once that connect succeeded or gave up.
+#[derive(Clone, Debug, Default)]
+struct FirstConnect {
+    attempt: Option<Attempt>,
+    retrying: Option<Retrying>,
+}
+
 struct Supervisor<T: Transport> {
     transport: T,
     target: ConnectTarget,
@@ -463,7 +485,7 @@ struct Supervisor<T: Transport> {
     data_tx: mpsc::Sender<Vec<u8>>,
     events: broadcast::Sender<TransportEvent>,
     state: Arc<Mutex<TransportState>>,
-    attempt: Arc<Mutex<Option<Attempt>>>,
+    first_connect: Arc<Mutex<FirstConnect>>,
     cancel: CancellationToken,
     task_probe: TaskProbe,
     keepalive: Option<(KeepaliveProfile, KeepaliveHooks)>,
@@ -523,6 +545,14 @@ impl<T: Transport> Supervisor<T> {
         set_state(&self.state, &self.events, state);
     }
 
+    /// Where the first connect is, for subscribers that come later. Updated before the matching
+    /// event is sent, so no subscriber can miss it both ways.
+    fn first_connect(&self) -> MutexGuard<'_, FirstConnect> {
+        self.first_connect
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Waits out a reconnect backoff, or returns `true` if cancelled first.
     ///
     /// A free function rather than a `&self` method: an `async fn(&self)`
@@ -557,14 +587,16 @@ impl<T: Transport> Supervisor<T> {
                 && let Some(refresh) = &mut self.refresh
                 && let Err(err) = refresh(&mut self.transport, &mut self.target)
             {
-                *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                *self.first_connect() = FirstConnect::default();
                 self.set_state(TransportState::Failed(err.kind()));
                 return;
             }
             if let Some(run) = &mut initial {
                 let begun = run.begin();
-                // Stored before it is sent, so no subscriber can miss it both ways.
-                *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = Some(begun);
+                *self.first_connect() = FirstConnect {
+                    attempt: Some(begun),
+                    retrying: None,
+                };
                 let _ = self.events.send(TransportEvent::Attempt(begun));
             }
             self.set_state(TransportState::Connecting);
@@ -576,9 +608,9 @@ impl<T: Transport> Supervisor<T> {
                 if let Some(run) = &mut initial
                     && let Some(pause) = run.failed(err.retryable())
                 {
-                    let _ = self.events.send(TransportEvent::Retrying(
-                        run.retrying(pause, err.to_string()),
-                    ));
+                    let retrying = run.retrying(pause, err.to_string());
+                    self.first_connect().retrying = Some(retrying.clone());
+                    let _ = self.events.send(TransportEvent::Retrying(retrying));
                     tokio::select! {
                         _ = self.cancel.cancelled() => return,
                         () = tokio::time::sleep(pause) => {}
@@ -586,7 +618,7 @@ impl<T: Transport> Supervisor<T> {
                     continue;
                 }
                 let gave_up = initial.take().map(|run| run.summary());
-                *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                *self.first_connect() = FirstConnect::default();
                 if attempt < self.policy.max_attempts {
                     attempt += 1;
                     if Self::wait_backoff(
@@ -609,7 +641,7 @@ impl<T: Transport> Supervisor<T> {
                 return;
             }
             initial = None;
-            *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            *self.first_connect() = FirstConnect::default();
             let connected_at = tokio::time::Instant::now();
             self.set_state(TransportState::Connected);
 
@@ -1252,7 +1284,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_subscriber_that_came_late_reads_the_attempt_it_missed() {
+    async fn a_subscriber_that_came_late_reads_the_attempt_and_the_pause_it_missed() {
         let lifecycle = ConnectionLifecycle::spawn_attempting(
             Scripted::new(&REFUSED_EVERY_TIME),
             ConnectTarget::new("mock"),
@@ -1268,9 +1300,21 @@ mod tests {
             per_attempt: Some(PER),
         };
         assert_eq!(lifecycle.attempt(), Some(first), "pausing after the first");
+        let pause = |retrying: Option<Retrying>| retrying.map(|r| (r.failed, r.of, r.after));
+        assert_eq!(pause(lifecycle.retrying()), Some((1, 3, PAUSE)));
+
+        tokio::time::advance(PAUSE).await;
+        settle().await;
+        assert_eq!(lifecycle.attempt().map(|begun| begun.attempt), Some(2));
+        assert_eq!(
+            pause(lifecycle.retrying()),
+            Some((2, 3, PAUSE)),
+            "the pause after the second replaced the first"
+        );
 
         advance_until(|| matches!(lifecycle.state(), TransportState::Failed(_))).await;
         assert_eq!(lifecycle.attempt(), None, "gone once the connect gave up");
+        assert_eq!(lifecycle.retrying(), None);
         let attempts: Vec<_> = drain(&mut events)
             .into_iter()
             .filter(|event| matches!(event, TransportEvent::Attempt(_)))
@@ -1284,6 +1328,7 @@ mod tests {
 
         advance_until(|| lifecycle.state() == TransportState::Connected).await;
         assert_eq!(lifecycle.attempt(), None);
+        assert_eq!(lifecycle.retrying(), None);
     }
 
     #[tokio::test(start_paused = true)]

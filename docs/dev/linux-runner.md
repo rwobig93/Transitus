@@ -2,7 +2,7 @@
 
 Audience: developers
 
-This page covers the maintenance of the Linux GitLab Runners `cael-runner-03` and `cael-runner-04` (docker executor, `concurrent = 10` each) that run the docker-executor CI jobs. They are shared instance runners: other projects use it too, so maintenance must only touch this project's resources. It creates per-slot volumes for build directories and caches, and they grow without bound unless pruned. Runners before 18.4 name them `runner-<token>-project-108-concurrent-<n>-...`; from 18.4 on (ours are 19.5.0) the name is a hash, `runner-<32 hex>-cache-<32 hex>` with a `-protected` suffix for protected refs, and the project id only lives in the volume label `com.gitlab.gitlab-runner.project.id` ([docs](https://docs.gitlab.com/runner/executors/docker/))
+This page covers the maintenance of the Linux docker runners that run the docker-executor CI jobs. They are shared instance runners: other projects use them too, so maintenance must only touch this project's resources. They create per-slot volumes for build directories and caches, and the volumes grow without bound unless pruned. Runners before 18.4 name them `runner-<token>-project-<id>-concurrent-<n>-...`; from 18.4 on the name is a hash, `runner-<32 hex>-cache-<32 hex>` with a `-protected` suffix for protected refs, and the project id only lives in the volume label `com.gitlab.gitlab-runner.project.id` ([docs](https://docs.gitlab.com/runner/executors/docker/))
 
 ## Daily volume prune
 

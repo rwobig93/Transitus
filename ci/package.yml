@@ -23,7 +23,7 @@
 # Until pipeline 953 package:linux was three `parallel: matrix` jobs, one package each, because
 # deb + AppImage + tarball (about 170 MB, pipeline 946) were above GitLab's 100 MB default
 # artifact limit (`413 Request Entity Too Large`, pipeline 878). The three jobs compiled the same
-# release build three times at once on the one shared Linux runner and, together with lint,
+# release build three times at once on the shared Linux runners and, together with lint,
 # test and an overlapping pipeline, overloaded it until every compile hit the 1 h timeout
 # (pipelines 952/953). The owner raised the maximum artifact size so one job can upload all
 # three. `xtask package` prints `size <file>: <n> MiB` and warns from 90 MiB per package, not

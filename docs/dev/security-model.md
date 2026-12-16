@@ -114,7 +114,7 @@ Implemented in `crates/transitus-term` (`SecurityGate`)
 ## SSH, RDP and VNC defaults
 
 - SSH host keys: trust on first use with a fingerprint prompt, a known_hosts compatible store, and `@cert-authority` host CAs
-- Legacy algorithms are an opt-in per profile with a persistent warning indicator; never downgrade silently
+- Legacy algorithms are an opt-in per profile; the profile editor shows that a profile allows legacy algorithms and a session warns while a legacy algorithm is negotiated; never downgrade silently
 - Strict KEX (Terrapin countermeasure): warn when the peer lacks it
 - Agent forwarding is off by default with a warning; prefer jump hosts. X11 is untrusted by default and trusted is an explicit opt-in
 - RDP enforces NLA by default with a warned opt-out, and validates the server certificate (OS store or pin) with no silent self-signed accept

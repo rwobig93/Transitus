@@ -542,7 +542,7 @@ No prose, no exhaustive file listings.
 - scripts/release/generate-sbom.sh - CycloneDX SBOM of transitus-app via cargo-cyclonedx pinned in the script (version + SHA-256) (ci/release.yml release-sbom); xtask release-manifest lists it as kind sbom
 - scripts/flatpak/add-release.sh (+ add-release-tests.sh) - adds the AppStream <releases> entry to the installed metainfo at Flatpak build time
 - scripts/clean-storage.sh - 13-5 local storage cleanup: dry-run lists target/*/incremental, stale transitus-* Docker volumes/images (keeps script defaults and CI-pinned digests) and build cache; --apply removes; docs/dev/build.md "Reclaiming disk space"
-- scripts/runner-maintenance/ - 13-7 prune-project-volumes.sh: project-scoped weekly volume prune for the shared Linux docker runner (cron, dry-run default); docs/dev/linux-runner.md
+- scripts/runner-maintenance/ - 13-7 prune-project-volumes.sh: project-scoped daily volume prune for the shared Linux docker runner (legacy names + 18.4+ hashed names via project label, --include-unlabelled, --self-test; cron, dry-run default); docs/dev/linux-runner.md
 - scripts/update-e2e/ - 15-10 update e2e between two real builds: run.sh (Linux tarball/AppImage/deb, Windows zip in Git Bash), run.ps1 (Windows, `-Msi` per-user MSI), README.md (cases, `UPDATE_E2E_THIRD_START`, safety); local release check, no CI job (16-1); docs/dev/build.md "Update end-to-end test"
 - packaging/ - per-format assets (wix, deb, appimage, tarball), pinned python-runtime manifest, minisign public keys `packaging/keys/`
 - packaging/python-runtime/manifest.toml - Linux pins install_only_stripped; deb keeps symlinks via preserve-symlinks (crates/transitus-app/Cargo.toml), tarball via follow_symlinks(false)

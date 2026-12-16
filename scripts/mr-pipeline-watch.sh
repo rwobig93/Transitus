@@ -104,7 +104,7 @@ report_failed_jobs() {
 }
 
 watch() {
-    local iid="" sha="" branch="" encoded response pipeline status url state last="" short appear_start remote_sha
+    local iid="" sha="" branch="" encoded response pipeline status url state last="" short appear_start remote_sha full
 
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -138,6 +138,10 @@ watch() {
     if [ -z "$sha" ]; then
         command -v git > /dev/null 2>&1 || fail 2 "git is required to find HEAD: pass --sha"
         sha="$(git rev-parse HEAD 2> /dev/null)" || fail 2 "not a git checkout: pass --sha"
+    elif command -v git > /dev/null 2>&1; then
+        # The pipelines API only matches a full sha, so expand an abbreviated one.
+        full="$(git rev-parse --verify -q "${sha}^{commit}" 2> /dev/null || true)"
+        [ -z "$full" ] || sha="$full"
     fi
     case "$sha" in
         *[!0-9a-fA-F]* | "") fail 2 "not a commit sha: $sha" ;;

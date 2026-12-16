@@ -2,7 +2,7 @@
 
 Audience: developers
 
-This page covers the maintenance of the Linux GitLab Runner (`general-runner-01`, host `atmos-utility`) that runs the docker-executor CI jobs. The runner is a shared instance runner: other projects use it too, so maintenance must only touch this project's resources. It creates per-slot volumes for build directories and caches, and they grow without bound unless pruned. Runners before 18.4 name them `runner-<token>-project-108-concurrent-<n>-...`; from 18.4 on (ours are 19.5.0) the name is a hash, `runner-<32 hex>-cache-<32 hex>` with a `-protected` suffix for protected refs, and the project id only lives in the volume label `com.gitlab.gitlab-runner.project.id` ([docs](https://docs.gitlab.com/runner/executors/docker/))
+This page covers the maintenance of the Linux GitLab Runners `cael-runner-03` and `cael-runner-04` (docker executor, `concurrent = 10` each) that run the docker-executor CI jobs. They are shared instance runners: other projects use it too, so maintenance must only touch this project's resources. It creates per-slot volumes for build directories and caches, and they grow without bound unless pruned. Runners before 18.4 name them `runner-<token>-project-108-concurrent-<n>-...`; from 18.4 on (ours are 19.5.0) the name is a hash, `runner-<32 hex>-cache-<32 hex>` with a `-protected` suffix for protected refs, and the project id only lives in the volume label `com.gitlab.gitlab-runner.project.id` ([docs](https://docs.gitlab.com/runner/executors/docker/))
 
 ## Daily volume prune
 
@@ -10,19 +10,7 @@ This page covers the maintenance of the Linux GitLab Runner (`general-runner-01`
 
 It removes a volume only when all of these hold:
 
-- it belongs to the project (108 by default, so project 1080 is never matched), either by a legacy name matching `^runner-[^-]+-project-<id>-concurrent-[0-9]+-` or by an 18.4+ name matching `^runner-[0-9a-f]{32}-cache-[0-9a-f]{32}(-protected)?# Linux docker runner maintenance
-
-Audience: developers
-
-This page covers the maintenance of the Linux GitLab Runner (`general-runner-01`, host `atmos-utility`) that runs the docker-executor CI jobs. The runner is a shared instance runner: other projects use it too, so maintenance must only touch this project's resources. It creates per-slot volumes for build directories and caches, and they grow without bound unless pruned. Runners before 18.4 name them `runner-<token>-project-108-concurrent-<n>-...`; from 18.4 on (ours are 19.5.0) the name is a hash, `runner-<32 hex>-cache-<32 hex>` with a `-protected` suffix for protected refs, and the project id only lives in the volume label `com.gitlab.gitlab-runner.project.id` ([docs](https://docs.gitlab.com/runner/executors/docker/))
-
-## Daily volume prune
-
-`/usr/share/gitlab-runner/clear-docker-cache` is broken for volume pruning on Docker 23+ ([#29668](https://gitlab.com/gitlab-org/gitlab-runner/-/issues/29668), [#39101](https://gitlab.com/gitlab-org/gitlab-runner/-/issues/39101)) and would also remove other projects' volumes. Use `scripts/runner-maintenance/prune-project-volumes.sh` instead
-
-It removes a volume only when all of these hold:
-
- whose `com.gitlab.gitlab-runner.project.id` label equals the project id
+- it belongs to the project (108 by default, so project 1080 is never matched), either by a legacy name matching `^runner-[^-]+-project-<id>-concurrent-[0-9]+-` or by an 18.4+ name matching `^runner-[0-9a-f]{32}-cache-[0-9a-f]{32}(-protected)?$` whose `com.gitlab.gitlab-runner.project.id` label equals the project id
 - no container, running or stopped, references it
 - the newest file or directory modification time inside it is older than `--max-age-days` (default 7)
 

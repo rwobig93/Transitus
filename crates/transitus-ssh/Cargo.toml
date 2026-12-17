@@ -28,7 +28,7 @@ hmac = "0.13.0"
 # `hmac-sha1`, `ssh-rsa` signatures and the SHA-1 key exchanges, and `cipher-3des` only backs
 # `3des-cbc`, which the Legacy network gear profile alone offers. The post-quantum NIST-curve key
 # exchanges, ML-DSA keys, sntrup761 and DSA stay off.
-russh = { version = "0.66.1", default-features = false, features = [
+russh = { version = "0.66.2", default-features = false, features = [
     "cipher-3des",
     "cipher-aes-cbc",
     "cipher-aes-ctr",

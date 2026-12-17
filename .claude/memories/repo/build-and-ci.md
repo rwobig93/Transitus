@@ -77,3 +77,4 @@
 - window_modes title test fails only under a manual --all-features run (e2e-update-hooks adds TEST BUILD); no gate enables it
 - linux-check.sh installs dbus-daemon and sets TRANSITUS_REQUIRE_DBUS=1; the CI Linux image installs dbus-daemon and sets TRANSITUS_REQUIRE_DBUS=1
 - cargo-about publishes `.sha256` files (the nextest/deny/cyclonedx/about group), only cargo-audit, cargo-deb, linuxdeploy, appimagetool and minisign are self-computed.
+- Public repo: docs, tracked agent notes, code comments and commit messages must not name runner hosts, runner versions, hardware, disk sizes or internal hostnames; describe them generically ("the shared Linux runners"). Check commit messages before pushing - rewording later needs a force-push.

@@ -527,6 +527,7 @@ No prose, no exhaustive file listings.
 - scripts/vnc-e2e.sh - local Docker run of the ci/vnc-interop.yml cases (start_container retries once; the tigervnc vncauth case sets TRANSITUS_VNC_CLIPBOARD=1)
 - scripts/ci-lint.sh - flattens .gitlab-ci.yml + local ci/*.yml includes of the working tree and runs the project CI lint API (`--ref main --ref vX.Y.Z` dry runs list job sets; `--print` shows the flat file)
 - scripts/ci/smoke-linux.sh, scripts/ci/smoke-msi.ps1 - package install smoke tests (ci/package.yml smoke:* jobs on MRs and tags; tag ones gate publish-release; CI_SMOKE_LINUX_IMAGE pin)
+- scripts/ci/clean-target.sh - after_script for Linux docker jobs: deletes `target/` except `CI_KEEP_TARGET_PATHS` so runner `/builds` volumes stay checkout-sized
 - scripts/fuzz-docker.sh - run/check/test/seeds/replay of fuzz/ in the rust:1.99.1 container (named volumes; per-checkout target volume transitus-fuzz-target-<hash>, FUZZ_TARGET_VOLUME overrides; FUZZ_REPLAY_TIMEOUT); wraps `cargo xtask fuzz`
 - scripts/rdp-smartcard-e2e.sh - smart card redirection test vs xrdp with vsmartcard in a Linux client container
 - scripts/ime-review/ - 12-58 manual IME review: run.{ps1,sh} print the input method environment, write results-template.md and start the app with TRANSITUS_DEBUG_IME=1 (ImeTrace in widgets/terminal/ime.rs, Ctrl+Shift+F12 dumps); runbook docs/dev/ime-review.md

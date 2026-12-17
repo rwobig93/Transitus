@@ -143,6 +143,61 @@ async fn rdp_channels_e2e_clipboard_text_round_trips_with_xrdp() {
     session.disconnect();
 }
 
+/// Two pastes issued back to back (a double Ctrl+C) leave the newest one with the server's
+/// text and the older one resolved. xrdp answers only one of two outstanding data requests,
+/// so the pastes must share one request rather than each wait for its own answer.
+#[tokio::test]
+#[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
+async fn rdp_channels_e2e_back_to_back_pastes_end_with_the_servers_text() {
+    let (session, mut events) = start(ChannelConfig {
+        clipboard: ClipboardSharing::Both,
+        drive: None,
+        smartcard: None,
+        webauthn: None,
+        audio_output: false,
+        h264: false,
+    });
+    wait_for(&mut events, "connection", |e| {
+        matches!(e, RdpEvent::Connected(_))
+    })
+    .await;
+
+    let nonce = format!("{:x}", std::process::id() ^ 0x7e5);
+    // The channel is ready a moment after the connection; until then offers are refused.
+    let deadline = tokio::time::Instant::now() + STEP;
+    loop {
+        match session.send_clipboard(format!("to-server:{nonce}")).await {
+            Ok(()) => break,
+            Err(err) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the offer was never taken: {err}"
+                );
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+    }
+    wait_for(&mut events, "clipboard offer from the server", |e| {
+        matches!(e, RdpEvent::ClipboardOffered)
+    })
+    .await;
+
+    // Both requests are queued before either is awaited.
+    let older = session.request_clipboard();
+    let newer = session.request_clipboard();
+    let newer = tokio::time::timeout(STEP, newer)
+        .await
+        .expect("the newest paste was never answered");
+    assert_eq!(
+        newer,
+        Ok(format!("echo:{nonce}")),
+        "the newest paste gets the server's text"
+    );
+    let resolved = tokio::time::timeout(STEP, older).await;
+    assert!(resolved.is_ok(), "the abandoned paste was never resolved");
+    session.disconnect();
+}
+
 /// A session without the clipboard never offers or accepts text.
 #[tokio::test]
 #[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]

@@ -46,8 +46,8 @@ use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, KeyEvent, RemoteInputEvent, Scancode,
 };
 use transitus_rdp::{
-    ChannelConfig, DriveShare, GatewayLimits, RdpInput, RdpSession, SmartCardShare,
-    WebAuthnRedirect,
+    ChannelConfig, ClipboardFailure, DriveShare, GatewayLimits, RdpInput, RdpSession,
+    SmartCardShare, WebAuthnRedirect,
 };
 
 use super::Message;
@@ -57,6 +57,10 @@ use crate::workspace::TabId;
 
 /// Clipboard reads closer together than this count as one.
 const READ_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// How long a copy on the server is left alone: a local offer in this time would make this
+/// computer the clipboard owner and supersede it.
+const REMOTE_SETTLE: Duration = Duration::from_secs(1);
 
 /// The longest a paste chord holds the input back when the clipboard offer is not answered.
 pub const PASTE_FALLBACK: Duration = Duration::from_secs(1);
@@ -91,6 +95,10 @@ pub struct TabChannels {
     last: Option<String>,
     /// When the local clipboard was last read for an offer.
     read_at: Option<Instant>,
+    /// When the server last copied text.
+    remote_at: Option<Instant>,
+    /// The server's current copy may still be requested once more after a refusal.
+    retry: bool,
     paste: SharedBarrier,
 }
 
@@ -461,6 +469,17 @@ impl TabChannels {
         if !self.clipboard.from_remote() {
             return Task::none();
         }
+        self.note_offer(Instant::now());
+        self.request(session, tab, generation)
+    }
+
+    /// A fresh remote copy: it gets one retry and shields itself from a local offer.
+    fn note_offer(&mut self, now: Instant) {
+        self.remote_at = Some(now);
+        self.retry = true;
+    }
+
+    fn request(&mut self, session: &RdpSession, tab: TabId, generation: u64) -> Task<Message> {
         let request = session.request_clipboard();
         let received = self
             .bridge
@@ -473,17 +492,46 @@ impl TabChannels {
     }
 
     /// The server's text arrived (or failed): put it on the local clipboard.
-    pub fn received(&mut self, result: Result<String, ClipboardError>) -> Task<Message> {
+    /// A server that refused is asked once more for the same copy.
+    pub fn received(
+        &mut self,
+        session: Option<&RdpSession>,
+        tab: TabId,
+        generation: u64,
+        result: Result<String, ClipboardError>,
+    ) -> Task<Message> {
         match result {
             Ok(text) => {
+                self.retry = false;
                 self.last = Some(text.clone());
                 iced::clipboard::write(text)
             }
             Err(err) => {
-                tracing::debug!(error = %strings::rdp_clipboard_failed(&err), "RDP clipboard");
-                Task::none()
+                tracing::warn!(error = %strings::rdp_clipboard_failed(&err), "RDP clipboard");
+                match session {
+                    Some(session) if self.take_retry(&err) => {
+                        self.request(session, tab, generation)
+                    }
+                    _ => Task::none(),
+                }
             }
         }
+    }
+
+    /// Whether `err` is a refusal of a copy that has not been retried yet; spends the retry.
+    fn take_retry(&mut self, err: &ClipboardError) -> bool {
+        let refused = matches!(
+            err,
+            ClipboardError::Transfer(reason) if *reason == ClipboardFailure::Refused.to_string()
+        );
+        refused && std::mem::take(&mut self.retry)
+    }
+
+    /// Whether the server copied text so recently that a local offer would take the clipboard
+    /// from it.
+    fn remote_recent(&self, now: Instant) -> bool {
+        self.remote_at
+            .is_some_and(|at| now.saturating_duration_since(at) < REMOTE_SETTLE)
     }
 
     /// Whether `input` should offer the local clipboard: a button press into the display, when
@@ -507,7 +555,7 @@ impl TabChannels {
         let recent = self
             .read_at
             .is_some_and(|at| now.saturating_duration_since(at) < READ_DEBOUNCE);
-        if !self.clipboard.to_remote() || recent {
+        if !self.clipboard.to_remote() || recent || self.remote_recent(now) {
             return false;
         }
         self.read_at = Some(now);
@@ -537,7 +585,10 @@ impl TabChannels {
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return Task::none();
         };
-        if !self.clipboard.to_remote() || self.last.as_deref() == Some(text.as_str()) {
+        if !self.clipboard.to_remote()
+            || self.last.as_deref() == Some(text.as_str())
+            || self.remote_recent(Instant::now())
+        {
             return Task::none();
         }
         self.last = Some(text.clone());

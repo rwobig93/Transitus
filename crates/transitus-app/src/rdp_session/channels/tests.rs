@@ -484,3 +484,38 @@ fn consecutive_pointer_moves_keep_only_the_last_and_other_events_keep_their_orde
     );
     assert!(PointerCoalescer::coalesce(Vec::new()).is_empty());
 }
+
+fn refused() -> ClipboardError {
+    ClipboardError::Transfer(ClipboardFailure::Refused.to_string())
+}
+
+#[test]
+fn a_local_read_right_after_a_remote_copy_does_not_offer() {
+    let (_, mut channels, _) = TabChannels::plan(&settings(None), RdpChannelGate::default());
+    let start = Instant::now();
+    channels.note_offer(start);
+    assert!(!channels.read_due(start + REMOTE_SETTLE / 2), "too soon");
+    assert!(channels.remote_recent(start + REMOTE_SETTLE / 2));
+    assert!(channels.read_due(start + REMOTE_SETTLE), "later reads");
+}
+
+#[test]
+fn a_refused_copy_is_requested_once_more_only() {
+    let (_, mut channels, _) = TabChannels::plan(&settings(None), RdpChannelGate::default());
+    channels.note_offer(Instant::now());
+    assert!(channels.take_retry(&refused()));
+    assert!(!channels.take_retry(&refused()), "only one retry");
+
+    channels.note_offer(Instant::now());
+    assert!(!channels.take_retry(&ClipboardError::Aborted));
+    assert!(
+        !channels.take_retry(&ClipboardError::Transfer(
+            ClipboardFailure::NothingOffered.to_string()
+        )),
+        "nothing offered is final"
+    );
+    assert!(
+        channels.take_retry(&refused()),
+        "the retry is still unspent"
+    );
+}

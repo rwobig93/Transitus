@@ -6,8 +6,9 @@
 //! - **From the server:** the server announces a copy, [`ClipboardChannel`] reports it as
 //!   [`RdpEvent::ClipboardOffered`](crate::RdpEvent::ClipboardOffered), and the owner asks for
 //!   the text ([`RdpSession::request_clipboard`](crate::RdpSession::request_clipboard)) through
-//!   `transitus_display::ClipboardBridge`, which bounds the wait. A server that never answers
-//!   leaves only a dropped reply behind: the next request supersedes it.
+//!   `transitus_display::ClipboardBridge`, which bounds the wait. One request is in flight at a
+//!   time and pastes meanwhile share its answer. A server that never answers leaves only a
+//!   dropped reply behind: the next request supersedes it.
 //! - **To the server:** the owner offers local text
 //!   ([`RdpSession::send_clipboard`](crate::RdpSession::send_clipboard)); it is announced as a
 //!   copy and handed over when the server asks for it (delayed rendering).
@@ -169,6 +170,22 @@ impl ClipboardCommand {
 type PasteReply = oneshot::Sender<Result<String, ClipboardFailure>>;
 type OfferReply = oneshot::Sender<Result<(), ClipboardFailure>>;
 
+/// The one data request in flight. Requests are never sent concurrently: xrdp 0.9 answers
+/// only one of several outstanding requests, which would leave the others waiting forever.
+#[derive(Debug)]
+struct Fetch {
+    /// Owners waiting for the answer; a paste while the request is out joins it.
+    replies: Vec<PasteReply>,
+    /// The server announced newer text after the request went out: the answer is out of date.
+    stale: bool,
+}
+
+impl Fetch {
+    fn waited_for(&self) -> bool {
+        self.replies.iter().any(|reply| !reply.is_closed())
+    }
+}
+
 /// One session's clipboard: the direction policy and the transfers in flight. See the module
 /// docs.
 #[derive(Debug)]
@@ -180,7 +197,7 @@ pub(crate) struct ClipboardChannel {
     remote_text: bool,
     /// Local text announced to the server, handed over when it asks.
     local: Option<String>,
-    paste: Option<PasteReply>,
+    fetch: Option<Fetch>,
     offer: Option<OfferReply>,
 }
 
@@ -194,7 +211,7 @@ impl ClipboardChannel {
             ready: false,
             remote_text: false,
             local: None,
-            paste: None,
+            fetch: None,
             offer: None,
         })
     }
@@ -206,7 +223,7 @@ impl ClipboardChannel {
         self.ready = false;
         self.remote_text = false;
         self.local = None;
-        self.paste = None;
+        self.fetch = None;
         self.offer = None;
         Cliprdr::new(Box::new(Backend {
             signals: self.signals.clone(),
@@ -229,6 +246,10 @@ impl ClipboardChannel {
                     // The server owns the shared clipboard now; what was offered is stale.
                     self.local = None;
                     self.remote_text = text;
+                    tracing::debug!(text, "RDP clipboard format list received");
+                    if let Some(fetch) = self.fetch.as_mut().filter(|_| text) {
+                        fetch.stale = true;
+                    }
                     if text && self.sharing.from_remote() {
                         events.push(RdpEvent::ClipboardOffered);
                     }
@@ -242,12 +263,31 @@ impl ClipboardChannel {
                     };
                     extend(&mut messages, cliprdr.submit_format_data(response));
                 }
-                Signal::Data(text) => match self.paste.take() {
-                    Some(reply) => {
-                        let _ = reply.send(text.ok_or(ClipboardFailure::Refused));
+                Signal::Data(text) => {
+                    tracing::debug!(
+                        ok = text.is_some(),
+                        bytes = text.as_deref().map_or(0, str::len),
+                        "RDP clipboard data response received"
+                    );
+                    match self.fetch.take() {
+                        // One copy can arrive as two lists: ask again for the newest text.
+                        Some(fetch)
+                            if fetch.stale && fetch.waited_for() && self.can_paste().is_ok() =>
+                        {
+                            tracing::debug!("an out-of-date RDP clipboard response was dropped");
+                            self.request(fetch.replies, &mut messages, cliprdr);
+                        }
+                        Some(fetch) => {
+                            let result = text.ok_or(ClipboardFailure::Refused);
+                            for reply in fetch.replies {
+                                let _ = reply.send(result.clone());
+                            }
+                        }
+                        None => {
+                            tracing::debug!("an unrequested RDP clipboard response was dropped");
+                        }
                     }
-                    None => tracing::debug!("an unrequested RDP clipboard response was dropped"),
-                },
+                }
                 Signal::ListAnswered(ok) => {
                     if let Some(reply) = self.offer.take() {
                         let _ = reply.send(if ok {
@@ -274,9 +314,12 @@ impl ClipboardChannel {
                 if let Err(failure) = self.can_paste() {
                     let _ = reply.send(Err(failure));
                 } else {
-                    // A newer request supersedes one the server never answered.
-                    self.paste = Some(reply);
-                    extend(&mut messages, cliprdr.initiate_paste(TEXT));
+                    match &mut self.fetch {
+                        Some(fetch) if fetch.waited_for() => fetch.replies.push(reply),
+                        // A request nobody waits for any more (timed out) is never answered
+                        // by a server that stalled: it is replaced.
+                        _ => self.request(vec![reply], &mut messages, cliprdr),
+                    }
                 }
             }
             ClipboardCommand::Offer(text, reply) => {
@@ -293,6 +336,20 @@ impl ClipboardChannel {
             }
         }
         messages
+    }
+
+    /// Sends a data request for the server's text, answered to `replies`.
+    fn request(
+        &mut self,
+        replies: Vec<PasteReply>,
+        messages: &mut Vec<SvcMessage>,
+        cliprdr: &mut CliprdrClient,
+    ) {
+        self.fetch = Some(Fetch {
+            replies,
+            stale: false,
+        });
+        extend(messages, cliprdr.initiate_paste(TEXT));
     }
 
     fn can_paste(&self) -> Result<(), ClipboardFailure> {
@@ -446,8 +503,8 @@ mod tests {
             .0
         }
 
-        fn server_delivers(&mut self, response: OwnedFormatDataResponse) {
-            self.server(ClipboardPdu::FormatDataResponse(response));
+        fn server_delivers(&mut self, response: OwnedFormatDataResponse) -> Vec<Sent> {
+            self.server(ClipboardPdu::FormatDataResponse(response)).0
         }
     }
 
@@ -612,6 +669,85 @@ mod tests {
         let _fresh = h.channel.processor();
         assert!(rx.await.is_err(), "the reply was dropped");
         assert!(!h.channel.ready && h.channel.local.is_none());
+    }
+
+    /// Two lists for one copy: the paste for the second joins the request out for the first,
+    /// whose failed answer is out of date, so the text is asked for once more.
+    #[test]
+    fn the_newest_request_gets_the_newest_response_when_an_older_one_failed() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        let (sent, mut old) = paste(&mut h);
+        assert_eq!(sent, [Sent::DataRequest(13)]);
+        h.remote_copy(&[13]);
+        let (sent, mut new) = paste(&mut h);
+        assert!(sent.is_empty(), "one request at a time");
+        assert_eq!(
+            h.server_delivers(OwnedFormatDataResponse::new_error()),
+            [Sent::DataRequest(13)]
+        );
+        assert!(new.try_recv().is_err(), "still waiting for the newest text");
+        h.server_delivers(OwnedFormatDataResponse::new_unicode_string("hello"));
+        assert_eq!(old.try_recv().expect("reply"), Ok("hello".to_owned()));
+        assert_eq!(new.try_recv().expect("reply"), Ok("hello".to_owned()));
+    }
+
+    #[test]
+    fn a_stale_response_does_not_resolve_the_newest_request() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        let (_, _old) = paste(&mut h);
+        h.remote_copy(&[13]);
+        let (_, mut new) = paste(&mut h);
+        assert_eq!(
+            h.server_delivers(OwnedFormatDataResponse::new_unicode_string("old")),
+            [Sent::DataRequest(13)]
+        );
+        assert!(new.try_recv().is_err(), "the old text is not handed over");
+        h.server_delivers(OwnedFormatDataResponse::new_unicode_string("new"));
+        assert_eq!(new.try_recv().expect("reply"), Ok("new".to_owned()));
+    }
+
+    /// xrdp answers only one of two outstanding requests; back-to-back pastes share one.
+    #[test]
+    fn back_to_back_pastes_share_one_request() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        let (sent, mut first) = paste(&mut h);
+        assert_eq!(sent, [Sent::DataRequest(13)]);
+        let (sent, mut second) = paste(&mut h);
+        assert!(sent.is_empty(), "one request at a time");
+        assert!(
+            h.server_delivers(OwnedFormatDataResponse::new_unicode_string("text"))
+                .is_empty(),
+            "an answer that is not out of date is not asked for again"
+        );
+        assert_eq!(first.try_recv().expect("reply"), Ok("text".to_owned()));
+        assert_eq!(second.try_recv().expect("reply"), Ok("text".to_owned()));
+    }
+
+    /// An out-of-date answer nobody waits for any more is not asked for again.
+    #[test]
+    fn a_stale_response_nobody_waits_for_is_dropped() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        drop(paste(&mut h));
+        h.remote_copy(&[13]);
+        assert!(
+            h.server_delivers(OwnedFormatDataResponse::new_unicode_string("old"))
+                .is_empty()
+        );
+        assert!(h.channel.fetch.is_none());
+    }
+
+    #[test]
+    fn a_list_without_text_keeps_the_earlier_request_answerable() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        let (_, mut rx) = paste(&mut h);
+        h.remote_copy(&[8]);
+        h.server_delivers(OwnedFormatDataResponse::new_unicode_string("kept"));
+        assert_eq!(rx.try_recv().expect("reply"), Ok("kept".to_owned()));
     }
 
     #[test]

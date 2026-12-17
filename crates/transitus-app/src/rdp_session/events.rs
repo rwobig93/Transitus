@@ -67,7 +67,12 @@ impl RdpSessions {
                 generation,
                 result,
             } => match self.current(tab, generation) {
-                Some(entry) => Effects::task(entry.channels.received(result)),
+                Some(entry) => Effects::task(entry.channels.received(
+                    entry.session.as_ref(),
+                    tab,
+                    generation,
+                    result,
+                )),
                 None => Effects::none(),
             },
             Message::LocalClipboard {

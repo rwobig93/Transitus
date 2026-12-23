@@ -8,7 +8,7 @@ The portable zip flow is the Linux one in scripts/update-e2e/run.sh run through 
 `--kinds zip`: it builds an OLD (default 0.90.0) and a NEW (0.91.0) e2e-hooks zip, publishes the
 NEW one on a loopback mock release server (GitHub shape, GitLab shape as fallback) signed with a key generated for the run, installs the OLD
 one in a temp folder, updates it through the real updater, checks the restart, the rollback copy
-and data\, then runs the negative cases (tampered package, untrusted signing key, older release,
+and data\, then runs the negative and fallback cases (tampered package, untrusted signing key, older release, GitHub unavailable with the GitLab fallback answering,
 a download cut half way and resumed, a new version that never starts and `--rollback-update`).
 
 With -Msi it also builds both versions as MSI, installs the OLD one PER USER

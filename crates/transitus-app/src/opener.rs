@@ -34,23 +34,27 @@ pub trait Opener: Send {
     fn open_folder(&mut self, dir: &Path) -> io::Result<()>;
 }
 
-/// The project's own pages the settings open in the browser. Each address is built from the
-/// repository in the package metadata, so no other address is written down.
+/// The project's own pages the settings open in the browser. The code pages are built from the
+/// repository in the package metadata; releases and issues live on the GitHub project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectLink {
     Repository,
     License,
     Releases,
+    Issues,
 }
 
 impl ProjectLink {
+    const GITHUB_PROJECT: &str = "https://github.com/rwobig93/Transitus";
+
     /// The https address of the page.
     pub fn url(self) -> String {
         let base = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
         match self {
             Self::Repository => base.to_owned(),
             Self::License => format!("{base}/-/blob/main/LICENSE"),
-            Self::Releases => format!("{base}/-/releases"),
+            Self::Releases => format!("{}/releases", Self::GITHUB_PROJECT),
+            Self::Issues => format!("{}/issues", Self::GITHUB_PROJECT),
         }
     }
 }
@@ -488,22 +492,25 @@ mod tests {
     const GITHUB_PAGE: &str = "https://github.com/rwobig93/Transitus/releases/tag/v1.1.0";
 
     #[test]
-    fn project_links_are_plain_https_pages_of_the_repository_on_the_release_origin() {
+    fn project_links_are_plain_https_pages_code_on_gitlab_releases_and_issues_on_github() {
         let repository = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
         assert_eq!(ProjectLink::Repository.url(), repository);
         assert_eq!(
             ProjectLink::Releases.url(),
-            format!("{repository}/-/releases")
+            "https://github.com/rwobig93/Transitus/releases"
+        );
+        assert_eq!(
+            ProjectLink::Issues.url(),
+            "https://github.com/rwobig93/Transitus/issues"
         );
         assert_eq!(
             ProjectLink::License.url(),
             format!("{repository}/-/blob/main/LICENSE")
         );
-        for link in [
-            ProjectLink::Repository,
-            ProjectLink::License,
-            ProjectLink::Releases,
-        ] {
+        for link in [ProjectLink::Releases, ProjectLink::Issues] {
+            assert!(is_plain_https(&link.url()), "{link:?}");
+        }
+        for link in [ProjectLink::Repository, ProjectLink::License] {
             let url = link.url();
             assert!(is_plain_https(&url), "{url}");
             assert_eq!(

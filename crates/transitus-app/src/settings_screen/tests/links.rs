@@ -76,13 +76,14 @@ fn a_link_failure_shows_in_the_error_line_until_the_next_success() {
 }
 
 #[test]
-fn each_about_button_opens_its_page_once_and_the_pages_share_the_repository() {
+fn each_about_button_opens_its_page_once_code_on_the_repository_and_the_rest_on_github() {
     let log = LinkLog::default();
     let (mut model, _dir) = model_for(&log, LockedFields::default());
     let pages = [
         ProjectLink::Repository,
         ProjectLink::License,
         ProjectLink::Releases,
+        ProjectLink::Issues,
     ];
 
     for page in pages {
@@ -94,7 +95,12 @@ fn each_about_button_opens_its_page_once_and_the_pages_share_the_repository() {
     let base = env!("CARGO_PKG_REPOSITORY");
     assert_eq!(urls[0], base);
     assert!(urls[1].starts_with(base) && urls[1].ends_with("/LICENSE"));
-    assert!(urls[2].starts_with(base));
+    assert!(urls[2].ends_with("/releases") && urls[3].ends_with("/issues"));
+    assert!(
+        urls[2..]
+            .iter()
+            .all(|url| url.starts_with("https://github.com/"))
+    );
     assert!(urls.iter().all(|url| url.starts_with("https://")));
 }
 
@@ -119,6 +125,7 @@ fn the_about_card_names_the_program_its_version_license_and_platform() {
         strings::BUTTON_ABOUT_REPOSITORY.to_owned(),
         strings::BUTTON_ABOUT_LICENSE.to_owned(),
         strings::BUTTON_ABOUT_RELEASES.to_owned(),
+        strings::BUTTON_ABOUT_ISSUES.to_owned(),
         strings::ABOUT_THIRD_PARTY_NOTE.to_owned(),
     ] {
         assert!(shown.contains(&expected), "{expected}: {shown:?}");

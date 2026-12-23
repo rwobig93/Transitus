@@ -691,6 +691,7 @@ pub(super) fn about_card<'a>() -> SectionCard<'a, Message> {
                 link(strings::BUTTON_ABOUT_REPOSITORY, ProjectLink::Repository),
                 link(strings::BUTTON_ABOUT_LICENSE, ProjectLink::License),
                 link(strings::BUTTON_ABOUT_RELEASES, ProjectLink::Releases),
+                link(strings::BUTTON_ABOUT_ISSUES, ProjectLink::Issues),
             ]
             .spacing(style::SPACE_SM),
         )

@@ -48,8 +48,8 @@ const CONTROLS: [(SettingsSection, usize); 11] = [
     (SettingsSection::Protocols, 7),
     // The checks switch, the mode list, the Check now button and the Release notes link.
     (SettingsSection::Updates, 4),
-    // The Repository, License and Release notes buttons.
-    (SettingsSection::About, 3),
+    // The Repository, License, Release notes and Report an issue buttons.
+    (SettingsSection::About, 4),
 ];
 
 /// The search box is the first Tab stop of the view and belongs to no section.
@@ -282,7 +282,8 @@ fn the_about_buttons_are_tab_stops_in_order_and_each_opens_its_page() {
         [
             ProjectLink::Repository,
             ProjectLink::License,
-            ProjectLink::Releases
+            ProjectLink::Releases,
+            ProjectLink::Issues
         ]
     );
 }

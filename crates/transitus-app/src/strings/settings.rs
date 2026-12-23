@@ -621,6 +621,7 @@ pub const LABEL_ABOUT_PLATFORM: &str = "Platform";
 pub const BUTTON_ABOUT_REPOSITORY: &str = "Repository";
 pub const BUTTON_ABOUT_LICENSE: &str = "License";
 pub const BUTTON_ABOUT_RELEASES: &str = BUTTON_UPDATE_RELEASES;
+pub const BUTTON_ABOUT_ISSUES: &str = "Report an issue";
 pub const ABOUT_THIRD_PARTY_NOTE: &str = "The licenses of the components Transitus bundles are in THIRD-PARTY-NOTICES in the application folder, listed on the File system page";
 
 /// The version line: a build that is not a release says so.

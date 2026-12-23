@@ -13,8 +13,9 @@
 #   deb       installed with apt in a container (or the CI job container), the update is a
 #             verified download (`manual_install`), which apt then installs
 #   msi       only built and published here; run.ps1 -Msi installs and updates it
-# plus the negative cases on the portable archive (tampered asset, rogue key, older release, a
-# download cut half way and resumed, a new version that never starts and `--rollback-update`).
+# plus the cases on the portable archive (tampered asset, rogue key, older release, the GitHub
+# release unavailable so the GitLab fallback answers, a download cut half way and resumed, a new
+# version that never starts and `--rollback-update`).
 #
 # The hooks builds only talk to the loopback server and trust only the key it generated for this
 # run (see crates/transitus-update/src/e2e.rs); nothing here touches packaging/keys or a real
@@ -371,6 +372,22 @@ case_older_version() {
     assert_old_install_unchanged
 }
 
+# The GitHub release answers 500: the update is found and installed through the GitLab fallback.
+case_github_unavailable() {
+    fresh_portable github-unavailable
+    trap stop_server EXIT
+    start_server --fault github-unavailable
+    assert_check 10 available
+    assert_eq "$(json_str "${OUT}" latest_version)" "${NEW_VERSION}" "latest version offered by the fallback"
+    grep -Eq 'releases/latest range=[^ ]* -> 500' "${SERVER_LOG}" || fail "the GitHub release did not answer 500"
+    grep -Eq 'releases/permalink/latest range=[^ ]* -> 200' "${SERVER_LOG}" || fail "the GitLab fallback was not asked"
+
+    run_app "${EXE}" --e2e-update install
+    assert_eq "${RC}" 0 "install exit code"
+    assert_eq "$(json_str "${OUT}" outcome)" restart_required "install outcome"
+    assert_eq "$(version_of)" "${NEW_VERSION}" "installed version after the fallback update"
+}
+
 # $1 case name, remaining: server faults. The first download is cut; the second one resumes.
 case_dropped_download() {
     local name="$1"
@@ -673,6 +690,7 @@ main() {
         run_case "negative: tampered asset" case_tampered_asset
         run_case "negative: rogue signing key" case_rogue_key
         run_case "negative: older release" case_older_version
+        run_case "fallback: GitHub unavailable, GitLab answers" case_github_unavailable
         run_case "negative: download dropped, resumed" case_dropped_download dropped-download
         run_case "negative: download dropped, no Range support" case_dropped_download dropped-no-range --fault no-range
         run_case "negative: new version fails to start, rollback" case_failed_start

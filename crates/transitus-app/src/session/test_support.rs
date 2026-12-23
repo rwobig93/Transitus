@@ -1253,7 +1253,7 @@ impl Harness {
     }
 
     fn answer_prompts(&mut self) {
-        use super::prompt::Message as Prompt;
+        use super::prompt::{EntryMessage, Message as Prompt};
         let mut events = Vec::new();
         if let Some(hub) = &mut self.hub {
             while let Ok(event) = hub.try_recv() {
@@ -1288,6 +1288,12 @@ impl Harness {
                     match answers {
                         Some(answers) => {
                             for (index, answer) in answers.into_iter().enumerate() {
+                                if index == 0 {
+                                    // A sign-in prompt takes its password through the credential entry.
+                                    self.prompt(Prompt::Entry(EntryMessage::Password(
+                                        answer.clone(),
+                                    )));
+                                }
                                 self.prompt(Prompt::Input(index, answer));
                             }
                             self.prompt(Prompt::Submit);

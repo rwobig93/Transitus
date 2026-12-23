@@ -2309,9 +2309,34 @@ fn the_panel_registers_in_the_left_slot_and_reads_its_text_from_the_catalog() {
 }
 
 #[test]
+fn one_time_connect_is_offered_on_a_session_and_asks_the_app_to_choose() {
+    let (lab, core, a, _) = lab_fixture();
+    let mut h = Harness::new(&[lab.clone(), core], std::slice::from_ref(&a));
+    let offered = |node| {
+        MenuCommand::flatten(MenuCommand::for_node(node)).any(|c| c == MenuCommand::OneTimeConnect)
+    };
+    assert!(offered(node_of(&a)));
+    assert!(
+        !offered(NodeId::Folder(lab.id)),
+        "a folder has nothing to connect"
+    );
+    assert_eq!(
+        strings::menu_label(MenuCommand::OneTimeConnect),
+        "One-time connect with..."
+    );
+
+    let _ = h.send(Message::OpenMenu(node_of(&a)));
+    let actions = h.send(Message::Menu(MenuCommand::OneTimeConnect));
+
+    assert_eq!(actions, vec![Action::ChooseOneTimeConnect(a.id)]);
+    assert!(h.tree.menu.is_none());
+}
+
+#[test]
 fn menu_labels_are_present_and_distinct() {
     let all = [
         MenuCommand::Connect,
+        MenuCommand::OneTimeConnect,
         MenuCommand::Edit,
         MenuCommand::NewFolder,
         MenuCommand::NewSession,
@@ -2857,8 +2882,9 @@ fn the_menu_key_opens_the_menu_and_leaves_focus_on_the_list() {
     );
 }
 
-const SESSION_MENU: [&str; 9] = [
+const SESSION_MENU: [&str; 10] = [
     "Connect",
+    "One-time connect with...",
     "Rename",
     "Properties...",
     "Copy",
@@ -2888,7 +2914,7 @@ fn the_session_menu_has_a_separator_between_its_three_groups_only() {
 
     let entries = h.tree.menu_entries(MenuCommand::for_node(node), Some(node));
 
-    assert_eq!(entry_shape(&entries), "iii-iiiii-i");
+    assert_eq!(entry_shape(&entries), "iiii-iiiii-i");
 }
 
 #[test]

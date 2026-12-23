@@ -486,6 +486,80 @@ async fn a_one_time_connect_changes_and_remembers_nothing_of_the_session() {
     assert!(tree(&mut app).history_entries().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_one_time_dialog_opens_from_a_saved_tab_and_connects_without_changing_the_session() {
+    use crate::dialogs::one_time_connect::Message as Dialog;
+    use transitus_core::model::ProfileProtocol;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_links(&dir);
+    let saved = telnet_session(&dir);
+    let quick = quick_telnet(&mut app, 23);
+    let _ = app.session_tree_action(session_tree::Action::Connect(saved));
+    let linked = app.sessions.tabs().last().expect("the saved session's tab");
+    connected(&mut app, quick).await;
+    connected(&mut app, linked).await;
+    let file = |dir: &tempfile::TempDir| {
+        let path = std::fs::read_dir(dir.path().join("sessions"))
+            .expect("the session store")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.to_string_lossy().contains(&saved.0.to_string()))
+            .expect("the session file");
+        std::fs::read(path).expect("read")
+    };
+    let before_file = file(&dir);
+
+    assert!(!app.tab_menu_state(quick).enabled(TabAction::OneTimeConnect));
+    let _ = app.tab_action(quick, TabAction::OneTimeConnect);
+    assert!(app.one_time_dialog.is_none(), "a quick tab has no session");
+
+    assert!(
+        app.tab_menu_state(linked)
+            .enabled(TabAction::OneTimeConnect)
+    );
+    let _ = app.tab_action(linked, TabAction::OneTimeConnect);
+    let open = app.one_time_dialog.as_ref().expect("the dialog");
+    assert_eq!(open.session, saved);
+    assert_eq!(open.owner, DialogOwner::Tab(linked));
+    assert!(app.modal_open());
+
+    let _ = app.update(Message::OneTimeDialog(Dialog::Cancel));
+    assert!(app.one_time_dialog.is_none());
+    assert!(!app.modal_open());
+
+    let _ = app.tab_action(linked, TabAction::OneTimeConnect);
+    let _ = app.update(Message::OneTimeDialog(Dialog::Protocol(
+        crate::dialogs::one_time_connect::ProtocolChoice::of(ProfileProtocol::Telnet),
+    )));
+    let before: Vec<_> = app.sessions.tabs().collect();
+    let _ = app.update(Message::OneTimeDialog(Dialog::Connect));
+    let opened: Vec<_> = app
+        .sessions
+        .tabs()
+        .filter(|tab| !before.contains(tab))
+        .collect();
+    assert_eq!(opened.len(), 1, "the dialog's connect opens a tab");
+    assert!(app.one_time_dialog.is_none(), "and closes");
+    connected(&mut app, opened[0]).await;
+    assert!(
+        app.sessions
+            .spec(opened[0])
+            .is_some_and(|spec| spec.is_one_time()),
+        "an ad-hoc tab"
+    );
+    assert!(
+        app.tab_menu_state(opened[0])
+            .enabled(TabAction::ConvertToSaved),
+        "the one-time tab converts to a saved session"
+    );
+    assert!(
+        app.tab_menu_state(opened[0])
+            .enabled(TabAction::OneTimeConnect)
+    );
+    assert_eq!(file(&dir), before_file, "the saved session is untouched");
+}
+
 #[test]
 fn the_history_follows_the_size_setting_and_clears_at_exit_only_when_asked() {
     let dir = tempfile::tempdir().expect("tempdir");

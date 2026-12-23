@@ -27,6 +27,8 @@ use transitus_display::KeyCombo;
 pub enum TabAction {
     Disconnect,
     Reconnect,
+    /// Opens the one-time connect dialog for the saved session of the tab.
+    OneTimeConnect,
     Properties,
     /// Saves the tab's ad-hoc session as a saved one, through the session editor.
     ConvertToSaved,
@@ -46,9 +48,10 @@ pub enum TabAction {
 
 impl TabAction {
     /// The actions in the order the menu lists them; Send action follows Reconnect as a submenu.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Disconnect,
         Self::Reconnect,
+        Self::OneTimeConnect,
         Self::Properties,
         Self::ConvertToSaved,
         Self::MoveToNewWindow,
@@ -73,6 +76,7 @@ impl TabAction {
             Self::CloseOthers => order.iter().copied().filter(|id| *id != tab).collect(),
             Self::Disconnect
             | Self::Reconnect
+            | Self::OneTimeConnect
             | Self::Properties
             | Self::ConvertToSaved
             | Self::MoveToNewWindow
@@ -87,6 +91,7 @@ impl TabAction {
         match self {
             Self::Disconnect => strings::TAB_MENU_DISCONNECT,
             Self::Reconnect => strings::TAB_MENU_RECONNECT,
+            Self::OneTimeConnect => strings::ONE_TIME_CONNECT_LABEL,
             Self::Properties => strings::TAB_MENU_PROPERTIES,
             Self::ConvertToSaved => strings::TAB_MENU_CONVERT_TO_SAVED,
             Self::MoveToNewWindow => strings::TAB_MENU_MOVE_TO_NEW_WINDOW,
@@ -103,6 +108,7 @@ impl TabAction {
     /// Why the action can be unavailable, where the label alone does not say.
     fn disabled_reason(self) -> Option<&'static str> {
         match self {
+            Self::OneTimeConnect => Some(strings::TAB_MENU_ONE_TIME_UNSAVED),
             Self::Properties => Some(strings::TAB_MENU_PROPERTIES_QUICK),
             Self::MoveToNewWindow => Some(strings::TAB_MENU_MOVE_ONLY_TAB),
             Self::MoveToWindow(_) | Self::MoveAllToWindow(_) => {
@@ -132,6 +138,7 @@ impl TabAction {
 pub struct TabMenuState {
     disconnect: bool,
     reconnect: bool,
+    one_time_connect: bool,
     properties: bool,
     convert_to_saved: bool,
     move_to_new_window: bool,
@@ -151,6 +158,7 @@ impl Default for TabMenuState {
         Self {
             disconnect: false,
             reconnect: false,
+            one_time_connect: false,
             properties: false,
             convert_to_saved: false,
             move_to_new_window: false,
@@ -171,6 +179,7 @@ impl TabMenuState {
         match action {
             TabAction::Disconnect => self.disconnect = allowed,
             TabAction::Reconnect => self.reconnect = allowed,
+            TabAction::OneTimeConnect => self.one_time_connect = allowed,
             TabAction::Properties => self.properties = allowed,
             TabAction::ConvertToSaved => self.convert_to_saved = allowed,
             TabAction::MoveToNewWindow => self.move_to_new_window = allowed,
@@ -190,6 +199,7 @@ impl TabMenuState {
         match action {
             TabAction::Disconnect => self.disconnect,
             TabAction::Reconnect => self.reconnect,
+            TabAction::OneTimeConnect => self.one_time_connect,
             TabAction::Properties => self.properties,
             TabAction::ConvertToSaved => self.convert_to_saved,
             TabAction::MoveToNewWindow => self.move_to_new_window,
@@ -451,6 +461,25 @@ mod tests {
     }
 
     #[test]
+    fn one_time_connect_follows_reconnect_and_is_off_with_a_reason_until_allowed() {
+        let mut menu = TabMenu::default();
+        menu.open_at(tab(1), Point::ORIGIN);
+        assert!(!TabMenuState::default().enabled(TabAction::OneTimeConnect));
+        let off = item(
+            strings::ONE_TIME_CONNECT_LABEL,
+            false,
+            Some(strings::TAB_MENU_ONE_TIME_UNSAVED),
+        );
+        assert!(shown(&menu, tab(1)).contains(&off));
+
+        menu.set_allowed(TabMenuState::default().allowing(TabAction::OneTimeConnect, true));
+
+        let rows = shown(&menu, tab(1));
+        assert!(rows.contains(&item(strings::ONE_TIME_CONNECT_LABEL, true, None)));
+        assert!(!rows.contains(&off));
+    }
+
+    #[test]
     fn only_the_open_tab_has_items_and_they_follow_what_is_allowed() {
         let mut menu = TabMenu::default();
         assert!(shown(&menu, tab(1)).is_empty(), "closed");
@@ -468,6 +497,11 @@ mod tests {
                     strings::TAB_MENU_SEND,
                     false,
                     Some(strings::TAB_MENU_SEND_UNAVAILABLE)
+                ),
+                item(
+                    strings::ONE_TIME_CONNECT_LABEL,
+                    false,
+                    Some(strings::TAB_MENU_ONE_TIME_UNSAVED)
                 ),
                 item(
                     strings::TAB_MENU_PROPERTIES,
@@ -535,7 +569,7 @@ mod tests {
         );
         menu.set_move_targets(vec![(first, "One".to_owned()), (second, "Two".to_owned())]);
 
-        let shown = submenu_nodes(&menu, tab(1), 5);
+        let shown = submenu_nodes(&menu, tab(1), 6);
         assert!(shown.contains(&item(strings::TAB_MENU_MOVE_TO_WINDOW, true, None)));
         let state = menu.state_for(tab(1)).clone();
         let mut ui = build(
@@ -564,7 +598,7 @@ mod tests {
 
         menu.set_allowed(TabMenuState::default());
         menu.set_move_targets(Vec::new());
-        let shown = submenu_nodes(&menu, tab(1), 5);
+        let shown = submenu_nodes(&menu, tab(1), 6);
         assert!(shown.contains(&item(
             strings::TAB_MENU_MOVE_TO_WINDOW,
             false,
@@ -602,7 +636,8 @@ mod tests {
         assert_eq!(
             rows,
             [
-                false, false, false, false, false, false, false, false, true, false, false, false
+                false, false, false, false, false, false, false, false, false, true, false, false,
+                false
             ]
         );
     }
@@ -667,7 +702,7 @@ mod tests {
         assert_eq!(
             enabled,
             [
-                false, false, false, false, false, false, false, true, false, false, false
+                false, false, false, false, false, false, false, false, true, false, false, false
             ]
         );
     }

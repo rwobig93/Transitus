@@ -100,9 +100,11 @@ use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
 use crate::dialogs::close_held::{self, PendingClose};
 use crate::dialogs::folder_picker::{self, FolderPicker};
+use crate::dialogs::home::DialogOwner;
 use crate::dialogs::keymaps::{self, KeymapsWindow};
 use crate::dialogs::live_forwards::{self, LiveForwardWindows};
 use crate::dialogs::log_format_help::{self, LogFormatHelp};
+use crate::dialogs::one_time_connect::{self, OneTimeConnectDialog};
 use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::send_options::{self, SendOptions};
 use crate::dialogs::profile_editors::{self, ProfileEditors};
@@ -134,6 +136,7 @@ use crate::rdp_session::{self, RdpSessions};
 use crate::remote_profiles::ProfileInputs;
 use crate::render_health::{HealthEvent, RecoverySnapshot, RelaunchReason, RenderHealth};
 use crate::session::connect::ConnectionState;
+use crate::session::prompt::{KeyFileHistory, SavedCredentials};
 use crate::session::sftp::SessionSftp;
 use crate::session::spec::{
     ConnectOverride, OneTimeConnect, OneTimeLogin, OneTimeOrigin, OneTimePlan, OneTimeQueue,
@@ -211,6 +214,8 @@ pub enum Message {
     SessionTree(session_tree::Message),
     /// The "move to folder" picker opened from the session tree's menu.
     FolderPicker(folder_picker::Message),
+    /// The one-time connect dialog opened from a session or a session tab menu.
+    OneTimeDialog(one_time_connect::Message),
     /// The OS light/dark mode changed or was read.
     SystemThemeMode(Mode),
     /// The OS reduced-motion setting was read; blinking terminal text follows it.
@@ -375,6 +380,13 @@ struct MovePicker {
     request: session_tree::MoveRequest,
 }
 
+/// The one-time connect dialog, the session it connects and the window that draws it.
+struct OneTimeDialog {
+    dialog: OneTimeConnectDialog,
+    session: SessionId,
+    owner: DialogOwner,
+}
+
 /// The application state.
 pub struct App {
     settings: SettingsModel,
@@ -417,6 +429,9 @@ pub struct App {
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
+    /// The one-time connect dialog, a modal over the window of the tab or the session list that
+    /// asked.
+    one_time_dialog: Option<OneTimeDialog>,
     /// One-time connects waiting for an unlock dialog.
     one_time: OneTimeQueue,
     /// The native dialog the settings window's Browse button opens.
@@ -953,6 +968,9 @@ impl App {
                 || self.rdp.offered_actions(tab).contains(&action)
         };
         let vnc = found.chrome_as::<VncTab>();
+        // Properties and One-time connect need the saved session behind the tab.
+        let saved = found.session().and_then(saved_session_id).is_some()
+            && !matches!(found.content(), workspace::Content::Placeholder { .. });
         TabMenuState::default()
             .allowing(
                 TabAction::Disconnect,
@@ -968,11 +986,8 @@ impl App {
                         || vnc.is_some_and(VncTab::can_reconnect)
                         || self.files.can_reconnect(&self.windows, tab)),
             )
-            .allowing(
-                TabAction::Properties,
-                found.session().and_then(saved_session_id).is_some()
-                    && !matches!(found.content(), workspace::Content::Placeholder { .. }),
-            )
+            .allowing(TabAction::OneTimeConnect, saved)
+            .allowing(TabAction::Properties, saved)
             .allowing(TabAction::ConvertToSaved, self.adhoc_session(tab).is_some())
             .allowing(
                 TabAction::MoveToNewWindow,
@@ -1097,6 +1112,15 @@ impl App {
                     .and_then(saved_session_id);
                 saved.map_or_else(Task::none, |id| {
                     self.session_tree_action_from(session_tree::Action::Edit(id), Initiator::User)
+                })
+            }
+            TabAction::OneTimeConnect => {
+                let saved = self
+                    .find_tab(tab)
+                    .and_then(workspace::Tab::session)
+                    .and_then(saved_session_id);
+                saved.map_or_else(Task::none, |id| {
+                    self.open_one_time_dialog(id, DialogOwner::Tab(tab))
                 })
             }
             TabAction::ConvertToSaved => match self.adhoc_session(tab) {
@@ -1991,6 +2015,7 @@ impl App {
     fn modal_open(&self) -> bool {
         self.main_modal_open()
             || self.session_lock.is_dialog_open()
+            || self.one_time_dialog.is_some()
             || self.paste_reviews.is_open()
             || self.pending_close.is_some()
             || self.sessions.has_prompt()
@@ -2016,6 +2041,7 @@ impl App {
             self.vnc.dialog_owner(),
             self.automation.dialog_owner(),
             self.session_lock.unlock_owner(),
+            self.one_time_dialog.as_ref().map(|open| open.owner),
         ];
         (window == self.windows.main_window() && self.main_modal_open())
             || prompts
@@ -2218,6 +2244,49 @@ impl App {
         opening
     }
 
+    /// Opens the one-time connect dialog for saved session `session`, drawn in the window of
+    /// `owner`. A session that cannot be read or has no host to connect to says so instead.
+    fn open_one_time_dialog(&mut self, session: SessionId, owner: DialogOwner) -> Task<Message> {
+        let subject = match self.sessions.one_time_subject(
+            session,
+            self.settings.effective(),
+            self.settings.locked(),
+        ) {
+            Ok(subject) => subject,
+            Err(error) => {
+                self.sessions.notify(strings::spec_error(&error));
+                return Task::none();
+            }
+        };
+        let history = self
+            .sessions
+            .data_dir()
+            .map(|dir| KeyFileHistory::open(dir).existing())
+            .unwrap_or_default();
+        let Some(dialog) = OneTimeConnectDialog::new(subject, history, self.saved_credentials())
+        else {
+            return Task::none();
+        };
+        let opening = dialog.opening().map(Message::OneTimeDialog);
+        self.one_time_dialog = Some(OneTimeDialog {
+            dialog,
+            session,
+            owner,
+        });
+        opening
+    }
+
+    /// The vault credentials a credential entry lists: all of them while the vault is unlocked,
+    /// as the vault keeps their kind sealed.
+    fn saved_credentials(&self) -> SavedCredentials {
+        match self.session_lock.state() {
+            session_lock::VaultState::Locked => SavedCredentials::Locked,
+            session_lock::VaultState::Missing | session_lock::VaultState::Unlocked => {
+                SavedCredentials::Available(self.session_lock.credential_names())
+            }
+        }
+    }
+
     /// [`App::session_tree_action`], except that an RDP or VNC connect needing the locked
     /// vault first asks to unlock it and runs once the dialog closes (see `session_lock`).
     /// Every connect of a saved session the user asks for (the session list and its history,
@@ -2319,6 +2388,9 @@ impl App {
             }
             session_tree::Action::Edit(id) => self.open_session_properties(id),
             session_tree::Action::ChooseFolder(request) => self.open_folder_picker(request),
+            session_tree::Action::ChooseOneTimeConnect(session) => {
+                self.open_one_time_dialog(session, DialogOwner::Recent)
+            }
             session_tree::Action::BulkEdit(sessions) => self.open_bulk_properties(&sessions, 0),
             session_tree::Action::BulkEditFolders { sessions, folders } => {
                 self.open_bulk_properties(&sessions, folders)

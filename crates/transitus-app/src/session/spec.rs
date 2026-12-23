@@ -91,7 +91,7 @@ use crate::widgets::terminal::{InputConfig, LEGACY_WORD_DELIMITERS};
 mod one_time;
 pub use self::one_time::{
     ConnectOverride, OneTimeConnect, OneTimeLogin, OneTimeOrigin, OneTimePlan, OneTimeQueue,
-    PlanTarget,
+    OneTimeSubject, PlanTarget,
 };
 
 /// SSH settings of a connection.

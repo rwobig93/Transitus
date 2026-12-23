@@ -4,6 +4,8 @@
 //! one holding the tab that asked, or for a dialog without a tab the window the user used last.
 //! Dialogs of the main window (the folder picker, popups of the panels, the update dialog, the
 //! vault creation, the mode-switch question) always stay in the main window.
+//! The one-time connect dialog is drawn in the window of the tab whose menu opened it, or in the
+//! window used last when the session list opened it.
 
 use crate::workspace::TabId;
 

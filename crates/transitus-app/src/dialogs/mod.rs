@@ -50,6 +50,7 @@ pub mod keymaps;
 pub mod keys;
 pub mod live_forwards;
 pub mod log_format_help;
+pub mod one_time_connect;
 pub mod paste_review;
 pub mod popup;
 pub mod profile_editors;

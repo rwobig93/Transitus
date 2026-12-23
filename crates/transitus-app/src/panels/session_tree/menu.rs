@@ -6,6 +6,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuCommand {
     Connect,
+    /// Asks for a protocol and a credential, then connects the session once with them.
+    OneTimeConnect,
     /// Opens the session properties window.
     Edit,
     NewFolder,
@@ -47,7 +49,12 @@ impl MenuCommand {
     pub(super) const fn for_node(node: NodeId) -> &'static [Group] {
         match node {
             NodeId::Session(_) => &[
-                &[Self::Connect, Self::Rename, Self::Edit],
+                &[
+                    Self::Connect,
+                    Self::OneTimeConnect,
+                    Self::Rename,
+                    Self::Edit,
+                ],
                 &[
                     Self::Copy,
                     Self::Duplicate,
@@ -144,6 +151,9 @@ impl SessionTree {
     pub(super) fn row_command(&mut self, command: MenuCommand, node: NodeId) -> Outcome {
         match (command, node) {
             (MenuCommand::Connect, NodeId::Session(_)) => self.connect_node(node),
+            (MenuCommand::OneTimeConnect, NodeId::Session(id)) => {
+                Outcome::actions(vec![Action::ChooseOneTimeConnect(id)])
+            }
             (MenuCommand::Edit, NodeId::Session(id)) => Outcome::actions(vec![Action::Edit(id)]),
             (MenuCommand::NewFolder, NodeId::Folder(id)) => self.create_folder(Some(id)),
             (MenuCommand::NewSession, NodeId::Folder(id)) => {
@@ -199,7 +209,10 @@ impl SessionTree {
             }
             // A command the node's menu never offers.
             (
-                MenuCommand::Connect | MenuCommand::Edit | MenuCommand::Duplicate,
+                MenuCommand::Connect
+                | MenuCommand::OneTimeConnect
+                | MenuCommand::Edit
+                | MenuCommand::Duplicate,
                 NodeId::Folder(_),
             )
             | (

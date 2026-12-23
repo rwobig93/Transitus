@@ -15,6 +15,7 @@ pub const SESSION_HEADER_UNPIN: &str = "Unpin panel (auto-hide)";
 pub const fn menu_label(command: MenuCommand) -> &'static str {
     match command {
         MenuCommand::Connect => "Connect",
+        MenuCommand::OneTimeConnect => ONE_TIME_CONNECT_LABEL,
         MenuCommand::Edit => "Properties...",
         MenuCommand::NewFolder => "New folder here",
         MenuCommand::NewSession => "New session here...",
@@ -56,6 +57,7 @@ pub const fn menu_shortcut(command: MenuCommand) -> Option<&'static str> {
         MenuCommand::MoveUp => Some(TREE_MENU_MOVE_UP_KEYS),
         MenuCommand::MoveDown => Some(TREE_MENU_MOVE_DOWN_KEYS),
         MenuCommand::Edit
+        | MenuCommand::OneTimeConnect
         | MenuCommand::BulkProperties
         | MenuCommand::BulkPropertiesFolder
         | MenuCommand::ConnectFolder
@@ -93,6 +95,27 @@ pub const FOLDER_PICKER_NO_MATCHES: &str = "No folder matches";
 pub const FOLDER_PICKER_CURRENT: &str = " (current location)";
 pub const FOLDER_PICKER_MOVE: &str = "Move";
 pub const FOLDER_PICKER_CANCEL: &str = "Cancel";
+
+// One-time connect dialog
+/// The menu entry of a session and of a session tab that opens the dialog.
+pub const ONE_TIME_CONNECT_LABEL: &str = "One-time connect with...";
+pub const ONE_TIME_CONNECT_PROTOCOL: &str = "Protocol";
+pub const ONE_TIME_CONNECT_OWN_CREDENTIAL: &str = "Sign in as the saved session does";
+pub const ONE_TIME_CONNECT_CONNECT: &str = "Connect";
+pub const ONE_TIME_CONNECT_CANCEL: &str = "Cancel";
+
+/// The dialog's title for session `name`.
+pub fn one_time_connect_title(name: &str) -> String {
+    format!("One-time connect to {name}")
+}
+
+/// What the dialog says about the connect leaving everything as it was.
+pub const ONE_TIME_CONNECT_NOTE: &str = "Nothing about this connect is saved or remembered";
+
+/// The target the dialog shows for `host` on `port`.
+pub fn one_time_connect_target(host: &str, port: u16) -> String {
+    format!("{host}:{port}")
+}
 
 // Session tree reorder
 /// Said after a row's label while a drag is over its upper edge.

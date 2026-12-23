@@ -29,6 +29,7 @@ impl App {
             Message::Blur(cause) => self.route_blur(cause),
             Message::SessionTree(message) => self.route_session_tree(message),
             Message::FolderPicker(message) => self.route_folder_picker(message),
+            Message::OneTimeDialog(message) => self.route_one_time_dialog(message),
             Message::SystemThemeMode(mode) => self.system_theme_mode_read(mode),
             Message::SystemMotion(motion) => {
                 self.system_motion = motion;
@@ -328,6 +329,7 @@ impl App {
 
     fn route_vault_unlock(&mut self, message: vault_unlock::Message) -> Task<Message> {
         let (task, resumed) = self.session_lock.dialog_update(message);
+        self.refresh_one_time_credentials();
         // Connects that waited for the dialog go on, with the vault or without it; one
         // whose credential's source is locked waits for that source's dialog next.
         let mut tasks = vec![task.map(Message::VaultUnlock)];
@@ -1127,6 +1129,59 @@ impl App {
                 .map(|action| self.unlock_or_session_tree_action(action)),
         );
         Task::batch(tasks)
+    }
+
+    /// Hands a message to the one-time connect dialog. Browse and Unlock open the dialogs they
+    /// stand for; Connect closes it and connects the session once with the answer.
+    fn route_one_time_dialog(&mut self, message: one_time_connect::Message) -> Task<Message> {
+        let Some(open) = self.one_time_dialog.as_mut() else {
+            return Task::none();
+        };
+        let (outcome, task) = open.dialog.update(message);
+        let task = task.map(Message::OneTimeDialog);
+        match outcome {
+            one_time_connect::Outcome::Open => task,
+            one_time_connect::Outcome::Browse(request) => {
+                let window = Some(self.windows.window_for(open.owner));
+                let picked = self
+                    .file_picker
+                    .pick(window, request)
+                    .map(|path| Message::OneTimeDialog(one_time_connect::Message::Picked(path)));
+                Task::batch([task, picked])
+            }
+            one_time_connect::Outcome::Unlock => Task::batch([
+                task,
+                self.route_session_lock(session_lock::Message::OpenUnlock),
+            ]),
+            one_time_connect::Outcome::Cancelled => {
+                self.one_time_dialog = None;
+                task
+            }
+            one_time_connect::Outcome::Connect {
+                protocol,
+                credential,
+            } => {
+                let session = open.session;
+                self.one_time_dialog = None;
+                Task::batch([
+                    task,
+                    self.unlock_or_session_tree_action(session_tree::Action::OneTimeConnect {
+                        session,
+                        protocol,
+                        credential,
+                    }),
+                ])
+            }
+        }
+    }
+
+    /// Gives the one-time connect dialog the vault credentials as the vault stands now, after
+    /// an unlock dialog closed.
+    fn refresh_one_time_credentials(&mut self) {
+        let saved = self.saved_credentials();
+        if let Some(open) = self.one_time_dialog.as_mut() {
+            open.dialog.set_saved(saved);
+        }
     }
 
     /// Hands a message to the folder picker; its answer goes back to the session tree as the move.

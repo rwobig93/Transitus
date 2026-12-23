@@ -138,6 +138,51 @@ impl ConnectOverride {
     }
 }
 
+/// What a one-time connect dialog shows of the saved session it starts from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OneTimeSubject {
+    pub name: String,
+    pub host: String,
+    pub protocol: ProfileProtocol,
+    /// The saved user name; empty when the session has none.
+    pub username: String,
+    port: u16,
+}
+
+impl OneTimeSubject {
+    /// Reads session `id` from the store under `dir`, its units resolved over `profiles`;
+    /// a session with no host (serial, local shell) is not a subject.
+    pub fn read(
+        dir: Option<&Path>,
+        id: SessionId,
+        profiles: &ProtocolProfileSet,
+    ) -> Result<Self, SpecError> {
+        let saved = SavedSession::read(dir.ok_or(SpecError::NotFound)?, id)?.session;
+        let protocol = ProfileProtocol::of(&saved.protocol);
+        let resolved = profiles.materialise(&saved);
+        let (host, port) = resolved
+            .protocol
+            .endpoint()
+            .ok_or(SpecError::Unsupported(protocol.label()))?;
+        Ok(Self {
+            name: saved.name,
+            host: host.to_owned(),
+            protocol,
+            username: stored_username(&resolved.protocol).unwrap_or_default(),
+            port,
+        })
+    }
+
+    /// The port a connect with `to` dials: the session's own within its protocol family, else
+    /// the standard port of `to`.
+    pub fn port_for(&self, to: ProfileProtocol) -> u16 {
+        if to == self.protocol || (ssh_family(self.protocol) && ssh_family(to)) {
+            return self.port;
+        }
+        quick_protocol(to).map_or(self.port, |(quick, _)| quick.default_port())
+    }
+}
+
 impl OneTimeConnect {
     /// What this connect opens, the saved session read from the store under `dir` and resolved
     /// over `profiles` (see the module docs).

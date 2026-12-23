@@ -206,6 +206,7 @@ impl App {
         let main = self.paste_review_overlay(window, main);
         let main = self.close_held_overlay(window, main);
         let main = self.prompt_overlays(window, main);
+        let main = self.one_time_overlay(window, main);
         let main = self.session_lock.overlay_main(main, Message::VaultSetup);
         self.unlock_overlay(window, main)
     }
@@ -239,6 +240,7 @@ impl App {
         let content = self.paste_review_overlay(window, content.into());
         let content = self.close_held_overlay(window, content);
         let content = self.prompt_overlays(window, content);
+        let content = self.one_time_overlay(window, content);
         self.unlock_overlay(window, content)
     }
 
@@ -321,6 +323,20 @@ impl App {
         match self.sessions.dialog_owner() {
             Some(owner) if self.windows.window_for(owner) == window => {
                 self.sessions.overlay(base, Message::Session)
+            }
+            _ => base,
+        }
+    }
+
+    /// The one-time connect dialog over `base`, when `window` is the one that draws it.
+    fn one_time_overlay<'a>(
+        &'a self,
+        window: window::Id,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        match &self.one_time_dialog {
+            Some(open) if self.windows.window_for(open.owner) == window => {
+                crate::dialogs::modal(base, open.dialog.view().map(Message::OneTimeDialog))
             }
             _ => base,
         }

@@ -719,6 +719,8 @@ pub const TAB_MENU_CLOSE_LEFT: &str = "Close tabs to the left";
 pub const TAB_MENU_CLOSE_OTHERS: &str = "Close other tabs";
 /// Why Properties is off: shown in place of the shortcut of a disabled item.
 pub const TAB_MENU_PROPERTIES_QUICK: &str = "Quick connections are not saved sessions";
+/// Why One-time connect is off: only a tab of a saved session has a session to connect again.
+pub const TAB_MENU_ONE_TIME_UNSAVED: &str = "Only for a tab of a saved session";
 /// The tab menu entry that moves the tab into a window of its own.
 pub const TAB_MENU_MOVE_TO_NEW_WINDOW: &str = "Move to new window";
 /// Why Move to new window is off: the tab already is alone in its window.

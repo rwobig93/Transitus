@@ -23,8 +23,8 @@ use super::highlight::HighlightProfiles;
 use super::key_mappings::KeyMappings;
 use super::pump::{InputQueue, Pump, PumpEvent};
 use super::spec::{
-    ConnectSpec, CredentialUsername, FileProtocol, OneTimeConnect, OneTimePlan, PlanTarget,
-    SavedSession, SessionKey, SpecError, TabLook,
+    ConnectSpec, CredentialUsername, FileProtocol, OneTimeConnect, OneTimePlan, OneTimeSubject,
+    PlanTarget, SavedSession, SessionKey, SpecError, TabLook,
 };
 use super::status_bar::{SessionStatus, Warning};
 use super::{
@@ -106,6 +106,21 @@ impl Sessions {
     ) -> Result<OneTimePlan, SpecError> {
         request.plan(
             self.data_dir.as_deref(),
+            &self.protocol_profiles(effective, locked),
+        )
+    }
+
+    /// What the one-time connect dialog shows of saved session `id`, over the protocol profiles
+    /// as stored now.
+    pub fn one_time_subject(
+        &self,
+        id: SessionId,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Result<OneTimeSubject, SpecError> {
+        OneTimeSubject::read(
+            self.data_dir.as_deref(),
+            id,
             &self.protocol_profiles(effective, locked),
         )
     }

@@ -231,6 +231,11 @@ impl CredentialEntry {
         self
     }
 
+    /// Replaces the credentials the Saved method lists, as after the vault is unlocked.
+    pub fn set_saved(&mut self, saved: SavedCredentials) {
+        self.saved = saved;
+    }
+
     pub fn method(&self) -> EntryMethod {
         self.method
     }

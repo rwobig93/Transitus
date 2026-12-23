@@ -212,15 +212,11 @@ pub enum Action {
     },
     /// Connect to a host typed into the connect bar, without a saved session.
     QuickConnect(QuickConnect),
+    /// Ask for the protocol and credential to connect this saved session with once, in the
+    /// one-time connect dialog; it answers with [`Action::OneTimeConnect`].
+    ChooseOneTimeConnect(SessionId),
     /// Connect saved session `session` once with `protocol` and, when given, `credential`
     /// instead of its own, changing and remembering nothing (`spec::one_time`).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "sent by the one-time connect dialog once it exists"
-        )
-    )]
     OneTimeConnect {
         session: SessionId,
         protocol: ProfileProtocol,

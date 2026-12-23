@@ -164,3 +164,22 @@ fn the_component_records_no_key_file_history() {
     remembered.record(&taken.key_path().expect("key").to_string_lossy());
     assert_eq!(remembered.paths(), ["/keys/one_time"]);
 }
+
+#[test]
+fn an_optional_username_may_stay_empty_but_is_still_taken_when_typed() {
+    let mut entry = password_entry().with_optional_username();
+    entry.update(EntryMessage::Password("hunter2".into()));
+    assert!(entry.is_valid());
+    entry.update(EntryMessage::Username(" alice ".into()));
+    let Some(EnteredCredential::Password { username, .. }) = entry.take() else {
+        panic!("a password");
+    };
+    assert_eq!(username, "alice");
+
+    let mut blank = password_entry().with_optional_username();
+    blank.update(EntryMessage::Password("hunter2".into()));
+    let Some(EnteredCredential::Password { username, .. }) = blank.take() else {
+        panic!("a password");
+    };
+    assert_eq!(username, "");
+}

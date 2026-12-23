@@ -396,7 +396,8 @@ impl AuthFactory {
     }
 
     /// The registry of a session (or jump hop) without a credential: nothing is tried before
-    /// the user says at the sign-in prompt how to sign in, a password or a key file, and only
+    /// the user says at the sign-in prompt how to sign in, a password, a key file or a saved
+    /// credential, and only
     /// that is tried. What the session itself names still goes first: the agent's keys when
     /// its authentication is Agent, and its chosen smart card key. Default key files, other
     /// smart card keys, security keys and Kerberos are never tried.
@@ -422,6 +423,10 @@ impl AuthFactory {
             && self.sources.smart_card
         {
             self.register_smart_card(&mut registry, &KeyFilter::from(key));
+        }
+        // A saved credential picked at the prompt is read like an assigned one.
+        if let Some(credentials) = self.credentials(Some(registry.pause())) {
+            registry.sign_in_credentials(credentials);
         }
         registry.prompt_sign_in();
         registry

@@ -65,6 +65,12 @@ const MAX_REASON_CHARS: usize = 200;
 /// Sign-in attempts of one connect, the first included.
 pub const MAX_SIGN_INS: u32 = 3;
 
+/// What the user answered at the account prompt.
+enum Answered {
+    Typed(Login),
+    Saved(CredentialRef),
+}
+
 /// One sign-in: `user` replaces the session's user name when set.
 struct Login {
     user: Option<String>,
@@ -80,6 +86,8 @@ fn copy_secret(secret: &Secret<String>) -> Secret<String> {
 struct Stored {
     username: Option<String>,
     password: Option<Secret<String>>,
+    /// The credential is not a password (a key), which an FTP sign-in cannot use.
+    not_a_password: bool,
 }
 
 enum Read {
@@ -103,6 +111,7 @@ impl Read {
         match sources.read_asking(Arc::clone(vault), id, reader).await {
             Ok(loaded) => {
                 let VaultEntry { kind, username, .. } = loaded.into_value();
+                let not_a_password = !matches!(kind, EntryKind::Password(_));
                 Self::Found(Stored {
                     username: username
                         .map(|name| name.expose_secret().clone())
@@ -111,6 +120,7 @@ impl Read {
                         EntryKind::Password(password) => Some(password),
                         EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => None,
                     },
+                    not_a_password,
                 })
             }
             Err(VaultError::Locked) => Self::Locked,
@@ -284,11 +294,11 @@ impl Inner {
         if login.password.is_none() {
             let user = self.user(&login, &stored);
             if user != ANONYMOUS {
-                login.password = Some(
-                    self.ask_password(&user)
-                        .await
-                        .ok_or_else(|| ConnectError::from(strings::FTP_SIGN_IN_CANCELLED))?,
-                );
+                login = match self.ask_account(&user).await {
+                    Some(Answered::Typed(login)) => login,
+                    Some(Answered::Saved(credential)) => self.read_chosen(credential).await?,
+                    None => return Err(ConnectError::from(strings::FTP_SIGN_IN_CANCELLED)),
+                };
             }
         }
         let prompter = self.prompter();
@@ -351,7 +361,11 @@ impl Inner {
 
     /// The vault credential, asking once to unlock a locked vault.
     async fn stored(&self) -> Stored {
-        let credential = self.config.credential.and_then(CredentialChoice::id);
+        self.stored_of(self.config.credential.and_then(CredentialChoice::id))
+            .await
+    }
+
+    async fn stored_of(&self, credential: Option<CredentialRef>) -> Stored {
         let reader = if self.unlock.is_some() {
             Reader::Attended
         } else {
@@ -383,15 +397,58 @@ impl Inner {
             .unwrap_or_else(|| ANONYMOUS.to_owned())
     }
 
-    async fn ask_password(&self, user: &str) -> Option<Secret<String>> {
-        let fields = vec![PromptField {
-            text: strings::FTP_PASSWORD_FIELD.to_owned(),
-            echo: false,
-        }];
-        self.ask(user, 1, fields, strings::FTP_SIGN_IN, String::new())
-            .await?
-            .into_iter()
-            .next()
+    /// Asks for the account of `user`, who has no password: a user name and password typed, or
+    /// a saved credential. `None` when cancelled or nobody can answer.
+    async fn ask_account(&self, user: &str) -> Option<Answered> {
+        let hub = self.hub.as_ref()?;
+        let request = PromptRequest {
+            kind: PromptKind::Account,
+            host: self.config.host.clone(),
+            username: user.to_owned(),
+            name: strings::FTP_SIGN_IN.to_owned(),
+            instructions: String::new(),
+            fields: vec![
+                PromptField {
+                    text: strings::FTP_USERNAME_FIELD.to_owned(),
+                    echo: true,
+                },
+                PromptField {
+                    text: strings::FTP_PASSWORD_FIELD.to_owned(),
+                    echo: false,
+                },
+            ],
+            attempt: 1,
+        };
+        match hub.prompt(&request).await {
+            PromptResponse::Answers(answers) => {
+                let [name, password]: [Secret<String>; 2] = answers.try_into().ok()?;
+                let name = name.expose_secret().trim();
+                Some(Answered::Typed(Login {
+                    user: (!name.is_empty()).then(|| name.to_owned()),
+                    password: Some(password),
+                }))
+            }
+            PromptResponse::Credential(credential) => Some(Answered::Saved(credential)),
+            PromptResponse::KeyFile(_)
+            | PromptResponse::Cancelled
+            | PromptResponse::Unavailable => None,
+        }
+    }
+
+    /// The login of the saved `credential` the user chose; a locked vault asks to be unlocked
+    /// once, and a credential that is not a password fails the connect.
+    async fn read_chosen(&self, credential: CredentialRef) -> Result<Login, ConnectError> {
+        let stored = self.stored_of(Some(credential)).await;
+        if stored.not_a_password {
+            return Err(ConnectError::from(strings::FTP_CREDENTIAL_NOT_PASSWORD));
+        }
+        match stored.password {
+            Some(password) => Ok(Login {
+                user: stored.username,
+                password: Some(password),
+            }),
+            None => Err(ConnectError::from(strings::FTP_CREDENTIAL_UNREADABLE)),
+        }
     }
 
     /// Asks for the user name and password after attempt `attempt - 1` was refused; an empty
@@ -451,6 +508,7 @@ impl Inner {
             }
             PromptResponse::Answers(_)
             | PromptResponse::KeyFile(_)
+            | PromptResponse::Credential(_)
             | PromptResponse::Cancelled
             | PromptResponse::Unavailable => None,
         }

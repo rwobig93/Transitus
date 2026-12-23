@@ -3,12 +3,16 @@
 //! workspaces report (display input and size, closed tabs, restored layouts).
 
 use iced::{Task, window};
+use transitus_core::model::CredentialRef;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode};
 use transitus_proto::attempts::Retrying;
 use transitus_proto::transport::{TransportEvent, TransportState};
 use transitus_rdp::{ConnectionInfo, RdpEvent, RdpFailure};
 
-use super::prompt::{self, Outcome};
+use super::gateway::GatewayAccount;
+use super::monitor_picker::MonitorPicker;
+use super::prompt::{self, AccountRequest, Outcome};
+use super::vault_read::{Reading, VaultPasswords};
 use super::webauthn::{TouchAsk, WebAuthnAsk};
 use super::{
     DirectConnect, Effects, Entry, Message, RETRY_REASON_CHARS, RdpKey, RdpSessions, VaultRead,
@@ -174,6 +178,12 @@ impl RdpSessions {
                 let monitors = monitors.setup();
                 self.open(*request, username, password, gateway, monitors, windows)
             }
+            Outcome::Saved {
+                request,
+                credential,
+                gateway,
+                monitors,
+            } => self.connect_chosen(*request, credential, gateway, *monitors, windows),
             Outcome::Cancelled { request } => {
                 self.show_cancelled(*request, windows);
                 if self.prompts.is_empty() {
@@ -185,6 +195,57 @@ impl RdpSessions {
             Outcome::Focus => Effects::task(focus_input()),
             Outcome::None => Effects::none(),
         }
+    }
+
+    /// Connects with the saved `credential` chosen in the account dialog `request` came from: its
+    /// password and user name answer the dialog. A credential that is not a password, or has no
+    /// user name to sign in as, ends in a notice; a linked one is fetched off the UI thread first.
+    fn connect_chosen(
+        &mut self,
+        request: AccountRequest,
+        credential: CredentialRef,
+        gateway: Option<GatewayAccount>,
+        monitors: MonitorPicker,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        let Reading::Ready(passwords) = VaultPasswords::start(&self.vault, Some(credential), None)
+        else {
+            let mut target = request.target;
+            target.credential = Some(credential);
+            target.inherited_login = None;
+            return self.ask_account(Ok(target), request.tab, false);
+        };
+        let username = passwords
+            .server_username()
+            .or_else(|| request.target.key.quick_username().map(str::to_owned));
+        let notice = match (&username, passwords.server_not_a_password()) {
+            (_, true) => strings::RDP_CREDENTIAL_NOT_PASSWORD,
+            (None, false) => strings::RDP_CREDENTIAL_NO_USERNAME,
+            (Some(_), false) if passwords.server_password().is_none() => {
+                strings::RDP_CREDENTIAL_UNREADABLE
+            }
+            (Some(_), false) => "",
+        };
+        let (Some(username), true) = (username, notice.is_empty()) else {
+            self.prompts.notice(notice.to_owned());
+            return Effects::task(focus_input());
+        };
+        let password = passwords.server_password();
+        if request.target.one_time.is_none() {
+            self.remember_monitors(&request.target.key, monitors.choice());
+        }
+        let request = AccountRequest {
+            passwords,
+            ..request
+        };
+        self.open(
+            request,
+            username,
+            password,
+            gateway,
+            monitors.setup(),
+            windows,
+        )
     }
 
     /// The local clipboard was read: offer it to `tab`'s session number `generation`.

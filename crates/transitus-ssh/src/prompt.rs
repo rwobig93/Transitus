@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::watch;
 use transitus_core::logging::Secret;
+use transitus_core::model::CredentialRef;
 
 use crate::BoxFuture;
 
@@ -26,10 +27,15 @@ pub enum PromptKind {
     Password,
     /// How to sign in, asked before anything is tried for a session without a stored
     /// credential: one hidden field for the password, which a prompter that knows this kind
-    /// may replace with a key file ([`PromptResponse::KeyFile`]). `password` and `key_file`
+    /// may replace with a key file ([`PromptResponse::KeyFile`]) or a saved credential ([`PromptResponse::Credential`]). `password` and `key_file`
     /// say whether the server takes a password (`password` or `keyboard-interactive`) and a
     /// key (`publickey`).
     SignIn { password: bool, key_file: bool },
+    /// The account of a server outside SSH (FTP) that takes a user name and a password and has
+    /// none for this connect: two fields, the user name (echoed, starting with the request's
+    /// `username`) and the hidden password. A prompter that knows this kind may answer with a
+    /// saved credential ([`PromptResponse::Credential`]).
+    Account,
     /// The passphrase of an encrypted private key (one hidden field). `key_label` names the
     /// key (file name or vault entry), never its contents.
     KeyPassphrase { key_label: String },
@@ -84,6 +90,9 @@ pub enum PromptResponse {
     /// Sign in with this key file instead of the password: only an answer to
     /// [`PromptKind::SignIn`], every other prompt takes it as cancelled.
     KeyFile(KeyFileAnswer),
+    /// Sign in with this credential of the vault, as one assigned to the session would: only an
+    /// answer to [`PromptKind::SignIn`] or [`PromptKind::Account`], every other prompt takes it as cancelled.
+    Credential(CredentialRef),
     /// The user dismissed the prompt: keyboard-interactive and password authentication abort
     /// the whole negotiation; a key passphrase prompt only skips that key.
     Cancelled,

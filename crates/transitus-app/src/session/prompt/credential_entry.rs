@@ -11,10 +11,13 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use iced::widget::{column, row, space, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::{CredentialRef, ProfileProtocol};
+use transitus_core::sync::MutexExt;
+use transitus_vault::Vault;
 use zeroize::Zeroizing;
 
 use crate::import_export::picker::{FileRequest, PickKind};
@@ -70,8 +73,26 @@ pub enum SavedCredentials {
     /// The vault is locked: the method shows the way to unlock it.
     #[default]
     Locked,
-    /// The credentials to choose from, already limited to those the protocol can use.
+    /// The credentials to choose from.
     Available(Vec<CredentialName>),
+}
+
+impl SavedCredentials {
+    /// What `vault` offers: nothing without a vault (`None`), [`Self::Locked`] while it is locked.
+    /// The entries are not filtered by kind: the vault keeps the kind sealed, so a credential the
+    /// protocol cannot use fails the connect when it is read.
+    pub fn of(vault: Option<&Mutex<Vault>>) -> Option<Self> {
+        let vault = vault?.lock_recover();
+        if !vault.is_unlocked() {
+            return Some(Self::Locked);
+        }
+        Some(Self::Available(
+            CredentialName::list(&vault).unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "the vault's credentials could not be listed");
+                Vec::new()
+            }),
+        ))
+    }
 }
 
 /// A saved credential as the drop-down lists it.
@@ -171,6 +192,8 @@ pub struct CredentialEntry {
     username: Option<String>,
     password: Zeroizing<String>,
     allow_empty_password: bool,
+    /// The username field may stay empty (a server that takes a password only ignores it).
+    optional_username: bool,
     key_path: String,
     passphrase: Zeroizing<String>,
     /// The key files used before that still exist.
@@ -197,6 +220,7 @@ impl CredentialEntry {
             username: None,
             password: Zeroizing::default(),
             allow_empty_password: false,
+            optional_username: false,
             key_path: String::new(),
             passphrase: Zeroizing::default(),
             history: Vec::new(),
@@ -208,6 +232,12 @@ impl CredentialEntry {
     /// Shows a username field holding `prefill`.
     pub fn with_username(mut self, prefill: &str) -> Self {
         self.username = Some(prefill.to_owned());
+        self
+    }
+
+    /// Accepts an empty username, for a server that may ignore it.
+    pub fn with_optional_username(mut self) -> Self {
+        self.optional_username = true;
         self
     }
 
@@ -238,6 +268,11 @@ impl CredentialEntry {
 
     pub fn method(&self) -> EntryMethod {
         self.method
+    }
+
+    /// The username typed, when the entry has the field.
+    pub fn username(&self) -> Option<&str> {
+        self.username.as_deref()
     }
 
     pub fn update(&mut self, message: EntryMessage) {
@@ -271,10 +306,11 @@ impl CredentialEntry {
     /// Whether the chosen method has what it needs: a username when the entry has the field,
     /// and a password, a key path or a saved credential.
     pub fn is_valid(&self) -> bool {
-        let named = self
-            .username
-            .as_ref()
-            .is_none_or(|name| !name.trim().is_empty());
+        let named = self.optional_username
+            || self
+                .username
+                .as_ref()
+                .is_none_or(|name| !name.trim().is_empty());
         match self.method {
             EntryMethod::Saved => self.chosen.is_some(),
             EntryMethod::Password => {

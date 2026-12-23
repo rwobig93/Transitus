@@ -2377,15 +2377,6 @@ impl App {
                     credential,
                 },
             }),
-            session_tree::Action::QuickConnectWith { quick, credential } => {
-                self.one_time_connect(OneTimeConnect {
-                    origin: OneTimeOrigin::Quick(quick),
-                    with: ConnectOverride {
-                        protocol: None,
-                        credential: Some(credential),
-                    },
-                })
-            }
             session_tree::Action::Edit(id) => self.open_session_properties(id),
             session_tree::Action::ChooseFolder(request) => self.open_folder_picker(request),
             session_tree::Action::ChooseOneTimeConnect(session) => {

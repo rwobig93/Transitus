@@ -150,6 +150,9 @@ pub struct VncTab {
     spawned_with: Option<Vec<u8>>,
     /// The connection ended because the server needs a password nobody gave.
     needs_password: bool,
+    /// The credential was chosen at the password dialog: one that is not a password fails the
+    /// connect instead of leaving the server to ask.
+    chosen_credential: bool,
     /// The stored password of the connect in progress is being fetched from its credential
     /// source off the UI thread; set to `true` when the user disconnects meanwhile.
     fetching: Option<Arc<AtomicBool>>,
@@ -226,6 +229,7 @@ impl VncTab {
             #[cfg(test)]
             spawned_with: None,
             needs_password: false,
+            chosen_credential: false,
             fetching: None,
             source_blocked: false,
             clock: None,

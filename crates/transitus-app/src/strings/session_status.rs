@@ -631,7 +631,7 @@ pub const PROMPT_KEY_PASSPHRASE_LABEL: &str = "Passphrase, if the key has one";
 pub const PROMPT_SIGN_IN_SAVED: &str = "Saved credential";
 pub const PROMPT_USERNAME_LABEL: &str = "Username";
 pub const PROMPT_SAVED_LABEL: &str = "Saved credential";
-pub const PROMPT_SAVED_NONE: &str = "The vault has no credential this protocol can use";
+pub const PROMPT_SAVED_NONE: &str = "The vault holds no credentials";
 pub const PROMPT_SAVED_LOCKED: &str = "The vault is locked";
 pub const PROMPT_SAVED_UNLOCK: &str = "Unlock...";
 
@@ -643,7 +643,7 @@ pub fn prompt_auth_title(kind: &PromptKind) -> String {
     match kind {
         PromptKind::KeyboardInteractive => "The server asks for input".to_owned(),
         PromptKind::Password => "Password".to_owned(),
-        PromptKind::SignIn { .. } => "Sign in".to_owned(),
+        PromptKind::SignIn { .. } | PromptKind::Account => "Sign in".to_owned(),
         PromptKind::KeyPassphrase { key_label } => format!("Passphrase for key {key_label}"),
         PromptKind::Pin { device_label } => format!("PIN for {device_label}"),
         PromptKind::Touch { device_label } => format!("Touch your security key {device_label}"),

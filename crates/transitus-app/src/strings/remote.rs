@@ -83,8 +83,8 @@ pub const VNC_NEEDS_PASSWORD: &str = "This server needs a password";
 pub fn vnc_password_title(endpoint: &str) -> String {
     format!("Password for {endpoint}")
 }
-pub const VNC_PASSWORD_LABEL: &str = "Password";
-pub const VNC_PASSWORD_PLACEHOLDER: &str = "VNC password";
+pub const VNC_CREDENTIAL_NOT_PASSWORD: &str =
+    "The saved credential is not a password, which VNC signs in with";
 pub const VNC_CONNECT: &str = "Connect";
 pub const VNC_NO_RUNTIME: &str = "VNC sessions need the async runtime, which is not running";
 
@@ -225,8 +225,12 @@ pub fn vnc_clipboard_failed(error: &dyn Display) -> String {
 pub const RDP_PROTOCOL_LABEL: &str = "RDP";
 pub const RDP_ACCOUNT_TITLE: &str = "Sign in to the remote desktop";
 pub const RDP_USERNAME_PLACEHOLDER: &str = "User name (user, DOMAIN\\user or user@domain)";
-pub const RDP_PASSWORD_PLACEHOLDER: &str = "Password";
 pub const RDP_PASSWORD_FROM_VAULT: &str = "The password comes from the vault.";
+pub const RDP_CREDENTIAL_NOT_PASSWORD: &str =
+    "The saved credential is not a password, which RDP signs in with";
+pub const RDP_CREDENTIAL_NO_USERNAME: &str = "The saved credential has no user name to sign in as";
+pub const RDP_CREDENTIAL_UNREADABLE: &str =
+    "The saved credential could not be read; unlock the vault and try again";
 pub const RDP_CONNECT: &str = "Connect";
 pub const RDP_CERT_UNKNOWN_TITLE: &str = "Unknown server certificate";
 pub const RDP_CERT_VERIFY_ADVICE: &str = "Compare the fingerprint with the one the server or its \

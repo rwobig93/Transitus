@@ -211,6 +211,22 @@ impl VncTab {
         self.shows_display().then(|| display.has_keyboard())
     }
 
+    /// What the password dialog's user name field starts with: the session's or the one typed in
+    /// the connect bar.
+    pub fn password_username(&self) -> String {
+        self.recipe
+            .target
+            .settings
+            .username
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// The vault the password dialog's saved credentials come from.
+    pub fn vault(&self) -> Option<&Arc<Mutex<Vault>>> {
+        self.recipe.vault.as_ref()
+    }
+
     /// Where the tab stands as the password dialog says it, with the policy's word when the
     /// stored credential's source is blocked.
     pub fn password_summary(&self) -> String {

@@ -606,7 +606,7 @@ fn a_server_that_needs_a_password_wants_it_and_the_typed_one_connects_and_claims
     let _ = tab.on_session_event(&mut display, 1, closed_on(&refused));
     assert!(tab.wants_password());
 
-    tab.use_password(Zeroizing::new(b"hunter2".to_vec()));
+    tab.use_login(None, Zeroizing::new(b"hunter2".to_vec()));
     assert_eq!(tab.generation, 2);
     assert_eq!(tab.spawned_with.as_deref(), Some(&b"hunter2"[..]));
     let stale = SessionEvent::Link(LinkState::Connecting {
@@ -629,7 +629,7 @@ fn a_server_that_needs_a_password_wants_it_and_the_typed_one_connects_and_claims
     let _ = tab.on_session_event(&mut display, 3, closed_on(&RfbError::CredentialsRequired));
     assert!(tab.wants_password(), "the dialog asks for it again");
 
-    tab.use_password(Zeroizing::new(b"pw".to_vec()));
+    tab.use_login(None, Zeroizing::new(b"pw".to_vec()));
     let info = SessionInfo {
         name: "desk".into(),
         width: 8,
@@ -689,7 +689,7 @@ fn the_keyboard_is_claimed_for_a_first_connect_but_not_a_plain_reconnect_or_view
     assert!(!tab.take_keyboard_claim(), "the bar's Reconnect leaves it");
 
     let _ = tab.update(tab.message(Action::ViewOnly(true)));
-    tab.use_password(Zeroizing::new(b"pw".to_vec()));
+    tab.use_login(None, Zeroizing::new(b"pw".to_vec()));
     assert!(!tab.take_keyboard_claim(), "view-only never types");
 }
 
@@ -1185,4 +1185,43 @@ fn the_bar_shows_whether_the_display_holds_the_keyboard_only_while_it_shows_the_
         None,
         "the screens are in their own windows"
     );
+}
+
+#[tokio::test]
+async fn a_saved_credential_chosen_at_the_dialog_that_is_not_a_password_fails_the_connect() {
+    let dir = tempfile::tempdir().expect("vault folder");
+    let kek = transitus_vault::MasterPasswordKek::for_tests(transitus_core::logging::Secret::new(
+        "pw".to_owned(),
+    ))
+    .expect("kek");
+    let mut vault = transitus_vault::Vault::create(dir.path(), &kek).expect("vault");
+    let key =
+        transitus_vault::VaultEntry::new(transitus_vault::EntryKind::KeyFileRef("/keys/id".into()));
+    let password = transitus_vault::VaultEntry::new(transitus_vault::EntryKind::Password(
+        transitus_core::logging::Secret::new("hunter2".to_owned()),
+    ));
+    vault.put_entry(&key).expect("credential");
+    vault.put_entry(&password).expect("credential");
+    let (tab, _hub) = tab();
+    let mut recipe = (*tab.recipe).clone();
+    recipe.target.host = "127.0.0.1".into();
+    recipe.target.port = 1;
+    recipe.vault = Some(Arc::new(std::sync::Mutex::new(vault)));
+    let (hub, _reader) = Hub::new();
+    let (mut tab, _display) = VncTab::new(Arc::new(recipe), hub);
+    tab.tab = Some(TabId::test(1));
+
+    tab.use_saved(key.id);
+
+    assert!(!tab.wants_password(), "the dialog does not ask again");
+    assert!(
+        tab.summary().contains(strings::VNC_CREDENTIAL_NOT_PASSWORD),
+        "{}",
+        tab.summary()
+    );
+    assert!(tab.live.is_none(), "nothing was sent to the server");
+
+    tab.use_saved(password.id);
+    assert!(tab.live.is_some(), "a password connects");
+    assert_eq!(tab.recipe.target.credential, Some(password.id));
 }

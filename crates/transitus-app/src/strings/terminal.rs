@@ -418,6 +418,10 @@ pub const FILES_NOT_A_FILE_SESSION: &str =
     "The session is no longer an SFTP, SCP or FTP session; open it again from the session tree";
 pub const FTP_SIGN_IN: &str = "Sign in to the FTP server";
 pub const FTP_SIGN_IN_CANCELLED: &str = "sign-in cancelled";
+pub const FTP_CREDENTIAL_NOT_PASSWORD: &str =
+    "the saved credential is not a password, which FTP signs in with";
+pub const FTP_CREDENTIAL_UNREADABLE: &str =
+    "the saved credential could not be read; unlock the vault and try again";
 pub const FTP_RETRY_TITLE: &str = "FTP password";
 pub const FTP_USERNAME_FIELD: &str = "User name";
 pub const FTP_PASSWORD_FIELD: &str = "Password";

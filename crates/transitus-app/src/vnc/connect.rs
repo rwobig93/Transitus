@@ -433,6 +433,8 @@ pub enum Password<'a> {
 #[derive(Clone, Default)]
 pub struct Stored {
     pub password: Option<Zeroizing<Vec<u8>>>,
+    /// The credential is not a password (a key).
+    pub not_a_password: bool,
     /// The credential links to a source the administrator policy blocks.
     pub blocked: bool,
 }
@@ -440,18 +442,22 @@ pub struct Stored {
 impl Stored {
     fn of(read: transitus_vault::Result<Loaded<VaultEntry>>) -> Self {
         match read {
-            Ok(loaded) => Self {
-                password: match loaded.into_value().kind {
-                    EntryKind::Password(secret) => {
-                        Some(Zeroizing::new(secret.expose_secret().as_bytes().to_vec()))
-                    }
-                    EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => None,
-                },
-                blocked: false,
-            },
+            Ok(loaded) => {
+                let kind = loaded.into_value().kind;
+                Self {
+                    not_a_password: !matches!(kind, EntryKind::Password(_)),
+                    password: match kind {
+                        EntryKind::Password(secret) => {
+                            Some(Zeroizing::new(secret.expose_secret().as_bytes().to_vec()))
+                        }
+                        EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => None,
+                    },
+                    blocked: false,
+                }
+            }
             Err(err) if is_source_blocked(&err) => Self {
-                password: None,
                 blocked: true,
+                ..Self::default()
             },
             Err(
                 VaultError::Locked

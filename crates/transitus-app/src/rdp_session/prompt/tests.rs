@@ -71,10 +71,13 @@ fn the_account_dialog_needs_a_user_name_and_hands_over_the_password_once() {
         },
         String::new(),
         MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        None,
     );
     assert!(matches!(queue.update(Message::Submit), Outcome::None));
     queue.update(Message::Username(r" CORP\alice ".into()));
-    queue.update(Message::Password("hunter2".into()));
+    queue.update(Message::Entry(
+        crate::session::prompt::EntryMessage::Password("hunter2".into()),
+    ));
 
     let Outcome::Connect {
         username, password, ..
@@ -104,6 +107,7 @@ fn the_gateway_account_is_asked_apart_from_the_servers_and_needs_its_own_user_na
         },
         r"CORP\alice".into(),
         MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        None,
     );
     assert!(queue.view().is_some());
     assert!(
@@ -172,11 +176,15 @@ fn a_gateway_certificate_question_says_it_is_the_gateways() {
     assert_eq!(shown.title, strings::RDP_CERT_UNKNOWN_TITLE);
 }
 
-/// The typed password is held in a wiping type and never printed.
+/// The typed password is never printed.
 #[test]
-fn the_typed_password_is_zeroizing_and_never_shows_up_in_debug_output() {
-    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
-    let printed = format!("{:?}", Message::Password("hunter2".into()));
+fn the_typed_password_never_shows_up_in_debug_output() {
+    let printed = format!(
+        "{:?}",
+        Message::Entry(crate::session::prompt::EntryMessage::Password(
+            "hunter2".into()
+        ))
+    );
     assert!(!printed.contains("hunter2"), "{printed}");
 
     let mut queue = PromptQueue::default();
@@ -191,13 +199,19 @@ fn the_typed_password_is_zeroizing_and_never_shows_up_in_debug_output() {
         },
         String::new(),
         MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        None,
     );
-    queue.update(Message::Password("hunter2".into()));
-    let Some(Pending::Account { password, .. }) = queue.items.front() else {
-        panic!("the account dialog is first");
+    queue.update(Message::Username("alice".into()));
+    queue.update(Message::Entry(
+        crate::session::prompt::EntryMessage::Password("hunter2".into()),
+    ));
+    let Some(Pending::Account {
+        entry: Some(entry), ..
+    }) = queue.items.front()
+    else {
+        panic!("the account dialog asks for the password");
     };
-    assert_zeroize_on_drop(password);
-    assert_eq!(password.as_str(), "hunter2");
+    assert!(entry.is_valid(), "the typed password is held by the entry");
 }
 
 /// Smart card sign-in asks for no password and needs no user name.
@@ -215,8 +229,11 @@ fn smart_card_sign_in_connects_without_a_password_or_user_name() {
         },
         String::new(),
         MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        None,
     );
-    queue.update(Message::Password("typed anyway".into()));
+    queue.update(Message::Entry(
+        crate::session::prompt::EntryMessage::Password("typed anyway".into()),
+    ));
     let Outcome::Connect {
         request,
         username,
@@ -257,6 +274,7 @@ fn the_account_dialog_hands_over_the_chosen_monitors() {
             vec![monitor("A", 0), monitor("B", 1920)],
             &RdpMonitorChoice::default(),
         ),
+        None,
     );
     queue.update(Message::Monitors(monitor_picker::Message::OnMonitors(true)));
     for name in ["A", "B"] {
@@ -555,6 +573,7 @@ fn account_queue(needs_password: bool) -> PromptQueue {
         },
         "alice".into(),
         MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        None,
     );
     queue
 }
@@ -612,6 +631,7 @@ fn account_queue_for(tab: Option<TabId>) -> PromptQueue {
         },
         String::new(),
         MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        None,
     );
     queue
 }

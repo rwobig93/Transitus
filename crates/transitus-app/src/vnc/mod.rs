@@ -977,8 +977,14 @@ impl VncSessions {
         };
         let (host, port) = vnc.host_port();
         let title = strings::vnc_password_title(&crate::session::spec::endpoint(host, port));
-        self.prompts
-            .ask_password(tab, generation, title, vnc.password_summary());
+        self.prompts.ask_password(
+            tab,
+            generation,
+            title,
+            vnc.password_summary(),
+            &vnc.password_username(),
+            vnc.vault().map(|vault| vault.as_ref()),
+        );
         focus_prompt()
     }
 
@@ -986,9 +992,23 @@ impl VncSessions {
     fn on_prompt(&mut self, message: prompt::Message, windows: &mut WindowModes) -> Task<Message> {
         self.sync_prompts(windows);
         match self.prompts.update(message) {
-            Outcome::Connect { tab, password } => {
+            Outcome::Connect {
+                tab,
+                username,
+                password,
+            } => {
                 if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
-                    vnc.use_password(password);
+                    vnc.use_login(username, password);
+                }
+                if self.prompts.is_empty() {
+                    Task::none()
+                } else {
+                    focus_prompt()
+                }
+            }
+            Outcome::ConnectSaved { tab, credential } => {
+                if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
+                    vnc.use_saved(credential);
                 }
                 if self.prompts.is_empty() {
                     Task::none()

@@ -28,6 +28,7 @@ use std::time::Instant;
 use iced::Element;
 use iced::widget::{column, row, space, text};
 use transitus_core::logging::Secret;
+use transitus_core::model::CredentialRef;
 use transitus_rdp::channels::webauthn::{OperationKind, PinPurpose};
 use transitus_rdp::{CertificateRole, TrustDecision, TrustProblem, UntrustedCertificate};
 use zeroize::Zeroizing;
@@ -41,6 +42,9 @@ use crate::dialogs::ModalKeys;
 use crate::dialogs::home::DialogOwner;
 use crate::remote_prompt::{
     self, ChangedIdentity, IdentityQuestion, Labels, Presented, Reply, UnknownIdentity,
+};
+use crate::session::prompt::{
+    CredentialEntry, EnteredCredential, EntryCommands, EntryMessage, EntryMethod, SavedCredentials,
 };
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
@@ -116,8 +120,9 @@ enum Pending {
     Account {
         request: Box<AccountRequest>,
         username: String,
-        /// Wiped when the dialog ends.
-        password: Zeroizing<String>,
+        /// The user name, password and Saved choice when the password is asked for; the two fields
+        /// above are used without it.
+        entry: Option<Box<CredentialEntry>>,
         /// A tab or monitors.
         monitors: MonitorPicker,
         gateway: Option<GatewayDraft>,
@@ -144,8 +149,8 @@ enum Pending {
 #[derive(Clone)]
 pub enum Message {
     Username(String),
-    /// The typed password: never printed, see `Debug`.
-    Password(String),
+    /// An edit of the account entry (may hold a secret: never printed, see `Debug`).
+    Entry(EntryMessage),
     GatewayUsername(String),
     /// The typed RD Gateway password: never printed, see `Debug`.
     GatewayPassword(String),
@@ -165,7 +170,7 @@ impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Username(name) => f.debug_tuple("Username").field(name).finish(),
-            Self::Password(_) => f.write_str("Password(<redacted>)"),
+            Self::Entry(edit) => write!(f, "Entry({edit:?})"),
             Self::GatewayUsername(name) => f.debug_tuple("GatewayUsername").field(name).finish(),
             Self::GatewayPassword(_) => f.write_str("GatewayPassword(<redacted>)"),
             Self::Submit => f.write_str("Submit"),
@@ -196,6 +201,13 @@ pub enum Outcome {
         /// The RD Gateway account typed in the dialog, when it asked for one.
         gateway: Option<GatewayAccount>,
         /// Where the desktop goes (`MonitorPicker::setup`) and the choice to remember.
+        monitors: Box<MonitorPicker>,
+    },
+    /// The account dialog was answered with a saved credential of the vault.
+    Saved {
+        request: Box<AccountRequest>,
+        credential: CredentialRef,
+        gateway: Option<GatewayAccount>,
         monitors: Box<MonitorPicker>,
     },
 }
@@ -233,15 +245,30 @@ impl PromptQueue {
         request: AccountRequest,
         username: String,
         monitors: MonitorPicker,
+        saved: Option<SavedCredentials>,
     ) {
         let gateway = request.gateway.as_ref().map(|gateway| GatewayDraft {
             username: gateway.username.clone(),
             password: Zeroizing::new(String::new()),
         });
+        let entry = request.needs_password.then(|| {
+            let mut methods = vec![EntryMethod::Password];
+            if saved.is_some() {
+                methods.push(EntryMethod::Saved);
+            }
+            let mut entry = CredentialEntry::new(&methods)
+                .expect("a password method")
+                .with_username(&username)
+                .allowing_empty_password();
+            if let Some(saved) = saved {
+                entry = entry.with_saved(saved);
+            }
+            Box::new(entry)
+        });
         self.items.push_back(Pending::Account {
             request: Box::new(request),
             username,
-            password: Zeroizing::new(String::new()),
+            entry,
             monitors,
             gateway,
         });
@@ -260,7 +287,14 @@ impl PromptQueue {
     #[cfg(test)]
     pub fn account_username(&self) -> Option<&str> {
         match self.items.front()? {
-            Pending::Account { username, .. } => Some(username),
+            Pending::Account {
+                username, entry, ..
+            } => Some(
+                entry
+                    .as_ref()
+                    .and_then(|entry| entry.username())
+                    .unwrap_or(username),
+            ),
             _ => None,
         }
     }
@@ -408,11 +442,19 @@ impl PromptQueue {
             return Outcome::None;
         };
         match (front, message) {
+            (
+                Pending::Account {
+                    entry: Some(entry), ..
+                },
+                Message::Username(value),
+            ) => entry.update(EntryMessage::Username(value)),
+            (
+                Pending::Account {
+                    entry: Some(entry), ..
+                },
+                Message::Entry(edit),
+            ) => entry.update(edit),
             (Pending::Account { username, .. }, Message::Username(value)) => *username = value,
-            (Pending::Account { password, .. }, Message::Password(value)) => {
-                // The old draft is wiped as it is replaced; the new text moves in unchanged.
-                *password = Zeroizing::new(value);
-            }
             (Pending::Account { monitors, .. }, Message::Monitors(message)) => {
                 monitors.update(message);
             }
@@ -434,27 +476,41 @@ impl PromptQueue {
                 Pending::Account {
                     request,
                     username,
+                    entry,
                     gateway,
                     ..
                 },
                 Message::Submit,
-            ) if !account_complete(request, username, gateway.as_ref()) => {}
+            ) if !account_complete(request, username, entry.as_deref(), gateway.as_ref()) => {}
             (Pending::Account { monitors, .. }, Message::Submit) if !monitors.is_ready() => {}
             (
                 Pending::Account {
                     request,
                     username,
-                    password,
                     monitors,
                     gateway,
+                    entry,
                 },
                 Message::Submit,
             ) => {
                 let request = request.clone();
-                let username = username.trim().to_owned();
-                let password = request
-                    .needs_password
-                    .then(|| Secret::new(std::mem::take(&mut **password)));
+                let (username, password, saved) = match entry.as_mut() {
+                    Some(entry) => match entry.take() {
+                        Some(EnteredCredential::Password {
+                            username,
+                            mut password,
+                        }) => (
+                            username,
+                            Some(Secret::new(std::mem::take(&mut *password))),
+                            None,
+                        ),
+                        Some(EnteredCredential::Saved(credential)) => {
+                            (String::new(), None, Some(credential))
+                        }
+                        Some(EnteredCredential::KeyFile { .. }) | None => return Outcome::None,
+                    },
+                    None => (username.trim().to_owned(), None, None),
+                };
                 let gateway = gateway.as_mut().map(|gateway| {
                     let password = Secret::new(std::mem::take(&mut *gateway.password));
                     GatewayAccount::new(&gateway.username, password)
@@ -462,6 +518,14 @@ impl PromptQueue {
                 let monitors = Box::new(monitors.clone());
                 // Dropping the prompt zeroizes what is left of the drafts.
                 self.items.pop_front();
+                if let Some(credential) = saved {
+                    return Outcome::Saved {
+                        request,
+                        credential,
+                        gateway,
+                        monitors,
+                    };
+                }
                 return Outcome::Connect {
                     request,
                     username,
@@ -566,10 +630,16 @@ impl PromptQueue {
             Pending::Account {
                 request,
                 username,
-                password,
+                entry,
                 monitors,
                 gateway,
-            } => account_view(request, username, password, monitors, gateway.as_ref()),
+            } => account_view(
+                request,
+                username,
+                entry.as_deref(),
+                monitors,
+                gateway.as_ref(),
+            ),
             Pending::Trust { ask } => question(
                 &ask.certificate,
                 ask.sign_in.as_deref(),
@@ -700,44 +770,58 @@ fn pin_view<'a>(ask: &PinAsk, pin: &str) -> Element<'a, Message> {
     .into()
 }
 
-/// Whether the account dialog has what it needs: a user name (unless the smart card signs in)
+/// Whether the account dialog has what it needs: a user name (unless the smart card signs in), or
+/// the entry's choice when it asks for the password,
 /// and the RD Gateway user name when it asks for the gateway account.
 fn account_complete(
     request: &AccountRequest,
     username: &str,
+    entry: Option<&CredentialEntry>,
     gateway: Option<&GatewayDraft>,
 ) -> bool {
-    (request.card_sign_in || !username.trim().is_empty())
-        && gateway.is_none_or(|gateway| !gateway.username.trim().is_empty())
+    entry.map_or(
+        request.card_sign_in || !username.trim().is_empty(),
+        CredentialEntry::is_valid,
+    ) && gateway.is_none_or(|gateway| !gateway.username.trim().is_empty())
 }
 
 fn account_view<'a>(
     request: &'a AccountRequest,
     username: &'a str,
-    password: &'a str,
+    entry: Option<&'a CredentialEntry>,
     monitors: &'a MonitorPicker,
     gateway: Option<&'a GatewayDraft>,
 ) -> Element<'a, Message> {
     let mut content = column![
         WindowHeader::new(strings::RDP_ACCOUNT_TITLE),
         text(strings::rdp_account_intro(&request.target.endpoint())).size(13),
-        style::text_field(strings::RDP_USERNAME_PLACEHOLDER, username)
-            .id(INPUT_ID)
-            .on_input(Message::Username)
-            .on_submit(Message::Submit),
     ]
     .spacing(8);
-    if request.needs_password {
+    if let Some(entry) = entry {
+        content = content.push(entry.view(
+            Message::Entry,
+            EntryCommands {
+                submit: Message::Submit,
+                browse: Message::Cancel,
+                unlock: None,
+                focus_id: INPUT_ID,
+            },
+        ));
+    } else {
         content = content.push(
-            style::text_field(strings::RDP_PASSWORD_PLACEHOLDER, password)
-                .secure(true)
-                .on_input(Message::Password)
+            style::text_field(strings::RDP_USERNAME_PLACEHOLDER, username)
+                .id(INPUT_ID)
+                .on_input(Message::Username)
                 .on_submit(Message::Submit),
         );
-    } else if request.card_sign_in {
-        content = content.push(text(strings::RDP_SMARTCARD_SIGN_IN_ACCOUNT).size(13));
-    } else {
-        content = content.push(text(strings::RDP_PASSWORD_FROM_VAULT).size(13));
+        content = content.push(
+            text(if request.card_sign_in {
+                strings::RDP_SMARTCARD_SIGN_IN_ACCOUNT
+            } else {
+                strings::RDP_PASSWORD_FROM_VAULT
+            })
+            .size(13),
+        );
     }
     if let Some(note) = request.credential_note() {
         content = content.push(text(note).size(13));
@@ -771,7 +855,10 @@ fn account_view<'a>(
                         .on_press(Message::Cancel),
                 )
                 .push(
-                    if username.trim().is_empty() || gateway_missing || !monitors.is_ready() {
+                    if entry.map_or(username.trim().is_empty(), |entry| !entry.is_valid())
+                        || gateway_missing
+                        || !monitors.is_ready()
+                    {
                         submit
                     } else {
                         submit.on_press(Message::Submit)

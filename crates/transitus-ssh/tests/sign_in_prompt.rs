@@ -10,10 +10,12 @@ use std::sync::Arc;
 use common::*;
 use russh::MethodKind;
 use russh::keys::PrivateKey;
+use transitus_core::model::CredentialRef;
 use transitus_ssh::auth::{
     AttemptResult, AuthError, AuthMethodKind, AuthOrder, AuthRegistry, AuthSuccess, NoneMethod,
 };
 use transitus_ssh::client::SshClient;
+use transitus_ssh::credentials::CredentialProvider;
 use transitus_ssh::error::SshError;
 use transitus_ssh::prompt::{AuthPrompter, NoPrompter, PromptKind};
 
@@ -265,4 +267,86 @@ async fn each_authentication_asks_again() {
     }
 
     assert_eq!(prompter.kinds(), [BOTH, BOTH], "nothing carried over");
+}
+
+/// A registry that can read saved credentials from `credentials`.
+fn prompted_with(credentials: Arc<dyn CredentialProvider>) -> AuthRegistry {
+    let mut registry = prompted(order());
+    registry.sign_in_credentials(credentials);
+    registry
+}
+
+#[tokio::test]
+async fn a_saved_password_signs_in_like_a_chosen_password() {
+    let key = ed25519_key();
+    let server = TestServer::start(every_method(&key)).await;
+    let (credentials, credential) = MemoryCredentials::password("hunter2");
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Credential(credential)]);
+
+    let success = sign_in(&server, &prompted_with(credentials), prompter.clone())
+        .await
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    assert_eq!(success.method, AuthMethodKind::Password);
+    assert_eq!(server.log_with("auth:"), ["auth:none", "auth:password"]);
+    assert_eq!(prompter.kinds(), [BOTH], "asked once");
+}
+
+#[tokio::test]
+async fn a_saved_key_signs_in_with_publickey_only() {
+    let key = ed25519_key();
+    let server = TestServer::start(every_method(&key)).await;
+    let (credentials, credential) = MemoryCredentials::key(&key);
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Credential(credential)]);
+
+    let success = sign_in(&server, &prompted_with(credentials), prompter)
+        .await
+        .unwrap_or_else(|err| panic!("{err}; server log: {:?}", server.log()));
+
+    assert_eq!(success.method, AuthMethodKind::PublicKey);
+    let log = server.log_with("auth:");
+    assert!(
+        log.iter()
+            .all(|entry| entry == "auth:none" || entry.starts_with("auth:publickey")),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_saved_credential_that_cannot_be_read_ends_the_sign_in() {
+    let server = TestServer::start(every_method(&ed25519_key())).await;
+    let (credentials, _) = MemoryCredentials::password("hunter2");
+    let prompter =
+        ScriptedPrompter::new(vec![ScriptedResponse::Credential(CredentialRef::random())]);
+
+    let err = sign_in(&server, &prompted_with(credentials), prompter)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(err, SshError::Auth(AuthError::Exhausted { .. })),
+        "{err}"
+    );
+    assert_eq!(
+        server.log_with("auth:"),
+        ["auth:none"],
+        "nothing else was tried"
+    );
+}
+
+#[tokio::test]
+async fn a_saved_credential_without_a_vault_signs_in_with_nothing() {
+    let server = TestServer::start(every_method(&ed25519_key())).await;
+    let prompter =
+        ScriptedPrompter::new(vec![ScriptedResponse::Credential(CredentialRef::random())]);
+
+    let err = sign_in(&server, &prompted(order()), prompter)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(err, SshError::Auth(AuthError::Exhausted { .. })),
+        "{err}"
+    );
+    assert_eq!(server.log_with("auth:"), ["auth:none"]);
 }

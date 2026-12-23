@@ -29,6 +29,8 @@ struct Read {
     username: Option<String>,
     /// The credential links to a source the administrator policy blocks.
     blocked: bool,
+    /// The credential is not a password (a key).
+    not_a_password: bool,
 }
 
 impl Read {
@@ -37,6 +39,7 @@ impl Read {
             Ok(loaded) => {
                 let VaultEntry { kind, username, .. } = loaded.into_value();
                 return Self {
+                    not_a_password: !matches!(kind, EntryKind::Password(_)),
                     password: match kind {
                         EntryKind::Password(password) => Some(Arc::new(password)),
                         EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => None,
@@ -168,6 +171,11 @@ impl VaultPasswords {
 
     pub fn has_server_password(&self) -> bool {
         self.server.password.is_some()
+    }
+
+    /// Whether the server credential was read and is not a password.
+    pub fn server_not_a_password(&self) -> bool {
+        self.server.not_a_password
     }
 
     /// A copy of the server password, for the session to own.

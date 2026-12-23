@@ -799,6 +799,8 @@ pub enum ScriptedResponse {
     Answers(Vec<&'static str>),
     /// A key file (and the passphrase typed with it) chosen at a sign-in prompt.
     KeyFile(PathBuf, Option<&'static str>),
+    /// A saved credential chosen at a sign-in prompt.
+    Credential(CredentialRef),
     Cancel,
     Unavailable,
 }
@@ -837,6 +839,9 @@ impl AuthPrompter for ScriptedPrompter {
                     path,
                     passphrase: passphrase.map(|passphrase| Secret::new(passphrase.to_owned())),
                 })
+            }
+            Some(ScriptedResponse::Credential(credential)) => {
+                PromptResponse::Credential(credential)
             }
             Some(ScriptedResponse::Cancel) => PromptResponse::Cancelled,
             Some(ScriptedResponse::Unavailable) | None => PromptResponse::Unavailable,
@@ -1107,6 +1112,23 @@ impl MemoryCredentials {
         credentials.entries.lock().unwrap().insert(
             credential,
             Arc::new(move || EntryKind::Password(Secret::new(value.to_owned()))),
+        );
+        (credentials, credential)
+    }
+}
+
+impl MemoryCredentials {
+    /// A provider holding the unencrypted key `key`.
+    pub fn key(key: &PrivateKey) -> (Arc<Self>, CredentialRef) {
+        let credentials = Arc::new(Self::default());
+        let credential = CredentialRef::random();
+        let pem = to_openssh(key, None).into_bytes();
+        credentials.entries.lock().unwrap().insert(
+            credential,
+            Arc::new(move || EntryKind::SshKey {
+                private_key: Secret::new(pem.clone()),
+                passphrase: None,
+            }),
         );
         (credentials, credential)
     }

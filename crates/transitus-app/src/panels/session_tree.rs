@@ -222,18 +222,6 @@ pub enum Action {
         protocol: ProfileProtocol,
         credential: Option<EnteredCredential>,
     },
-    /// Connect a quick connect signing in with `credential`, kept in memory for the tab's life.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "sent by the sign-in choice of a quick connect once it exists"
-        )
-    )]
-    QuickConnectWith {
-        quick: QuickConnect,
-        credential: EnteredCredential,
-    },
     /// Entities created, updated or deleted in the store, from the panel's own edits and from
     /// changes by the editor or other processes. The app reports them to the automation API.
     StoreChanged(Vec<Event>),

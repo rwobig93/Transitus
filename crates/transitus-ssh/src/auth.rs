@@ -593,7 +593,9 @@ impl<'s> AuthSession<'s> {
                                 got: answers.len(),
                             });
                         }
-                        PromptResponse::Cancelled | PromptResponse::KeyFile(_) => {
+                        PromptResponse::Cancelled
+                        | PromptResponse::KeyFile(_)
+                        | PromptResponse::Credential(_) => {
                             return Err(AuthError::Cancelled);
                         }
                         PromptResponse::Unavailable if expected == 0 => Vec::new(),
@@ -887,7 +889,9 @@ impl PasswordMethod {
                             got: answers.len(),
                         });
                     }
-                    PromptResponse::Cancelled | PromptResponse::KeyFile(_) => {
+                    PromptResponse::Cancelled
+                    | PromptResponse::KeyFile(_)
+                    | PromptResponse::Credential(_) => {
                         return Err(AuthError::Cancelled);
                     }
                     PromptResponse::Unavailable => {
@@ -1039,6 +1043,8 @@ pub struct AuthRegistry {
     signers: Vec<Arc<dyn SshSigner>>,
     /// See [`prompt_sign_in`](Self::prompt_sign_in).
     sign_in_prompt: bool,
+    /// Reads the vault credential the user picks at the sign-in prompt.
+    sign_in_credentials: Option<Arc<dyn CredentialProvider>>,
     pause: AuthPause,
 }
 
@@ -1051,11 +1057,12 @@ impl AuthRegistry {
             methods: Vec::new(),
             signers: Vec::new(),
             sign_in_prompt: false,
+            sign_in_credentials: None,
             pause: AuthPause::new(),
         }
     }
 
-    /// Asks the user how to sign in ([`PromptKind::SignIn`]: a password or a key file) and
+    /// Asks the user how to sign in ([`PromptKind::SignIn`]: a password, a key file or a saved credential) and
     /// signs in that way only, for a session without a stored credential. The question takes
     /// the `publickey`, `keyboard-interactive` and `password` slots of the order, after the
     /// methods and signers registered for them; it is asked once per authentication, at the
@@ -1063,6 +1070,14 @@ impl AuthRegistry {
     /// partial success.
     pub fn prompt_sign_in(&mut self) -> &mut Self {
         self.sign_in_prompt = true;
+        self
+    }
+
+    /// Lets the sign-in prompt answer with a saved credential ([`PromptResponse::Credential`]),
+    /// read through `provider` like an assigned one: a password signs in as a chosen password
+    /// does, a key through `publickey`.
+    pub fn sign_in_credentials(&mut self, provider: Arc<dyn CredentialProvider>) -> &mut Self {
+        self.sign_in_credentials = Some(provider);
         self
     }
 
@@ -1158,7 +1173,9 @@ impl AuthRegistry {
     fn plan_in(&self, order: &AuthOrder) -> Vec<Arc<dyn AuthMethod>> {
         let mut plan: Vec<Arc<dyn AuthMethod>> = Vec::new();
         // Fresh for every plan, so an answer never carries over to another authentication.
-        let sign_in = self.sign_in_prompt.then(|| PromptedSignIn::new(order));
+        let sign_in = self
+            .sign_in_prompt
+            .then(|| PromptedSignIn::new(order, self.sign_in_credentials.clone()));
         for kind in order.kinds() {
             if *kind == AuthMethodKind::PublicKey && !self.signers.is_empty() {
                 plan.push(Arc::new(PublicKeyMethod::new(self.signers.clone())));

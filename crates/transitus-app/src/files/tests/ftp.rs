@@ -677,3 +677,53 @@ impl FileSessions {
         self.ftp_trust = Some(trust);
     }
 }
+
+/// A vault holding a key-file reference and a password, in that order.
+fn mixed_vault() -> (
+    tempfile::TempDir,
+    Arc<Mutex<Vault>>,
+    CredentialRef,
+    CredentialRef,
+) {
+    let (dir, vault, password) = stored_login();
+    let key = VaultEntry::new(EntryKind::KeyFileRef("/keys/id".into()));
+    vault.lock().expect("vault").put_entry(&key).expect("key");
+    (dir, vault, key.id, password)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_credential_chosen_at_the_sign_in_prompt_signs_in_with_its_login() {
+    let server = FtpServer::start(Options::plain()).await;
+    let (_dir, vault, _key, password) = mixed_vault();
+    let mut rig = ftp_rig(None, &Arc::default());
+    rig.h.sessions.set_vault(vault, None);
+    rig.h.credential_answer = Some(password);
+
+    let tab = rig.open(saved(&server, FtpSecurity::Plain, Some("bob"), None), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert_eq!(rig.h.prompts_answered, 1);
+    assert!(
+        server.log().contains(&format!("USER {USER}")),
+        "the credential's user name replaces the typed one"
+    );
+    assert_eq!(server.count("PASS"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_credential_that_is_not_a_password_fails_the_connect_without_a_login() {
+    let server = FtpServer::start(Options::plain()).await;
+    let (_dir, vault, key, _password) = mixed_vault();
+    let mut rig = ftp_rig(None, &Arc::default());
+    rig.h.sessions.set_vault(vault, None);
+    rig.h.credential_answer = Some(key);
+
+    let tab = rig.open(saved(&server, FtpSecurity::Plain, Some("bob"), None), None);
+
+    assert_eq!(
+        rig.down_reason(tab).await.detail(),
+        strings::FTP_CREDENTIAL_NOT_PASSWORD
+    );
+    assert_eq!(rig.h.auth_asked.len(), 1, "it does not ask again");
+    assert_eq!(server.count("PASS"), 0, "nothing was sent");
+}

@@ -5,7 +5,7 @@
 //! [`PromptKind::SignIn`] question; nothing is tried before it. The answer drives one method:
 //! a password goes to whichever of `password` and `keyboard-interactive` (answering the server's
 //! password question) the plan visits first, or to the other when the server does not offer
-//! that one; a key file goes to `publickey` with that key only. Every other slot then stands
+//! that one; a key file, or a key from the vault, goes to `publickey` with that key only. Every other slot then stands
 //! aside, unless the server accepted the choice as one
 //! step of several (partial success): the slots after it then prompt as usual (the server's own
 //! `keyboard-interactive` questions, a password prompt). One [`PromptedSignIn`] serves one
@@ -14,20 +14,25 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use transitus_core::logging::Secret;
+use transitus_core::model::CredentialRef;
 
 use super::{
     AttemptOutcome, AuthError, AuthMethod, AuthMethodKind, AuthOrder, AuthSession, PasswordMethod,
     PasswordSource, PublicKeyMethod,
 };
 use crate::BoxFuture;
+use crate::credentials::{CredentialError, CredentialProvider};
 use crate::keys::{KeyError, PassphrasePrompt};
 use crate::prompt::{KeyFileAnswer, PromptField, PromptKind, PromptRequest, PromptResponse};
-use crate::signer::{self, LocalKeySigner, SignerError};
+use crate::signer::{self, KeySource, KeySpec, LocalKeySigner, SignerError};
+use transitus_vault::EntryKind;
 
 /// What the user answered at the sign-in prompt, until a method uses it.
 enum Choice {
     Password(Secret<String>),
     KeyFile(KeyFileAnswer),
+    /// A key kept in the vault, read when the key method runs.
+    VaultKey(CredentialRef),
 }
 
 /// What a slot does with the sign-in prompt's answer.
@@ -54,12 +59,17 @@ pub(super) struct PromptedSignIn {
     /// Whichever of `password` and `keyboard-interactive` takes a chosen password when the
     /// server offers both: the one the plan visits first.
     password_slot: AuthMethodKind,
+    /// Reads the credential a user chooses from the vault.
+    credentials: Option<Arc<dyn CredentialProvider>>,
     state: Mutex<State>,
 }
 
 impl PromptedSignIn {
     /// The sign-in of one authentication run in `order`.
-    pub(super) fn new(order: &AuthOrder) -> Arc<Self> {
+    pub(super) fn new(
+        order: &AuthOrder,
+        credentials: Option<Arc<dyn CredentialProvider>>,
+    ) -> Arc<Self> {
         let password_slot = order
             .kinds()
             .iter()
@@ -73,6 +83,7 @@ impl PromptedSignIn {
             .unwrap_or(AuthMethodKind::Password);
         Arc::new(Self {
             password_slot,
+            credentials,
             state: Mutex::default(),
         })
     }
@@ -119,7 +130,7 @@ impl PromptedSignIn {
         kind: AuthMethodKind,
     ) -> Result<Step, AuthError> {
         if !self.state().asked {
-            let choice = ask(session).await;
+            let choice = ask(session, self.credentials.as_deref()).await;
             let mut state = self.state();
             state.asked = true;
             state.choice = choice?;
@@ -128,7 +139,7 @@ impl PromptedSignIn {
         let takes_password = self.takes_password(session, kind);
         let mut state = self.state();
         let serves = match &state.choice {
-            Some(Choice::KeyFile(_)) => kind == AuthMethodKind::PublicKey,
+            Some(Choice::KeyFile(_) | Choice::VaultKey(_)) => kind == AuthMethodKind::PublicKey,
             Some(Choice::Password(_)) => takes_password,
             None => false,
         };
@@ -161,7 +172,10 @@ impl PromptedSignIn {
 }
 
 /// Asks how to sign in; `None` when nobody can answer.
-async fn ask(session: &mut AuthSession<'_>) -> Result<Option<Choice>, AuthError> {
+async fn ask(
+    session: &mut AuthSession<'_>,
+    credentials: Option<&dyn CredentialProvider>,
+) -> Result<Option<Choice>, AuthError> {
     let offered = session.offered_methods();
     let offers = |kind| offered.is_none_or(|offered: &[AuthMethodKind]| offered.contains(&kind));
     let request = PromptRequest {
@@ -189,6 +203,15 @@ async fn ask(session: &mut AuthSession<'_>) -> Result<Option<Choice>, AuthError>
             got: answers.len(),
         }),
         PromptResponse::KeyFile(answer) => Ok(Some(Choice::KeyFile(answer))),
+        PromptResponse::Credential(credential) => {
+            let provider = credentials.ok_or(CredentialError::Vault(
+                "no credential vault is available to this sign-in".into(),
+            ))?;
+            Ok(Some(match provider.resolve(credential).await? {
+                EntryKind::Password(password) => Choice::Password(password),
+                EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => Choice::VaultKey(credential),
+            }))
+        }
         PromptResponse::Cancelled => Err(AuthError::Cancelled),
         PromptResponse::Unavailable => Ok(None),
     }
@@ -233,6 +256,16 @@ impl PromptedMethod {
             (Step::Use(Choice::KeyFile(answer)), AuthMethodKind::PublicKey) => {
                 sign_in_with_key_file(session, answer).await?
             }
+            (Step::Use(Choice::VaultKey(credential)), AuthMethodKind::PublicKey) => {
+                let signer = LocalKeySigner::new(
+                    vec![KeySpec::new(KeySource::Vault(credential))],
+                    self.sign_in.credentials.clone(),
+                );
+                let method = PublicKeyMethod::new(vec![Arc::new(signer)]);
+                let outcome = method.run(session).await;
+                method.finished().await;
+                outcome?
+            }
             (Step::Use(Choice::Password(password)), AuthMethodKind::Password) => {
                 session.try_password(&password).await?
             }
@@ -253,9 +286,11 @@ impl PromptedMethod {
                 reason: "no key is tried without the user choosing it".into(),
             },
             // `step` hands a key file to the `publickey` slot only.
-            (Step::Use(Choice::KeyFile(_)), _) => AttemptOutcome::NotApplicable {
-                reason: "a key file signs in with publickey".into(),
-            },
+            (Step::Use(Choice::KeyFile(_) | Choice::VaultKey(_)), _) => {
+                AttemptOutcome::NotApplicable {
+                    reason: "a key signs in with publickey".into(),
+                }
+            }
             (Step::Skip(reason), _) => AttemptOutcome::NotApplicable {
                 reason: reason.into(),
             },

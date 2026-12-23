@@ -1133,6 +1133,8 @@ pub struct Harness {
     pub certificates_answered: usize,
     /// Answers for the next auth prompts, one field each, used before `password`.
     pub auth_answers: VecDeque<Vec<String>>,
+    /// A saved credential the next auth prompts pick instead of typing, used before `auth_answers`.
+    pub credential_answer: Option<transitus_core::model::CredentialRef>,
     /// Auth prompts answered so far.
     pub prompts_answered: usize,
     /// Every auth prompt request asked so far.
@@ -1173,6 +1175,7 @@ impl Harness {
             certificate_answer: None,
             certificates_answered: 0,
             auth_answers: VecDeque::new(),
+            credential_answer: None,
             prompts_answered: 0,
             auth_asked: Vec::new(),
             certificates_asked: Vec::new(),
@@ -1253,7 +1256,7 @@ impl Harness {
     }
 
     fn answer_prompts(&mut self) {
-        use super::prompt::{EntryMessage, Message as Prompt};
+        use super::prompt::{EntryMessage, EntryMethod, Message as Prompt};
         let mut events = Vec::new();
         if let Some(hub) = &mut self.hub {
             while let Ok(event) = hub.try_recv() {
@@ -1281,19 +1284,33 @@ impl Harness {
         loop {
             match self.sessions.prompts.showing() {
                 Some(Showing::Auth) => {
+                    if let Some(credential) = self.credential_answer.take() {
+                        self.prompt(Prompt::Entry(EntryMessage::Method(EntryMethod::Saved)));
+                        self.prompt(Prompt::Entry(EntryMessage::Saved(credential)));
+                        self.prompt(Prompt::Submit);
+                        self.prompts_answered += 1;
+                        continue;
+                    }
                     let answers = self
                         .auth_answers
                         .pop_front()
                         .or_else(|| self.password.clone().map(|password| vec![password]));
                     match answers {
                         Some(answers) => {
+                            // A sign-in or account prompt takes what is typed through the
+                            // credential entry: the password is the last answer, a user name
+                            // the first of two.
+                            if let [user, .., password] = answers.as_slice() {
+                                self.prompt(Prompt::Entry(EntryMessage::Username(user.clone())));
+                                self.prompt(Prompt::Entry(EntryMessage::Password(
+                                    password.clone(),
+                                )));
+                            } else if let [password] = answers.as_slice() {
+                                self.prompt(Prompt::Entry(EntryMessage::Password(
+                                    password.clone(),
+                                )));
+                            }
                             for (index, answer) in answers.into_iter().enumerate() {
-                                if index == 0 {
-                                    // A sign-in prompt takes its password through the credential entry.
-                                    self.prompt(Prompt::Entry(EntryMessage::Password(
-                                        answer.clone(),
-                                    )));
-                                }
                                 self.prompt(Prompt::Input(index, answer));
                             }
                             self.prompt(Prompt::Submit);

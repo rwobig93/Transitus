@@ -23,6 +23,7 @@ use super::{
     focus_input,
 };
 use crate::keyboard_layout::KeyboardLayoutChoice;
+use crate::session::prompt::SavedCredentials;
 use crate::session::spec::CredentialUsername;
 use crate::strings;
 use crate::window_modes::WindowModes;
@@ -259,7 +260,8 @@ impl RdpSessions {
             .or_else(|| self.usernames.get(&key).cloned())
             .or_else(|| request.target.key.quick_username().map(str::to_owned))
             .unwrap_or_default();
-        self.prompts.ask_account(request, username, monitors);
+        let saved = SavedCredentials::of(self.vault.get().as_deref());
+        self.prompts.ask_account(request, username, monitors, saved);
         Effects::task(focus_input())
     }
 

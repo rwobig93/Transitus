@@ -502,7 +502,9 @@ fn answer_password(vnc: &mut VncSessions, windows: &mut WindowModes, tab: TabId,
         "the dialog asks for the tab's password"
     );
     for message in [
-        prompt::Message::Password(password.to_owned()),
+        prompt::Message::Entry(crate::session::prompt::EntryMessage::Password(
+            password.to_owned(),
+        )),
         prompt::Message::Submit,
     ] {
         let _ = vnc.update(Message::Prompt(message), windows);

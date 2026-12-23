@@ -82,6 +82,7 @@ use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
 use crate::import_export::picker::FileRequest;
 use crate::remote_prompt::Reply;
+use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_check::key_check;
@@ -487,6 +488,8 @@ pub struct PromptQueue {
     forbid_changed_update: bool,
     /// The key files signed in with at sign-in prompts, offered by the next ones.
     key_history: KeyFileHistory,
+    /// The vault the Saved choice of a sign-in prompt lists.
+    vault: VaultSlot,
 }
 
 /// The kind of the dialog on screen; see [`PromptQueue::showing`].
@@ -523,6 +526,11 @@ impl PromptQueue {
     /// Uses `history` (the saved one) for the key files of sign-in prompts.
     pub fn set_key_history(&mut self, history: KeyFileHistory) {
         self.key_history = history;
+    }
+
+    /// Offers the credentials of `vault` at sign-in prompts.
+    pub fn set_vault(&mut self, vault: VaultSlot) {
+        self.vault = vault;
     }
 
     /// The key files signed in with at sign-in prompts.
@@ -594,7 +602,11 @@ impl PromptQueue {
                     .iter()
                     .map(|_| Zeroizing::new(String::new()))
                     .collect();
-                let sign_in = sign_in_method::entry_of(&request, &self.key_history);
+                let sign_in = sign_in_method::entry_of(
+                    &request,
+                    &self.key_history,
+                    self.vault.get().as_deref(),
+                );
                 self.push(Pending::Auth {
                     id,
                     request,
@@ -762,6 +774,7 @@ impl PromptQueue {
                 Pending::Auth {
                     sign_in: Some(entry),
                     reply,
+                    request,
                     ..
                 },
                 Message::Submit,
@@ -779,13 +792,26 @@ impl PromptQueue {
                     reply.send(PromptResponse::KeyFile(KeyFileAnswer { path, passphrase }));
                     (true, Outcome::Nothing)
                 }
-                Some(EnteredCredential::Password { mut password, .. }) => {
+                Some(EnteredCredential::Password {
+                    username,
+                    mut password,
+                }) => {
                     let password = Secret::new(std::mem::take(&mut *password));
-                    reply.send(PromptResponse::Answers(vec![password]));
+                    // The account of a protocol outside SSH answers its user name and password.
+                    let answers = if matches!(request.kind, PromptKind::Account) {
+                        vec![Secret::new(username), password]
+                    } else {
+                        vec![password]
+                    };
+                    reply.send(PromptResponse::Answers(answers));
                     (true, Outcome::Nothing)
                 }
-                // The prompt offers no saved credential, and an invalid entry waits.
-                Some(EnteredCredential::Saved(_)) | None => (false, Outcome::Nothing),
+                Some(EnteredCredential::Saved(credential)) => {
+                    reply.send(PromptResponse::Credential(credential));
+                    (true, Outcome::Nothing)
+                }
+                // An invalid entry waits.
+                None => (false, Outcome::Nothing),
             },
             (Pending::Auth { answers, .. }, Message::Input(index, value)) => {
                 if let Some(answer) = answers.get_mut(index) {

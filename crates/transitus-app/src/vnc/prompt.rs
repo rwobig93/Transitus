@@ -21,10 +21,13 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Mutex;
 
+use iced::Element;
 use iced::widget::{column, row, space, text};
-use iced::{Alignment, Element};
+use transitus_core::model::CredentialRef;
 use transitus_rfb::security::{Fingerprint, PresentedIdentity, TrustDecision, UnverifiedLogin};
+use transitus_vault::Vault;
 use zeroize::Zeroizing;
 
 use crate::dialogs::ModalKeys;
@@ -32,8 +35,10 @@ use crate::dialogs::home::DialogOwner;
 use crate::remote_prompt::{
     self, ChangedIdentity, IdentityQuestion, Labels, Presented, Reply, UnknownIdentity,
 };
+use crate::session::prompt::{
+    CredentialEntry, EnteredCredential, EntryCommands, EntryMessage, EntryMethod, SavedCredentials,
+};
 use crate::strings;
-use crate::style;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
@@ -128,8 +133,9 @@ struct PasswordAsk {
     title: String,
     /// Where the tab stands (why it asks), as its bar says it.
     summary: String,
-    /// Wiped when replaced and when the dialog ends.
-    draft: Zeroizing<String>,
+    /// The typed account or the chosen saved credential; its secrets are wiped when replaced and
+    /// when the dialog ends.
+    entry: CredentialEntry,
 }
 
 enum Pending {
@@ -188,8 +194,8 @@ impl Pending {
 pub enum Message {
     Trust(TrustDecision),
     Login(LoginConsent),
-    /// The typed password: never printed, see `Debug`.
-    Password(String),
+    /// An edit of the account entry (may hold a secret: never printed, see `Debug`).
+    Entry(EntryMessage),
     Submit,
     Cancel,
 }
@@ -199,7 +205,7 @@ impl fmt::Debug for Message {
         match self {
             Self::Trust(decision) => f.debug_tuple("Trust").field(decision).finish(),
             Self::Login(consent) => f.debug_tuple("Login").field(consent).finish(),
-            Self::Password(_) => f.write_str("Password(<redacted>)"),
+            Self::Entry(edit) => write!(f, "Entry({edit:?})"),
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
         }
@@ -211,10 +217,16 @@ pub enum Outcome {
     None,
     /// The question was answered and the next one is now on screen: focus its first control.
     Focus,
-    /// Connect `tab` again with `password` (wiped when dropped).
+    /// Connect `tab` again with `password` (wiped when dropped), as `username` when typed.
     Connect {
         tab: TabId,
+        username: Option<String>,
         password: Zeroizing<Vec<u8>>,
+    },
+    /// Connect `tab` again with the saved `credential` chosen.
+    ConnectSaved {
+        tab: TabId,
+        credential: CredentialRef,
     },
 }
 
@@ -227,6 +239,11 @@ impl fmt::Debug for Outcome {
                 .debug_struct("Connect")
                 .field("tab", tab)
                 .finish_non_exhaustive(),
+            Self::ConnectSaved { tab, credential } => f
+                .debug_struct("ConnectSaved")
+                .field("tab", tab)
+                .field("credential", credential)
+                .finish(),
         }
     }
 }
@@ -299,7 +316,15 @@ impl PromptQueue {
 
     /// Asks for the password of `tab`, whose connection number `generation` ended needing one;
     /// a tab asking already keeps its question (and draft), now for `generation`.
-    pub fn ask_password(&mut self, tab: TabId, generation: u64, title: String, summary: String) {
+    pub fn ask_password(
+        &mut self,
+        tab: TabId,
+        generation: u64,
+        title: String,
+        summary: String,
+        username: &str,
+        vault: Option<&Mutex<Vault>>,
+    ) {
         let asking = self.items.iter_mut().find_map(|item| match item {
             Pending::Password(ask) if ask.tab == tab => Some(ask),
             _ => None,
@@ -309,13 +334,27 @@ impl PromptQueue {
                 ask.generation = generation;
                 ask.summary = summary;
             }
-            None => self.items.push_back(Pending::Password(PasswordAsk {
-                tab,
-                generation,
-                title,
-                summary,
-                draft: Zeroizing::new(String::new()),
-            })),
+            None => {
+                let saved = SavedCredentials::of(vault);
+                let mut methods = vec![EntryMethod::Password];
+                if saved.is_some() {
+                    methods.push(EntryMethod::Saved);
+                }
+                let mut entry = CredentialEntry::new(&methods)
+                    .expect("a password method")
+                    .with_username(username)
+                    .with_optional_username();
+                if let Some(saved) = saved {
+                    entry = entry.with_saved(saved);
+                }
+                self.items.push_back(Pending::Password(PasswordAsk {
+                    tab,
+                    generation,
+                    title,
+                    summary,
+                    entry,
+                }));
+            }
         }
     }
 
@@ -366,17 +405,29 @@ impl PromptQueue {
                 ask.reply.send(LoginConsent::Refuse);
                 self.items.pop_front();
             }
-            (Pending::Password(ask), Message::Password(value)) => {
-                // The old draft is wiped as it is replaced; the new text moves in unchanged.
-                ask.draft = Zeroizing::new(value);
-            }
-            (Pending::Password(ask), Message::Submit) if ask.draft.is_empty() => {}
+            (Pending::Password(ask), Message::Entry(edit)) => ask.entry.update(edit),
             (Pending::Password(ask), Message::Submit) => {
                 let tab = ask.tab;
-                // The bytes move out of the draft without a copy; the empty draft is dropped.
-                let password = Zeroizing::new(std::mem::take(&mut *ask.draft).into_bytes());
+                let outcome = match ask.entry.take() {
+                    Some(EnteredCredential::Password { username, password }) => {
+                        // The bytes move out of the entry without a copy.
+                        let mut password = password;
+                        Outcome::Connect {
+                            tab,
+                            username: (!username.is_empty()).then_some(username),
+                            password: Zeroizing::new(std::mem::take(&mut *password).into_bytes()),
+                        }
+                    }
+                    Some(EnteredCredential::Saved(credential)) => {
+                        Outcome::ConnectSaved { tab, credential }
+                    }
+                    Some(EnteredCredential::KeyFile { .. }) | None => Outcome::None,
+                };
+                if matches!(outcome, Outcome::None) {
+                    return outcome;
+                }
                 self.items.pop_front();
-                return Outcome::Connect { tab, password };
+                return outcome;
             }
             (Pending::Password(_), Message::Cancel) => {
                 // Dropping the question wipes its draft; the tab stays closed with Reconnect.
@@ -468,31 +519,28 @@ fn login_view(ask: &LoginAsk) -> Element<'_, Message> {
 }
 
 fn password_view(ask: &PasswordAsk) -> Element<'_, Message> {
-    let input = style::text_field(strings::VNC_PASSWORD_PLACEHOLDER, &ask.draft)
-        .id(INPUT_ID)
-        .secure(true)
-        .on_input(Message::Password)
-        .on_submit(Message::Submit);
     let connect = ButtonKind::Primary.button(strings::VNC_CONNECT);
     column![
         WindowHeader::new(ask.title.as_str()),
         text(ask.summary.as_str())
             .size(13)
             .style(crate::theme::secondary_text),
-        row![text(strings::VNC_PASSWORD_LABEL), input]
-            .spacing(8)
-            .align_y(Alignment::Center),
+        ask.entry.view(
+            Message::Entry,
+            EntryCommands {
+                submit: Message::Submit,
+                browse: Message::Cancel,
+                unlock: None,
+                focus_id: INPUT_ID,
+            },
+        ),
         ButtonRow::new()
             .push(
                 ButtonKind::Secondary
                     .button(strings::PROMPT_CANCEL)
                     .on_press(Message::Cancel),
             )
-            .push(if ask.draft.is_empty() {
-                connect
-            } else {
-                connect.on_press(Message::Submit)
-            }),
+            .push(connect.on_press_maybe(ask.entry.is_valid().then_some(Message::Submit))),
     ]
     .spacing(10)
     .into()
@@ -672,7 +720,7 @@ mod tests {
         let (second, _rx) = identity(2, None, false);
         queue.ask_identity(first);
         queue.ask_identity(second);
-        queue.ask_password(TabId::test(3), 4, "t".into(), "s".into());
+        queue.ask_password(TabId::test(3), 4, "t".into(), "s".into(), "", None);
 
         drop(rx);
         assert_eq!(
@@ -713,29 +761,35 @@ mod tests {
     #[test]
     fn the_password_connects_its_tab_once_with_the_typed_value_and_is_never_printed() {
         fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
-        let printed = format!("{:?}", Message::Password("hunter2".into()));
+        let printed = format!(
+            "{:?}",
+            Message::Entry(EntryMessage::Password("hunter2".into()))
+        );
         assert!(!printed.contains("hunter2"), "{printed}");
 
         let mut queue = PromptQueue::default();
-        queue.ask_password(TabId::test(5), 1, "t".into(), "s".into());
+        queue.ask_password(TabId::test(5), 1, "t".into(), "s".into(), "", None);
         assert_eq!(queue.front_owner(), Some(DialogOwner::Tab(TabId::test(5))));
         assert!(
             matches!(queue.update(Message::Submit), Outcome::None),
             "nothing typed yet"
         );
-        queue.update(Message::Password("hunter2".into()));
-        let Some(Pending::Password(ask)) = queue.items.front() else {
-            panic!("the password question is first");
-        };
-        assert_zeroize_on_drop(&ask.draft);
+        queue.update(Message::Entry(EntryMessage::Password("hunter2".into())));
+        assert!(matches!(queue.items.front(), Some(Pending::Password(_))));
 
         let outcome = queue.update(Message::Submit);
         let printed = format!("{outcome:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
-        let Outcome::Connect { tab, password } = outcome else {
+        let Outcome::Connect {
+            tab,
+            username,
+            password,
+        } = outcome
+        else {
             panic!("Connect");
         };
         assert_eq!(tab, TabId::test(5));
+        assert_eq!(username, None, "no user name typed");
         assert_zeroize_on_drop(&password);
         assert_eq!(password.as_slice(), b"hunter2");
         assert!(queue.is_empty(), "asked once");
@@ -745,15 +799,15 @@ mod tests {
     #[test]
     fn cancelling_the_password_drops_it_and_a_second_ask_for_the_tab_keeps_one_question() {
         let mut queue = PromptQueue::default();
-        queue.ask_password(TabId::test(5), 1, "t".into(), "first".into());
-        queue.update(Message::Password("typed".into()));
-        queue.ask_password(TabId::test(5), 2, "t".into(), "second".into());
+        queue.ask_password(TabId::test(5), 1, "t".into(), "first".into(), "", None);
+        queue.update(Message::Entry(EntryMessage::Password("typed".into())));
+        queue.ask_password(TabId::test(5), 2, "t".into(), "second".into(), "", None);
         assert_eq!(queue.items.len(), 1);
         let Some(Pending::Password(ask)) = queue.items.front() else {
             panic!("password");
         };
         assert_eq!((ask.generation, ask.summary.as_str()), (2, "second"));
-        assert_eq!(ask.draft.as_str(), "typed", "the draft stays");
+        assert!(ask.entry.is_valid(), "the typed password stays");
 
         assert!(matches!(queue.update(Message::Cancel), Outcome::None));
         assert!(queue.is_empty());
@@ -762,8 +816,8 @@ mod tests {
     #[test]
     fn the_password_question_starts_on_the_field_enter_connects_and_escape_cancels() {
         let mut queue = PromptQueue::default();
-        queue.ask_password(TabId::test(5), 1, "t".into(), "s".into());
-        queue.update(Message::Password("pw".into()));
+        queue.ask_password(TabId::test(5), 1, "t".into(), "s".into(), "", None);
+        queue.update(Message::Entry(EntryMessage::Password("pw".into())));
         let mut ui = Ui::new(queue.view().expect("dialog"));
         ui.focus(INPUT_ID);
         assert_eq!(ui.focused(), Some(Ui::<Message>::named(INPUT_ID)));
@@ -775,6 +829,12 @@ mod tests {
                 None
             )),
             ["Cancel"]
+        );
+        ui.tab();
+        assert_eq!(
+            names(&ui.tap(Named::Enter)),
+            ["Submit"],
+            "the password field"
         );
         ui.tab();
         assert_eq!(names(&ui.tap(Named::Enter)), ["Cancel"]);
@@ -839,6 +899,71 @@ mod tests {
                 "{previous:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_typed_user_name_goes_with_the_password_and_a_blank_one_is_left_out() {
+        for (typed, expected) in [("carol", Some("carol")), ("  ", None)] {
+            let mut queue = PromptQueue::default();
+            queue.ask_password(TabId::test(5), 1, "t".into(), "s".into(), "bob", None);
+            queue.update(Message::Entry(EntryMessage::Username(typed.into())));
+            queue.update(Message::Entry(EntryMessage::Password("pw".into())));
+            let Outcome::Connect {
+                username, password, ..
+            } = queue.update(Message::Submit)
+            else {
+                panic!("Connect");
+            };
+            assert_eq!(username.as_deref(), expected);
+            assert_eq!(password.as_slice(), b"pw");
+        }
+    }
+
+    #[test]
+    fn the_user_name_of_the_tab_fills_the_field_and_a_password_alone_is_enough() {
+        let mut queue = PromptQueue::default();
+        queue.ask_password(TabId::test(5), 1, "t".into(), "s".into(), "", None);
+        queue.update(Message::Entry(EntryMessage::Password("pw".into())));
+        let Outcome::Connect { username, .. } = queue.update(Message::Submit) else {
+            panic!("a password-only server needs no user name");
+        };
+        assert_eq!(username, None);
+
+        queue.ask_password(TabId::test(5), 1, "t".into(), "s".into(), "bob", None);
+        queue.update(Message::Entry(EntryMessage::Password("pw".into())));
+        let Outcome::Connect { username, .. } = queue.update(Message::Submit) else {
+            panic!("Connect");
+        };
+        assert_eq!(username.as_deref(), Some("bob"));
+    }
+
+    #[test]
+    fn a_saved_credential_chosen_at_the_password_question_connects_with_it() {
+        let login = crate::session::test_support::LockedLogin::new(None, "pw");
+        login.answer_at(true, std::time::Instant::now());
+        let vault = login.vault();
+        let mut queue = PromptQueue::default();
+        queue.ask_password(
+            TabId::test(5),
+            1,
+            "t".into(),
+            "s".into(),
+            "",
+            Some(vault.as_ref()),
+        );
+        queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Saved)));
+        assert!(
+            matches!(queue.update(Message::Submit), Outcome::None),
+            "nothing chosen yet"
+        );
+        queue.update(Message::Entry(EntryMessage::Saved(login.id)));
+        let outcome = queue.update(Message::Submit);
+        assert!(
+            matches!(outcome, Outcome::ConnectSaved { tab, credential }
+                if tab == TabId::test(5) && credential == login.id),
+            "{outcome:?}"
+        );
+        assert!(queue.is_empty());
     }
 
     #[test]

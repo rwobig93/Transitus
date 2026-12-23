@@ -445,7 +445,7 @@ async fn a_password_typed_for_a_vnc_tab_does_not_stop_its_reconnect_asking_to_un
         .windows
         .display_tab_mut::<VncTab>(tab)
         .expect("a VNC tab");
-    vnc.use_password(zeroize::Zeroizing::new(b"typed".to_vec()));
+    vnc.use_login(None, zeroize::Zeroizing::new(b"typed".to_vec()));
     assert!(!app.session_lock.is_dialog_open());
 
     let _ = app.update(Message::Vnc(crate::vnc::Message::Reconnect { tab }));

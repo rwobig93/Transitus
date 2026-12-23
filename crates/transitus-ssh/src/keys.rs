@@ -245,7 +245,10 @@ pub async fn load_private_key(
         };
         let passphrase = match prompt.prompter.prompt(&request).await {
             PromptResponse::Answers(mut answers) if answers.len() == 1 => answers.remove(0),
-            PromptResponse::Answers(_) | PromptResponse::KeyFile(_) | PromptResponse::Cancelled => {
+            PromptResponse::Answers(_)
+            | PromptResponse::KeyFile(_)
+            | PromptResponse::Credential(_)
+            | PromptResponse::Cancelled => {
                 return Err(KeyError::Cancelled);
             }
             PromptResponse::Unavailable => return Err(KeyError::PromptUnavailable),

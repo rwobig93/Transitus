@@ -472,6 +472,7 @@ impl Sessions {
         let knock_forbidden = Shared::new(!effective.ssh_port_knocking);
         self.vault.clone_from(&vault);
         self.unlock.clone_from(&unlock);
+        self.prompts.set_vault(vault.clone());
         let env = ConnectEnv {
             data_dir: Some(data_dir.to_owned()),
             verifier: verifier.clone(),
@@ -856,6 +857,7 @@ impl Sessions {
     #[cfg(test)]
     pub fn set_vault(&mut self, vault: Arc<Mutex<Vault>>, unlock: Option<UnlockHub>) {
         self.vault = VaultSlot::filled(vault);
+        self.prompts.set_vault(self.vault.clone());
         self.unlock = unlock;
     }
 

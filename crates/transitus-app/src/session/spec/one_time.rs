@@ -49,6 +49,13 @@ pub struct ConnectOverride {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OneTimeOrigin {
     Saved(SessionId),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a quick connect signs in through the prompts of its session, not a one-time connect"
+        )
+    )]
     Quick(QuickConnect),
 }
 

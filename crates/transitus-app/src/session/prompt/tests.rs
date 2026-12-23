@@ -1365,3 +1365,159 @@ fn sign_in_messages_never_print_what_was_typed() {
         "{printed}"
     );
 }
+
+/// An unlocked vault holding one password credential.
+fn vault_with_password() -> (
+    tempfile::TempDir,
+    Arc<std::sync::Mutex<transitus_vault::Vault>>,
+    transitus_core::model::CredentialRef,
+) {
+    let dir = tempfile::tempdir().expect("vault folder");
+    let kek =
+        transitus_vault::MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");
+    let mut vault = transitus_vault::Vault::create(dir.path(), &kek).expect("vault");
+    let entry = transitus_vault::VaultEntry::new(transitus_vault::EntryKind::Password(
+        Secret::new("hunter2".to_owned()),
+    ));
+    vault.put_entry(&entry).expect("credential");
+    (dir, Arc::new(std::sync::Mutex::new(vault)), entry.id)
+}
+
+fn account_request(user: &str) -> PromptRequest {
+    PromptRequest {
+        kind: PromptKind::Account,
+        username: user.into(),
+        name: "Sign in".into(),
+        instructions: String::new(),
+        fields: vec![
+            PromptField {
+                text: "User name".into(),
+                echo: true,
+            },
+            PromptField {
+                text: "Password".into(),
+                echo: false,
+            },
+        ],
+        ..password_request()
+    }
+}
+
+#[tokio::test]
+async fn a_saved_credential_chosen_at_the_sign_in_prompt_is_its_answer() {
+    let (_dir, vault, id) = vault_with_password();
+    let mut queue = PromptQueue::default();
+    queue.set_vault(VaultSlot::filled(vault));
+    let (asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
+
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Saved)));
+    drop(queue.view().expect("the saved credentials are shown"));
+    queue.update(Message::Submit);
+    assert_eq!(queue.len(), 1, "nothing is chosen yet, so nothing is sent");
+    queue.update(Message::Entry(EntryMessage::Saved(id)));
+    queue.update(Message::Submit);
+
+    let PromptResponse::Credential(chosen) = bounded(asking).await.expect("task") else {
+        panic!("expected the saved credential");
+    };
+    assert_eq!(chosen, id);
+    assert!(queue.is_empty());
+}
+
+#[tokio::test]
+async fn without_a_vault_the_sign_in_prompt_has_no_saved_choice() {
+    let mut queue = PromptQueue::default();
+    let (asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
+
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Saved)));
+    queue.update(Message::Entry(EntryMessage::Password("hunter2".into())));
+    queue.update(Message::Submit);
+
+    let PromptResponse::Answers(answers) = bounded(asking).await.expect("task") else {
+        panic!("the password is still the choice");
+    };
+    assert_eq!(answers[0].expose_secret(), "hunter2");
+}
+
+#[tokio::test]
+async fn the_account_prompt_answers_the_user_name_it_starts_with_and_the_password() {
+    let mut queue = PromptQueue::default();
+    let (asking, _) = ask_sign_in(&mut queue, account_request("bob")).await;
+    drop(queue.view().expect("dialog shown"));
+
+    queue.update(Message::Entry(EntryMessage::Password("pw".into())));
+    queue.update(Message::Submit);
+
+    let PromptResponse::Answers(answers) = bounded(asking).await.expect("task") else {
+        panic!("expected the user name and the password");
+    };
+    let answers: Vec<_> = answers.iter().map(Secret::expose_secret).collect();
+    assert_eq!(answers, ["bob", "pw"]);
+}
+
+#[tokio::test]
+async fn the_account_prompt_takes_an_edited_user_name_and_needs_one() {
+    let mut queue = PromptQueue::default();
+    let (asking, _) = ask_sign_in(&mut queue, account_request("bob")).await;
+
+    queue.update(Message::Entry(EntryMessage::Username("  ".into())));
+    queue.update(Message::Entry(EntryMessage::Password("pw".into())));
+    queue.update(Message::Submit);
+    assert_eq!(queue.len(), 1, "a blank user name waits");
+    queue.update(Message::Entry(EntryMessage::Username(" carol ".into())));
+    queue.update(Message::Submit);
+
+    let PromptResponse::Answers(answers) = bounded(asking).await.expect("task") else {
+        panic!("expected the user name and the password");
+    };
+    assert_eq!(answers[0].expose_secret(), "carol");
+}
+
+#[tokio::test]
+async fn a_saved_credential_chosen_at_the_account_prompt_is_its_answer() {
+    let (_dir, vault, id) = vault_with_password();
+    let mut queue = PromptQueue::default();
+    queue.set_vault(VaultSlot::filled(vault));
+    let (asking, _) = ask_sign_in(&mut queue, account_request("bob")).await;
+
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Saved)));
+    queue.update(Message::Entry(EntryMessage::Saved(id)));
+    queue.update(Message::Submit);
+
+    assert!(matches!(
+        bounded(asking).await.expect("task"),
+        PromptResponse::Credential(chosen) if chosen == id
+    ));
+}
+
+#[test]
+fn the_saved_choice_lists_every_credential_of_an_unlocked_vault_and_hints_while_locked() {
+    let (_dir, vault, password) = vault_with_password();
+    let key =
+        transitus_vault::VaultEntry::new(transitus_vault::EntryKind::KeyFileRef("/keys/id".into()));
+    vault
+        .lock()
+        .expect("vault")
+        .put_entry(&key)
+        .expect("credential");
+
+    assert!(
+        SavedCredentials::of(None).is_none(),
+        "no vault, no saved choice"
+    );
+    let Some(SavedCredentials::Available(names)) = SavedCredentials::of(Some(vault.as_ref()))
+    else {
+        panic!("an unlocked vault lists its credentials");
+    };
+    let ids: Vec<_> = names.iter().map(|name| name.id).collect();
+    assert!(
+        ids.contains(&password) && ids.contains(&key.id),
+        "the kind is sealed, so no credential is filtered out"
+    );
+
+    vault.lock().expect("vault").lock();
+    assert!(matches!(
+        SavedCredentials::of(Some(vault.as_ref())),
+        Some(SavedCredentials::Locked)
+    ));
+}

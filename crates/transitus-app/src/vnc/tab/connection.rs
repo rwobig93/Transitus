@@ -105,6 +105,13 @@ impl VncTab {
     }
 
     pub(super) fn connect_stored(&mut self, stored: &Stored) {
+        if self.chosen_credential && stored.not_a_password {
+            self.close(Some(RfbFailure::message(
+                FailureKind::Transport,
+                strings::VNC_CREDENTIAL_NOT_PASSWORD,
+            )));
+            return;
+        }
         self.source_blocked = stored.blocked;
         let password = stored.password.as_deref().map(Vec::as_slice);
         self.spawn_connection(Password::Stored(password));
@@ -292,9 +299,25 @@ impl VncTab {
         self.connect();
     }
 
-    /// Connects again with `password`, typed into the password dialog. It serves this
-    /// connection (and its own automatic reconnects) only and is wiped when the call returns.
-    pub fn use_password(&mut self, password: Zeroizing<Vec<u8>>) {
+    /// Connects again with the saved `credential` the user chose at the password dialog, for the
+    /// rest of the tab's life.
+    pub fn use_saved(&mut self, credential: transitus_core::model::CredentialRef) {
+        let target = &mut Arc::make_mut(&mut self.recipe).target;
+        target.credential = Some(credential);
+        target.inherited_login = None;
+        self.chosen_credential = true;
+        self.claim_on_connect = true;
+        self.identity_note = None;
+        self.connect_with(None);
+    }
+
+    /// Connects again with `password`, typed into the password dialog, as `username` when one was
+    /// typed. It serves this connection (and its own automatic reconnects) only and is wiped when
+    /// the call returns.
+    pub fn use_login(&mut self, username: Option<String>, password: Zeroizing<Vec<u8>>) {
+        if let Some(username) = username {
+            Arc::make_mut(&mut self.recipe).target.settings.username = Some(username);
+        }
         self.claim_on_connect = true;
         self.identity_note = None;
         self.connect_with(Some(&password));

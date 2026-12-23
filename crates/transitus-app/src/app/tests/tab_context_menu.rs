@@ -464,15 +464,18 @@ async fn a_one_time_connect_changes_and_remembers_nothing_of_the_session() {
     assert!(!format!("{unsaved:?}").contains(SECRET));
 
     let before: Vec<_> = app.sessions.tabs().collect();
-    let _ = app.unlock_or_session_tree_action(session_tree::Action::QuickConnectWith {
-        quick: session_tree::QuickConnect {
+    let _ = app.one_time_connect(OneTimeConnect {
+        origin: OneTimeOrigin::Quick(session_tree::QuickConnect {
             protocol: session_tree::QuickProtocol::Telnet,
             username: None,
             host: "switch".into(),
             port: 23,
             port_typed: true,
+        }),
+        with: ConnectOverride {
+            protocol: None,
+            credential: Some(typed()),
         },
-        credential: typed(),
     });
     let quick = app
         .sessions

@@ -108,7 +108,9 @@ fn connect(rdp: &mut RdpSessions, windows: &mut WindowModes, target: RdpTarget) 
         windows,
     );
     let _ = rdp.update(
-        Message::Prompt(prompt::Message::Password("pw".into())),
+        Message::Prompt(prompt::Message::Entry(
+            crate::session::prompt::EntryMessage::Password("pw".into()),
+        )),
         windows,
     );
     let _ = rdp.update(Message::Prompt(prompt::Message::Submit), windows);
@@ -506,7 +508,7 @@ fn a_redirect_shows_where_the_session_went_until_it_connects_to_the_saved_server
     );
     let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
     for message in [
-        prompt::Message::Password("pw".into()),
+        prompt::Message::Entry(crate::session::prompt::EntryMessage::Password("pw".into())),
         prompt::Message::Submit,
     ] {
         let _ = rdp.update(Message::Prompt(message), &mut windows);
@@ -712,7 +714,7 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     let _ = rdp.ask_account(Ok(target.clone()), None, false);
     for message in [
         prompt::Message::Username("alice".into()),
-        prompt::Message::Password("pw".into()),
+        prompt::Message::Entry(crate::session::prompt::EntryMessage::Password("pw".into())),
         prompt::Message::Monitors(monitor_picker::Message::OnMonitors(true)),
         prompt::Message::Submit,
     ] {
@@ -761,7 +763,7 @@ fn a_multi_monitor_session_opens_a_window_per_monitor_and_ends_with_them() {
     // A reconnect remembers the choice; the session ending closes its windows.
     let _ = rdp.update(Message::Bar(tab, BarAction::Reconnect), &mut windows);
     for message in [
-        prompt::Message::Password("pw".into()),
+        prompt::Message::Entry(crate::session::prompt::EntryMessage::Password("pw".into())),
         prompt::Message::Submit,
     ] {
         let _ = rdp.update(Message::Prompt(message), &mut windows);
@@ -810,7 +812,7 @@ fn the_account_dialog_starts_from_the_saved_monitors_and_a_change_is_for_the_run
     let account = |rdp: &mut RdpSessions, windows: &mut WindowModes, more: Vec<prompt::Message>| {
         for message in [
             prompt::Message::Username("alice".into()),
-            prompt::Message::Password("pw".into()),
+            prompt::Message::Entry(crate::session::prompt::EntryMessage::Password("pw".into())),
         ]
         .into_iter()
         .chain(more)
@@ -889,7 +891,9 @@ fn a_manual_reconnect_asks_for_the_account_again_with_the_user_name_remembered()
     assert!(rdp.has_prompt());
     // Only the password is typed again; the remembered user name is prefilled.
     let _ = rdp.update(
-        Message::Prompt(prompt::Message::Password("pw".into())),
+        Message::Prompt(prompt::Message::Entry(
+            crate::session::prompt::EntryMessage::Password("pw".into()),
+        )),
         &mut windows,
     );
     let _ = rdp.update(Message::Prompt(prompt::Message::Submit), &mut windows);
@@ -915,7 +919,9 @@ fn stored_session(dir: &Path) -> (Session, TypedStore<Session>, RdpSessions) {
 /// Answers the account dialog a reconnect opened (only the password is typed again).
 fn finish_reconnect(rdp: &mut RdpSessions, windows: &mut WindowModes) {
     let _ = rdp.update(
-        Message::Prompt(prompt::Message::Password("pw".into())),
+        Message::Prompt(prompt::Message::Entry(
+            crate::session::prompt::EntryMessage::Password("pw".into()),
+        )),
         windows,
     );
     let _ = rdp.update(Message::Prompt(prompt::Message::Submit), windows);
@@ -1225,7 +1231,9 @@ fn start_saved(
     if let Some(password) = password {
         for message in [
             prompt::Message::Username("alice".into()),
-            prompt::Message::Password(password.into()),
+            prompt::Message::Entry(crate::session::prompt::EntryMessage::Password(
+                password.into(),
+            )),
         ] {
             let _ = rdp.update(Message::Prompt(message), windows);
         }
@@ -1415,7 +1423,7 @@ fn a_policy_forbidding_tls_only_refuses_such_a_session_before_the_account_dialog
     let _ = rdp.ask_account(Ok(target(RdpSecurity::TlsOnly)), None, false);
     for message in [
         prompt::Message::Username("alice".into()),
-        prompt::Message::Password("pw".into()),
+        prompt::Message::Entry(crate::session::prompt::EntryMessage::Password("pw".into())),
         prompt::Message::Submit,
     ] {
         let _ = rdp.update(Message::Prompt(message), &mut windows);
@@ -3057,4 +3065,68 @@ impl RdpSessions {
     pub fn contains(&self, tab: TabId) -> bool {
         self.entries.contains_key(&tab)
     }
+}
+
+/// Opens the account dialog of a saved session without a credential and answers it with `saved`
+/// in the Saved method.
+fn choose_saved(rdp: &mut RdpSessions, windows: &mut WindowModes, saved: CredentialRef) {
+    use crate::session::prompt::{EntryMessage, EntryMethod};
+    let base = local(target(RdpSecurity::Nla));
+    connect_with(rdp, windows, with_credential(&base, None), false);
+    assert!(
+        rdp.prompts
+            .account_request()
+            .is_some_and(|request| request.needs_password),
+        "no credential: the dialog asks for the password"
+    );
+    for message in [
+        prompt::Message::Entry(EntryMessage::Method(EntryMethod::Saved)),
+        prompt::Message::Entry(EntryMessage::Saved(saved)),
+        prompt::Message::Submit,
+    ] {
+        let _ = rdp.update(Message::Prompt(message), windows);
+    }
+}
+
+#[test]
+fn a_saved_credential_chosen_in_the_account_dialog_signs_in_without_typing_anything() {
+    let fixture = VaultFixture::new();
+    let mut rdp = fixture.sessions();
+    let mut windows = windows();
+
+    choose_saved(&mut rdp, &mut windows, fixture.named);
+
+    assert!(!rdp.has_prompt(), "the dialog closed and nothing else asks");
+    let tab = first_tab(&windows);
+    let waiting = rdp.entries[&tab]
+        .waiting
+        .as_ref()
+        .expect("waiting to start");
+    assert_eq!(waiting.username(), "alice");
+}
+
+#[test]
+fn a_saved_credential_that_is_not_a_password_ends_in_a_notice_instead_of_asking_again() {
+    let fixture = VaultFixture::new();
+    let mut rdp = fixture.sessions();
+    let mut windows = windows();
+
+    choose_saved(&mut rdp, &mut windows, fixture.key_file);
+
+    assert!(rdp.prompts.account_request().is_none(), "no second dialog");
+    assert!(rdp.has_prompt(), "a notice says why");
+    assert!(rdp.entries.is_empty(), "nothing connected");
+}
+
+#[test]
+fn a_saved_credential_without_a_user_name_ends_in_a_notice() {
+    let fixture = VaultFixture::new();
+    let mut rdp = fixture.sessions();
+    let mut windows = windows();
+
+    choose_saved(&mut rdp, &mut windows, fixture.bare);
+
+    assert!(rdp.prompts.account_request().is_none());
+    assert!(rdp.has_prompt(), "a notice says why");
+    assert!(rdp.entries.is_empty(), "nothing connected");
 }

@@ -39,6 +39,7 @@ pub mod paths;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -51,7 +52,7 @@ use crate::sftp::EntryKind;
 pub use paths::PathError;
 
 /// How many transfers run at once unless [`TransferQueue::set_max_concurrent`] says otherwise.
-pub const DEFAULT_MAX_CONCURRENT: usize = 2;
+pub const DEFAULT_MAX_CONCURRENT: NonZeroUsize = NonZeroUsize::new(5).unwrap();
 
 /// The wire protocol a job uses; selects the backend that runs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -484,7 +485,8 @@ struct State {
     next_id: u64,
     jobs: Vec<Entry>,
     backends: HashMap<TransferProtocol, Arc<dyn TransferBackend>>,
-    max_concurrent: usize,
+    /// `None` runs every queued job at once.
+    max_concurrent: Option<NonZeroUsize>,
 }
 
 struct Shared {
@@ -530,7 +532,8 @@ impl Shared {
                 ..
             } = &mut *guard;
             let running = jobs.iter().filter(|e| e.job.state.is_active()).count();
-            let mut free = max_concurrent.saturating_sub(running);
+            let mut free =
+                max_concurrent.map_or(usize::MAX, |cap| cap.get().saturating_sub(running));
             for entry in jobs.iter_mut() {
                 if free == 0 {
                     break;
@@ -641,7 +644,7 @@ impl TransferQueue {
                     next_id: 1,
                     jobs: Vec::new(),
                     backends: HashMap::new(),
-                    max_concurrent: DEFAULT_MAX_CONCURRENT,
+                    max_concurrent: Some(DEFAULT_MAX_CONCURRENT),
                 }),
                 changes: watch::channel(0).0,
                 runtime,
@@ -654,6 +657,13 @@ impl TransferQueue {
         Self::new(Handle::current())
     }
 
+    /// This queue with its job cap set to `limit` (`None` for no cap).
+    #[must_use]
+    pub fn with_max_concurrent(self, limit: Option<NonZeroUsize>) -> Self {
+        self.set_max_concurrent(limit);
+        self
+    }
+
     /// Makes `backend` run the jobs of `protocol` (replacing any earlier one; jobs already
     /// running keep theirs).
     pub fn register_backend(&self, protocol: TransferProtocol, backend: Arc<dyn TransferBackend>) {
@@ -661,14 +671,15 @@ impl TransferQueue {
         self.shared.schedule();
     }
 
-    pub fn max_concurrent(&self) -> usize {
+    /// How many jobs may run at once; `None` for no cap.
+    pub fn max_concurrent(&self) -> Option<NonZeroUsize> {
         self.shared.lock().max_concurrent
     }
 
-    /// Sets how many jobs run at once (at least one). Raising it starts queued jobs; lowering
-    /// it lets running jobs finish.
-    pub fn set_max_concurrent(&self, limit: usize) {
-        self.shared.lock().max_concurrent = limit.max(1);
+    /// Sets how many jobs run at once; `None` removes the cap. Raising it starts queued jobs;
+    /// lowering it lets running jobs finish.
+    pub fn set_max_concurrent(&self, limit: Option<NonZeroUsize>) {
+        self.shared.lock().max_concurrent = limit;
         self.shared.schedule();
     }
 

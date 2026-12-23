@@ -233,7 +233,9 @@ impl Inner {
             hub.notice(notice.clone());
         }
         let fs = self.sign_in(report).await?;
-        let queue = queue.unwrap_or_else(TransferQueue::current);
+        let limit = self.config.transfer_overrides().effective().transfer_limit;
+        let queue =
+            queue.unwrap_or_else(|| TransferQueue::current().with_max_concurrent(limit.cap()));
         fs.register_transfers(&queue);
         let lost = fs.lost();
         let warnings = fs

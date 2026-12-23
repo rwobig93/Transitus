@@ -191,7 +191,7 @@ impl SectionId {
             | FieldId::ForwardBinds
             | FieldId::AgentForwarding
             | FieldId::X11 => Self::Forwarding,
-            FieldId::SshTransferMode => Self::FileTransfer,
+            FieldId::SshTransferMode | FieldId::TransferLimit => Self::FileTransfer,
             FieldId::SerialDevice
             | FieldId::SerialBaudRate
             | FieldId::SerialDataBits
@@ -266,6 +266,7 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             Algorithms,
             Kerberos,
             PortKnocking,
+            FileTransfer,
         ],
         ProtocolKind::Rdp => &[
             General,
@@ -298,6 +299,7 @@ pub fn sections(kind: ProtocolKind) -> &'static [SectionId] {
             Scripts,
             Attempts,
             SecurityTransfer,
+            FileTransfer,
         ],
         ProtocolKind::LocalShell => &[General, Appearance, Terminal, Notes, Scripts],
     }

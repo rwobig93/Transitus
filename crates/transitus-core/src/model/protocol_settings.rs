@@ -17,7 +17,7 @@ use crate::model::{
     KnockSequence, Parity, PortForwardSpec, ProfileChoice, ProfileProtocol, ProxyChoice,
     RdpBarPosition, RdpChannelSettings, RdpDriveShare, RdpGatewayChoice, RdpMonitorChoice,
     RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare, SessionLogging, SmartCardKey, Source,
-    SshAuthMethod, StopBits, TabTitle, TransferMode, VncClipboard, VncScaleMode,
+    SshAuthMethod, StopBits, TabTitle, TransferLimit, TransferMode, VncClipboard, VncScaleMode,
     VncSecurityPreference, X11Settings,
 };
 use crate::settings::TypographySettings;
@@ -148,6 +148,22 @@ impl CleartextSettings {
     pub fn builtin() -> Self {
         Self {
             allow_cleartext_credential: false,
+        }
+    }
+}
+
+inheritable! {
+    /// How many transfers an SFTP, SCP or FTP session runs at once, uploads and downloads
+    /// together.
+    pub struct TransferOverrides, TransferSettings, TransferSources {
+        transfer_limit: plain TransferLimit,
+    }
+}
+
+impl TransferSettings {
+    pub fn builtin() -> Self {
+        Self {
+            transfer_limit: TransferLimit::default(),
         }
     }
 }
@@ -639,6 +655,7 @@ over_builtin!(
     LoginOverrides => LoginSettings,
     ConnectThroughOverrides => ConnectThroughSettings,
     CleartextOverrides => CleartextSettings,
+    TransferOverrides => TransferSettings,
     TerminalOverrides => TerminalGroupSettings,
     KeepaliveOverrides => KeepaliveSettings,
     TabTitleOverrides => TabTitleSettings,
@@ -1634,6 +1651,14 @@ mod tests {
             CleartextSettings::builtin()
         );
         assert!(!CleartextSettings::builtin().allow_cleartext_credential);
+        check_group!(
+            TransferOverrides,
+            TransferSettings {
+                transfer_limit: TransferLimit::Unlimited
+            },
+            TransferSettings::builtin()
+        );
+        assert_eq!(TransferSettings::builtin().transfer_limit.count(), Some(5));
     }
 
     fn local(port: u16) -> PortForwardSpec {
@@ -1972,6 +1997,7 @@ attempts = 2
         defs::<VncSettings>();
         defs::<RemoteDesktopUiSettings>();
         defs::<FtpSettings>();
+        defs::<TransferSettings>();
         defs::<ConnectAttemptsOverrides>();
         defs::<ConnectAttemptsSettings>();
     }

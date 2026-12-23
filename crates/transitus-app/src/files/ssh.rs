@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::broadcast;
-use transitus_core::model::{KeepaliveProfile, TransferMode};
+use transitus_core::model::{KeepaliveProfile, TransferLimit, TransferMode};
 use transitus_proto::keepalive::{
     ActivityTracker, KeepaliveHooks, KeepaliveScheduler, ProtocolKeepaliveHook,
 };
@@ -44,6 +44,7 @@ pub struct SshFiles {
     dialer: SshDialer,
     label: &'static str,
     mode: TransferMode,
+    limit: TransferLimit,
 }
 
 impl SshFiles {
@@ -58,10 +59,12 @@ impl SshFiles {
             }
         };
         let dialer = sessions.file_dialer(spec)?;
+        let limit = spec.transfer_limit();
         Ok(Self {
             dialer,
             label,
             mode,
+            limit,
         })
     }
 
@@ -81,10 +84,12 @@ impl FileConnect for SshFiles {
         let keepalive = self.dialer.keepalive().cloned();
         let knock_notice = self.dialer.knock_notice.clone();
         let mode = self.mode;
+        let limit = self.limit;
         Box::pin(async move {
             let client = Arc::new(dial.await?);
             let warnings = connection_warnings(client.negotiated().as_ref(), knock_notice);
-            let queue = queue.unwrap_or_else(TransferQueue::current);
+            let queue =
+                queue.unwrap_or_else(|| TransferQueue::current().with_max_concurrent(limit.cap()));
             let setup = match prepare_transfers(&client, mode, &queue, ScpOptions::default()).await
             {
                 Ok(setup) => setup,

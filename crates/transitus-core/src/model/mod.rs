@@ -28,6 +28,7 @@ mod ssh_config_profile;
 mod ssh_options;
 mod tags;
 mod terminal_settings;
+mod transfer_limit;
 
 pub use crate::tab_title::{TabTitle, TabTitleMode};
 pub use accent::SessionAccent;
@@ -65,7 +66,7 @@ pub use protocol_profile::{
 };
 pub use protocol_settings::{
     CleartextOverrides, CleartextSettings, CleartextSources, RDP_PORT, SSH_PORT, TELNET_PORT,
-    VNC_PORT,
+    TransferOverrides, TransferSettings, TransferSources, VNC_PORT,
 };
 pub use protocol_settings::{
     ConnectAttemptsOverrides, ConnectAttemptsSettings, ConnectAttemptsSources,
@@ -123,6 +124,7 @@ pub use ssh_options::{
 };
 pub use tags::{TagError, Tags};
 pub use terminal_settings::{SessionLogging, TerminalSettings};
+pub use transfer_limit::TransferLimit;
 
 /// Defines a `Copy` newtype wrapping a random [`uuid::Uuid`] with transparent
 /// serde support, used for every opaque entity id and reference in the model

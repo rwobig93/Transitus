@@ -17,7 +17,8 @@ use crate::model::{
     RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides, SerialLineSettings,
     SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
     TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings, TerminalGroupSettings,
-    TerminalOverrides, TypographyOverrides, VncOverrides, VncSettings, id_type,
+    TerminalOverrides, TransferOverrides, TransferSettings, TypographyOverrides, VncOverrides,
+    VncSettings, id_type,
 };
 
 id_type!(
@@ -245,6 +246,7 @@ builtin_overlay! {
     LoginOverrides, LoginSettings;
     ConnectThroughOverrides, ConnectThroughSettings;
     CleartextOverrides, CleartextSettings;
+    TransferOverrides, TransferSettings;
     TerminalOverrides, TerminalGroupSettings;
     KeepaliveOverrides, KeepaliveSettings;
     TabTitleOverrides, TabTitleSettings;
@@ -432,6 +434,7 @@ no_credentials!(
     ConnectAttemptsOverrides,
     SshConnectionOverrides,
     CleartextOverrides,
+    TransferOverrides,
     TerminalOverrides,
     TypographyOverrides,
     KeepaliveOverrides,
@@ -449,6 +452,7 @@ macro_rules! no_checks {
 
 no_checks!(
     CleartextOverrides,
+    TransferOverrides,
     KeepaliveOverrides,
     TerminalOverrides,
     TypographyOverrides,
@@ -698,6 +702,7 @@ protocol_profile! {
         ssh: SshConnectionOverrides,
         ssh_extras: SshExtrasOverrides,
         login: LoginOverrides,
+        transfer: TransferOverrides,
         connect_through: ConnectThroughOverrides,
         terminal: TerminalOverrides,
         typography: TypographyOverrides,
@@ -713,6 +718,7 @@ protocol_profile! {
         connect: ConnectAttemptsOverrides,
         ssh: SshConnectionOverrides,
         login: LoginOverrides,
+        transfer: TransferOverrides,
         connect_through: ConnectThroughOverrides,
         keepalive: KeepaliveOverrides,
         tab_title: TabTitleOverrides,
@@ -726,6 +732,7 @@ protocol_profile! {
         connect: ConnectAttemptsOverrides,
         ssh: SshConnectionOverrides,
         login: LoginOverrides,
+        transfer: TransferOverrides,
         connect_through: ConnectThroughOverrides,
         keepalive: KeepaliveOverrides,
         tab_title: TabTitleOverrides,
@@ -793,6 +800,7 @@ protocol_profile! {
         connect: ConnectAttemptsOverrides,
         ftp: FtpOverrides,
         login: LoginOverrides,
+        transfer: TransferOverrides,
         cleartext: CleartextOverrides,
         connect_through: ConnectThroughOverrides,
         tab_title: TabTitleOverrides,

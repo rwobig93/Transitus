@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
@@ -216,7 +217,7 @@ async fn enqueueing_for_a_protocol_without_a_backend_is_refused() {
 async fn no_more_jobs_run_at_once_than_the_limit_and_they_start_in_order() {
     let script = Arc::new(Script::default());
     let queue = queue_with(&script);
-    queue.set_max_concurrent(2);
+    queue.set_max_concurrent(NonZeroUsize::new(2));
 
     let ids: Vec<_> = (0..4)
         .map(|_| queue.enqueue(upload("block")).unwrap())
@@ -248,18 +249,57 @@ async fn no_more_jobs_run_at_once_than_the_limit_and_they_start_in_order() {
 }
 
 #[tokio::test]
+async fn a_new_queue_runs_five_jobs_at_once() {
+    let script = Arc::new(Script::default());
+    let queue = queue_with(&script);
+    assert_eq!(queue.max_concurrent(), NonZeroUsize::new(5));
+
+    for _ in 0..7 {
+        queue.enqueue(upload("block")).unwrap();
+    }
+    until(|| script.running.load(Ordering::SeqCst) == 5).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    assert_eq!(script.running.load(Ordering::SeqCst), 5);
+    let queued = queue
+        .snapshot()
+        .into_iter()
+        .filter(|job| job.state == TransferState::Queued)
+        .count();
+    assert_eq!(queued, 2);
+}
+
+#[tokio::test]
+async fn an_unlimited_queue_runs_every_job_at_once_and_a_cap_set_later_holds_new_ones_back() {
+    let script = Arc::new(Script::default());
+    let queue = queue_with(&script);
+    queue.set_max_concurrent(None);
+    assert_eq!(queue.max_concurrent(), None);
+
+    for _ in 0..12 {
+        queue.enqueue(upload("block")).unwrap();
+    }
+    until(|| script.running.load(Ordering::SeqCst) == 12).await;
+
+    queue.set_max_concurrent(NonZeroUsize::new(3));
+    let late = queue.enqueue(upload("block")).unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(queue.job(late).unwrap().state, TransferState::Queued);
+}
+
+#[tokio::test]
 async fn raising_the_limit_starts_waiting_jobs() {
     let script = Arc::new(Script::default());
     let queue = queue_with(&script);
-    queue.set_max_concurrent(1);
+    queue.set_max_concurrent(NonZeroUsize::new(1));
     let first = queue.enqueue(upload("block")).unwrap();
     let second = queue.enqueue(upload("block")).unwrap();
     until(|| script.running.load(Ordering::SeqCst) == 1).await;
     assert_eq!(queue.job(second).unwrap().state, TransferState::Queued);
 
-    queue.set_max_concurrent(0);
-    assert_eq!(queue.max_concurrent(), 1, "the limit is at least one");
-    queue.set_max_concurrent(2);
+    queue.set_max_concurrent(NonZeroUsize::new(1));
+    assert_eq!(queue.max_concurrent(), NonZeroUsize::new(1));
+    queue.set_max_concurrent(NonZeroUsize::new(2));
     until(|| script.running.load(Ordering::SeqCst) == 2).await;
 
     queue.cancel(first);
@@ -307,7 +347,7 @@ async fn changes_can_be_awaited_without_polling() {
 async fn cancelling_a_queued_job_never_starts_it() {
     let script = Arc::new(Script::default());
     let queue = queue_with(&script);
-    queue.set_max_concurrent(1);
+    queue.set_max_concurrent(NonZeroUsize::new(1));
     let running = queue.enqueue(upload("block")).unwrap();
     let queued = queue.enqueue(upload("never-runs")).unwrap();
     until(|| script.running.load(Ordering::SeqCst) == 1).await;
@@ -350,7 +390,7 @@ async fn cancelling_a_running_job_stops_its_backend() {
 async fn a_failing_backend_fails_the_job_with_its_reason_and_the_queue_moves_on() {
     let script = Arc::new(Script::default());
     let queue = queue_with(&script);
-    queue.set_max_concurrent(1);
+    queue.set_max_concurrent(NonZeroUsize::new(1));
     let bad = queue.enqueue(upload("fail")).unwrap();
     let good = queue.enqueue(upload("ok")).unwrap();
 
@@ -483,7 +523,7 @@ async fn a_resume_keeps_the_bytes_in_place_and_a_plain_retry_starts_from_zero() 
 
     // A running blocker holds the queue, so the requeued jobs can be looked at before they
     // run again.
-    queue.set_max_concurrent(1);
+    queue.set_max_concurrent(NonZeroUsize::new(1));
     let blocker = queue.enqueue(upload("block")).unwrap();
     until(|| queue.job(blocker).is_some_and(|j| j.state.is_active())).await;
     assert!(queue.retry_with(late, ConflictPolicy::Resume));
@@ -532,7 +572,7 @@ async fn finished_jobs_can_be_removed_but_unfinished_ones_cannot() {
 async fn cancel_all_stops_running_and_queued_jobs() {
     let script = Arc::new(Script::default());
     let queue = queue_with(&script);
-    queue.set_max_concurrent(1);
+    queue.set_max_concurrent(NonZeroUsize::new(1));
     let ids: Vec<_> = (0..3)
         .map(|_| queue.enqueue(upload("block")).unwrap())
         .collect();

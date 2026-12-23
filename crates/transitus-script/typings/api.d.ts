@@ -367,6 +367,8 @@ export interface EffectiveSettings {
 	telnet?: TelnetSettings | null;
 	/** The color and highlight profiles, logging and the terminal behaviour. */
 	terminal?: TerminalGroupSettings | null;
+	/** How many file transfers run at once (`transfer_limit`: a count from 1 to 64, or `"unlimited"`) for SSH, SFTP, SCP and FTP sessions. */
+	transfer?: TransferSettings | null;
 	/** The terminal font, spacing and bold options. */
 	typography?: TypographyGroupSettings | null;
 	vnc?: VncSettings | null;
@@ -618,6 +620,7 @@ export interface FtpProtocolProfile {
 	tab_title?: TabTitleOverrides;
 	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
 	tags?: string[];
+	transfer?: TransferOverrides;
 }
 
 /** How an FTP session protects its connections. */
@@ -648,6 +651,8 @@ export interface FtpSessionConfig {
 	proxy?: ProxyChoice | null;
 	/** How the connections are protected; absent inherits (explicit TLS). */
 	security?: FtpSecurity | null;
+	/** Transfers that run at once, uploads and downloads together; absent inherits (5). */
+	transfer_limit?: TransferLimit | null;
 	/** The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none". */
 	username?: string | null;
 }
@@ -962,14 +967,14 @@ export type NewProfile =
 	| { bindings: KeyBinding[]; id?: string; kind: "key_mapping"; name: string; schema_version?: number }
 	| { allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id?: string; kex: string[]; kind: "ssh_config"; macs: string[]; name: string; schema_version?: number }
 	| { buttons: Button[]; id?: string; kind: "button_bar"; name: string; schema_version?: number }
-	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
-	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_sftp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
-	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_scp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; transfer?: TransferOverrides; typography?: TypographyOverrides }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_sftp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[]; transfer?: TransferOverrides }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_scp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[]; transfer?: TransferOverrides }
 	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_telnet"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; telnet?: TelnetOverrides; terminal?: TerminalOverrides; typography?: TypographyOverrides }
 	| { id?: string; kind: "protocol_serial"; login?: LoginOverrides; name: string; schema_version?: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
 	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_rdp"; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[] }
 	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_vnc"; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; vnc?: VncOverrides }
-	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; transfer?: TransferOverrides }
 	| { id?: string; kind: "protocol_local_shell"; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides };
 
 /** Parameters of a method that takes none. */
@@ -1002,14 +1007,14 @@ export type Profile =
 	| { kind: "key_mapping"; bindings: KeyBinding[]; id: string; name: string; schema_version: number }
 	| { kind: "ssh_config"; allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id: string; kex: string[]; macs: string[]; name: string; schema_version: number }
 	| { kind: "button_bar"; buttons: Button[]; id: string; name: string; schema_version: number }
-	| { kind: "protocol_ssh"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
-	| { kind: "protocol_sftp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
-	| { kind: "protocol_scp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { kind: "protocol_ssh"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; transfer?: TransferOverrides; typography?: TypographyOverrides }
+	| { kind: "protocol_sftp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[]; transfer?: TransferOverrides }
+	| { kind: "protocol_scp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[]; transfer?: TransferOverrides }
 	| { kind: "protocol_telnet"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; telnet?: TelnetOverrides; terminal?: TerminalOverrides; typography?: TypographyOverrides }
 	| { kind: "protocol_serial"; id: string; login?: LoginOverrides; name: string; schema_version: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
 	| { kind: "protocol_rdp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[] }
 	| { kind: "protocol_vnc"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; vnc?: VncOverrides }
-	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; transfer?: TransferOverrides }
 	| { kind: "protocol_local_shell"; id: string; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides };
 
 /** What deleting a profile did to the sessions that used it. */
@@ -1079,17 +1084,17 @@ export interface ProfileSummary {
 
 /** Per-protocol session configuration. Every variant but [`Self::LocalShell`] carries a [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are per session; an absent unit inherits. [`Self::LocalShell`] has no port, proxy or credential, and its target is always [`Self::LOCAL_SHELL_TARGET`]. Nothing converts a session by its host: a network session to `localhost` stays the protocol it was saved, loaded or imported as. */
 export type ProtocolConfig =
-	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
+	| { protocol: "Ssh"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_limit?: TransferLimit | null; transfer_mode?: TransferMode | null; username?: string | null }
 	| { protocol: "Telnet"; allow_cleartext_credential?: boolean | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; terminal_type?: string | null }
 	| { protocol: "Serial"; baud_rate?: number | null; credential?: CredentialChoice | null; data_bits?: DataBits | null; flow_control?: FlowControl | null; parity?: Parity | null; port: string; stop_bits?: StopBits | null }
 	| { protocol: "Rdp"; action_bar?: boolean | null; action_bar_position?: RdpBarPosition | null; channels?: RdpChannelOverrides; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; display?: RdpDisplayOverrides; gateway?: RdpGatewayChoice | null; host: string; port?: number | null; proxy?: ProxyChoice | null; security?: RdpSecurity | null }
 	| { protocol: "Vnc"; action_bar?: boolean | null; allow_cleartext_credential?: boolean | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; display?: VncDisplayOverrides; host: string; port?: number | null; proxy?: ProxyChoice | null }
 	/** A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used. */
-	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
+	| { protocol: "Sftp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_limit?: TransferLimit | null; transfer_mode?: TransferMode | null; username?: string | null }
 	/** A file session over legacy SCP, otherwise like [`Self::Sftp`]. */
-	| { protocol: "Scp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_mode?: TransferMode | null; username?: string | null }
+	| { protocol: "Scp"; algorithm_profile?: string | null; auth_method?: SshAuthMethod | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; options?: SshSessionOptions; port?: number | null; proxy?: ProxyChoice | null; transfer_limit?: TransferLimit | null; transfer_mode?: TransferMode | null; username?: string | null }
 	/** A file session over FTP or FTPS. */
-	| { protocol: "Ftp"; allow_cleartext_credential?: boolean | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; passive?: boolean | null; port?: number | null; proxy?: ProxyChoice | null; security?: FtpSecurity | null; username?: string | null }
+	| { protocol: "Ftp"; allow_cleartext_credential?: boolean | null; connect_attempts?: number | null; connect_timeout_secs?: number | null; credential?: CredentialChoice | null; host: string; passive?: boolean | null; port?: number | null; proxy?: ProxyChoice | null; security?: FtpSecurity | null; transfer_limit?: TransferLimit | null; username?: string | null }
 	/** A shell on this computer. */
 	| { protocol: "LocalShell" };
 
@@ -1446,6 +1451,7 @@ export interface ScpProtocolProfile {
 	tab_title?: TabTitleOverrides;
 	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
 	tags?: string[];
+	transfer?: TransferOverrides;
 }
 
 /** The visible screen of a terminal tab as text, one string per row. */
@@ -1692,6 +1698,7 @@ export interface SftpProtocolProfile {
 	tab_title?: TabTitleOverrides;
 	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
 	tags?: string[];
+	transfer?: TransferOverrides;
 }
 
 /** How shell mode tells that the command has finished. */
@@ -1807,6 +1814,7 @@ export interface SshProtocolProfile {
 	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
 	tags?: string[];
 	terminal?: TerminalOverrides;
+	transfer?: TransferOverrides;
 	typography?: TypographyOverrides;
 }
 
@@ -1828,6 +1836,8 @@ export interface SshSessionConfig {
 	port?: number | null;
 	/** The jump host or proxy the session connects through; absent inherits (direct). */
 	proxy?: ProxyChoice | null;
+	/** Transfers that run at once, uploads and downloads together; absent inherits (5). */
+	transfer_limit?: TransferLimit | null;
 	/** File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed. */
 	transfer_mode?: TransferMode | null;
 	/** The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none". */
@@ -2019,6 +2029,8 @@ export interface TextPage {
 	truncated: boolean;
 }
 
+export type TransferLimit = "unlimited" | number;
+
 /** Which protocol carries file transfers for an SSH session. An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP. */
 export type TransferMode =
 	/** SFTP only. A server without the `sftp` subsystem fails instead of falling back. */
@@ -2027,6 +2039,16 @@ export type TransferMode =
 	| "Scp"
 	/** SFTP, and legacy SCP when (and only when) the server refuses the `sftp` subsystem. */
 	| "SftpWithScpFallback";
+
+/** How many transfers an SFTP, SCP or FTP session runs at once, uploads and downloads together. */
+export interface TransferOverrides {
+	transfer_limit?: TransferLimit | null;
+}
+
+/** The resolved values of [`TransferOverrides`]. */
+export interface TransferSettings {
+	transfer_limit: TransferLimit;
+}
 
 /** The resolved values of [`TypographyOverrides`]. */
 export interface TypographyGroupSettings {

@@ -101,6 +101,8 @@ pub enum FieldId {
     SshDelegation,
     SshSmartCardKey,
     SshTransferMode,
+    /// How many file transfers run at once (SSH, SFTP, SCP and FTP).
+    TransferLimit,
     /// The port knock sequence, one unit.
     SshPortKnock,
     /// How long one connect attempt may take (every protocol that dials out).

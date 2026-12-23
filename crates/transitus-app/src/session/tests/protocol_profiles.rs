@@ -14,8 +14,8 @@ use transitus_core::model::{
     PortForwardSpec, ProfileChoice, ProtocolConfig, ProxyChoice, ProxyRef, ScpProtocolProfile,
     SerialProtocolProfile, SerialSessionConfig, Session, SessionId, SftpProtocolProfile,
     SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshProtocolProfile, SshSessionConfig,
-    SshSessionOptions, TelnetProtocolProfile, TelnetSessionConfig, TransferMode, X11Mode,
-    X11Settings,
+    SshSessionOptions, TelnetProtocolProfile, TelnetSessionConfig, TransferLimit, TransferMode,
+    X11Mode, X11Settings,
 };
 use transitus_core::profiles::{ProfileKind, Profiles};
 use transitus_core::settings::{ProxyConfig, ProxyKind, ProxyMode};
@@ -73,6 +73,7 @@ pub(super) fn bare_ssh(name: &str) -> SshSessionConfig {
         proxy: None,
         username: None,
         transfer_mode: None,
+        transfer_limit: None,
         options: SshSessionOptions::default(),
     }
 }
@@ -100,6 +101,7 @@ pub(super) fn bare_ftp(host: &str) -> FtpSessionConfig {
         username: None,
         credential: None,
         passive: None,
+        transfer_limit: None,
         proxy: None,
         allow_cleartext_credential: None,
     }
@@ -290,6 +292,54 @@ fn sftp_and_scp_sessions_inherit_from_their_own_protocol_profiles() {
         (2300, &SshAuthMethod::KeyboardInteractive, None, None),
         "the SFTP profile does not reach an SCP session"
     );
+}
+
+#[test]
+fn the_transfer_limit_is_five_unless_the_session_or_its_profile_says_otherwise() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let limit = |n| TransferLimit::limited(n).expect("in range");
+    let sftp_of = |dir: &Path, own: Option<TransferLimit>| {
+        let mut config = bare_ssh("files");
+        config.transfer_limit = own;
+        spec_of(dir, &saved("files", ProtocolConfig::Sftp(config)))
+    };
+    assert_eq!(sftp_of(dir.path(), None).transfer_limit(), limit(5));
+
+    let mut sftp = SftpProtocolProfile::empty("Files".into());
+    sftp.transfer.transfer_limit = Some(limit(9));
+    store_profile(dir.path(), &sftp, true);
+    let mut ssh = SshProtocolProfile::empty("Lab".into());
+    ssh.transfer.transfer_limit = Some(TransferLimit::Unlimited);
+    store_profile(dir.path(), &ssh, true);
+    let mut ftp = FtpProtocolProfile::empty("Plain".into());
+    ftp.transfer.transfer_limit = Some(limit(2));
+    store_profile(dir.path(), &ftp, true);
+
+    assert_eq!(sftp_of(dir.path(), None).transfer_limit(), limit(9));
+    assert_eq!(
+        sftp_of(dir.path(), Some(limit(64))).transfer_limit(),
+        limit(64),
+        "the session wins over its profile"
+    );
+    let spec = spec_of(
+        dir.path(),
+        &saved("router", ProtocolConfig::Ssh(bare_ssh("router"))),
+    );
+    assert_eq!(spec.transfer_limit(), TransferLimit::Unlimited);
+    let spec = spec_of(
+        dir.path(),
+        &saved("scp", ProtocolConfig::Scp(bare_ssh("scp"))),
+    );
+    assert_eq!(
+        spec.transfer_limit(),
+        limit(5),
+        "the SFTP profile does not reach an SCP session"
+    );
+    let spec = spec_of(
+        dir.path(),
+        &saved("ftp", ProtocolConfig::Ftp(bare_ftp("ftp"))),
+    );
+    assert_eq!(spec.transfer_limit(), limit(2));
 }
 
 #[test]

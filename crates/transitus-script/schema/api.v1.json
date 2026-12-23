@@ -1401,6 +1401,17 @@
           ],
           "description": "The color and highlight profiles, logging and the terminal behaviour."
         },
+        "transfer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransferSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many file transfers run at once (`transfer_limit`: a count from 1 to 64, or\n`\"unlimited\"`) for SSH, SFTP, SCP and FTP sessions."
+        },
         "typography": {
           "anyOf": [
             {
@@ -2321,6 +2332,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "transfer": {
+          "$ref": "#/$defs/TransferOverrides"
         }
       },
       "required": [
@@ -2432,6 +2446,17 @@
             }
           ],
           "description": "How the connections are protected; absent inherits (explicit TLS)."
+        },
+        "transfer_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransferLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Transfers that run at once, uploads and downloads together; absent inherits (5)."
         },
         "username": {
           "description": "The sign-in name; without one the user name of the credential is used. Absent inherits\n(none) and an empty name is \"explicitly none\".",
@@ -3780,6 +3805,9 @@
             "terminal": {
               "$ref": "#/$defs/TerminalOverrides"
             },
+            "transfer": {
+              "$ref": "#/$defs/TransferOverrides"
+            },
             "typography": {
               "$ref": "#/$defs/TypographyOverrides"
             }
@@ -3835,6 +3863,9 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "transfer": {
+              "$ref": "#/$defs/TransferOverrides"
             }
           },
           "required": [
@@ -3888,6 +3919,9 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "transfer": {
+              "$ref": "#/$defs/TransferOverrides"
             }
           },
           "required": [
@@ -4159,6 +4193,9 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "transfer": {
+              "$ref": "#/$defs/TransferOverrides"
             }
           },
           "required": [
@@ -6033,6 +6070,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "transfer": {
+          "$ref": "#/$defs/TransferOverrides"
         }
       },
       "required": [
@@ -6870,6 +6910,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "transfer": {
+          "$ref": "#/$defs/TransferOverrides"
         }
       },
       "required": [
@@ -7279,6 +7322,9 @@
         "terminal": {
           "$ref": "#/$defs/TerminalOverrides"
         },
+        "transfer": {
+          "$ref": "#/$defs/TransferOverrides"
+        },
         "typography": {
           "$ref": "#/$defs/TypographyOverrides"
         }
@@ -7369,6 +7415,17 @@
             }
           ],
           "description": "The jump host or proxy the session connects through; absent inherits (direct)."
+        },
+        "transfer_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransferLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Transfers that run at once, uploads and downloads together; absent inherits (5)."
         },
         "transfer_mode": {
           "anyOf": [
@@ -8027,6 +8084,20 @@
       ],
       "type": "object"
     },
+    "TransferLimit": {
+      "anyOf": [
+        {
+          "const": "unlimited",
+          "type": "string"
+        },
+        {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      ]
+    },
     "TransferMode": {
       "description": "Which protocol carries file transfers for an SSH session. An explicit per-session\nchoice: the client never negotiates between the two on its own, so a server that has no\nSFTP is never quietly switched to legacy SCP.",
       "oneOf": [
@@ -8046,6 +8117,34 @@
           "type": "string"
         }
       ]
+    },
+    "TransferOverrides": {
+      "description": "How many transfers an SFTP, SCP or FTP session runs at once, uploads and downloads\ntogether.",
+      "properties": {
+        "transfer_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransferLimit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "TransferSettings": {
+      "description": "The resolved values of [`TransferOverrides`].",
+      "properties": {
+        "transfer_limit": {
+          "$ref": "#/$defs/TransferLimit"
+        }
+      },
+      "required": [
+        "transfer_limit"
+      ],
+      "type": "object"
     },
     "TypographyGroupSettings": {
       "description": "The resolved values of [`TypographyOverrides`].",

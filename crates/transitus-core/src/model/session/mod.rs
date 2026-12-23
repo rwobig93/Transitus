@@ -5,8 +5,9 @@ use crate::model::{
     ConnectThroughOverrides, ConnectThroughSettings, CredentialChoice, EndpointOverrides,
     FtpSettings, LoginOverrides, LoginSettings, ProfileProtocol, ProtocolProfileId, ProxyChoice,
     RDP_PORT, RdpGateway, RdpGatewayChoice, RdpSettings, SSH_PORT, SerialLineSettings,
-    SessionAccent, SshConnectionSettings, SshExtrasSettings, TELNET_PORT, TelnetSettings, VNC_PORT,
-    VncSettings, credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
+    SessionAccent, SshConnectionSettings, SshExtrasSettings, TELNET_PORT, TelnetSettings,
+    TransferLimit, TransferOverrides, TransferSettings, VNC_PORT, VncSettings,
+    credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
     terminal_settings::TerminalSettings,
 };
 
@@ -147,6 +148,7 @@ impl Session {
             ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
                 let ssh = SshConnectionSettings::builtin();
                 let extras = SshExtrasSettings::builtin();
+                let transfer = TransferSettings::builtin();
                 let options = &mut c.options;
                 if connection {
                     clear_if(&mut c.port, &SSH_PORT);
@@ -157,6 +159,7 @@ impl Session {
                 clear_if(&mut options.smartcard_key, &ssh.smartcard_key);
                 clear_if(&mut options.knock, &ssh.knock);
                 clear_if(&mut c.transfer_mode, &extras.transfer_mode);
+                clear_if(&mut c.transfer_limit, &transfer.transfer_limit);
                 clear_if(&mut options.agent_forwarding, &extras.agent_forwarding);
                 clear_if(&mut options.x11, &extras.x11);
             }
@@ -226,6 +229,10 @@ impl Session {
                 }
                 clear_if(&mut c.security, &ftp.security);
                 clear_if(&mut c.passive, &ftp.passive);
+                clear_if(
+                    &mut c.transfer_limit,
+                    &TransferSettings::builtin().transfer_limit,
+                );
                 clear_if(
                     &mut c.allow_cleartext_credential,
                     &CleartextSettings::builtin().allow_cleartext_credential,
@@ -476,6 +483,29 @@ impl ProtocolConfig {
         Some(CleartextOverrides {
             allow_cleartext_credential,
         })
+    }
+
+    /// The session's own transfer limit unit; only SSH, SFTP, SCP and FTP sessions carry it.
+    pub fn transfer_overrides(&self) -> Option<TransferOverrides> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some(c.transfer_overrides())
+            }
+            ProtocolConfig::Ftp(c) => Some(c.transfer_overrides()),
+            _ => None,
+        }
+    }
+
+    /// The stored transfer limit unit of this protocol config; `None` for protocols without
+    /// file transfers.
+    pub fn transfer_limit_mut(&mut self) -> Option<&mut Option<TransferLimit>> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some(&mut c.transfer_limit)
+            }
+            ProtocolConfig::Ftp(c) => Some(&mut c.transfer_limit),
+            _ => None,
+        }
     }
 
     /// The session's own connect timeout and attempts units; `None` for serial and local shells,
@@ -1102,6 +1132,68 @@ mod tests {
     }
 
     #[test]
+    fn the_transfer_limit_is_unset_in_older_sessions_and_round_trips_through_toml() {
+        let mut value = serde_json::to_value(sample_session()).expect("serialize");
+        assert!(
+            value["protocol"].get("transfer_limit").is_none(),
+            "an unset limit is not written"
+        );
+        let protocol = value["protocol"].as_object_mut().expect("protocol");
+        protocol.remove("transfer_mode");
+        let older: Session = serde_json::from_value(value).expect("an older session loads");
+        assert_eq!(
+            older.protocol.transfer_overrides().unwrap().transfer_limit,
+            None
+        );
+
+        for limit in [
+            TransferLimit::limited(1).unwrap(),
+            TransferLimit::limited(64).unwrap(),
+            TransferLimit::Unlimited,
+        ] {
+            for protocol in [
+                ProtocolConfig::Ssh(SshSessionConfig {
+                    transfer_limit: Some(limit),
+                    ..Default::default()
+                }),
+                ProtocolConfig::Sftp(SshSessionConfig {
+                    transfer_limit: Some(limit),
+                    ..Default::default()
+                }),
+                ProtocolConfig::Ftp(FtpSessionConfig {
+                    transfer_limit: Some(limit),
+                    ..Default::default()
+                }),
+            ] {
+                let mut session = sample_session();
+                session.protocol = protocol;
+                let text = toml::to_string(&session).expect("serialize");
+                let back: Session = toml::from_str(&text).expect("deserialize");
+                assert_eq!(back, session, "{limit:?}");
+                assert_eq!(
+                    back.protocol.transfer_overrides().unwrap().transfer_limit,
+                    Some(limit)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_transfer_limit_outside_one_to_sixty_four_makes_the_session_unreadable() {
+        let mut session = sample_session();
+        let ProtocolConfig::Ssh(config) = &mut session.protocol else {
+            panic!("ssh session");
+        };
+        config.transfer_limit = TransferLimit::limited(3);
+        let text = toml::to_string(&session).expect("serialize");
+        assert!(text.contains("transfer_limit = 3"), "{text}");
+        for bad in ["0", "65", "\"lots\""] {
+            let broken = text.replace("transfer_limit = 3", &format!("transfer_limit = {bad}"));
+            assert!(toml::from_str::<Session>(&broken).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn every_transfer_mode_round_trips_through_toml() {
         for mode in [
             TransferMode::Sftp,
@@ -1380,6 +1472,7 @@ mod tests {
         ssh.credential = Some(CredentialChoice::None);
         ssh.proxy = Some(ProxyChoice::Direct);
         ssh.username = Some(String::new());
+        ssh.transfer_limit = Some(TransferLimit::default());
         ssh.options = SshSessionOptions {
             forwards: Some(Vec::new()),
             agent_forwarding: Some(false),
@@ -1406,6 +1499,7 @@ mod tests {
 
         let ssh = session.protocol.ssh().expect("ssh");
         assert_eq!((ssh.auth_method.clone(), ssh.transfer_mode), (None, None));
+        assert_eq!(ssh.transfer_limit, None, "the baseline of 5 inherits");
         let options = &ssh.options;
         assert_eq!(
             (
@@ -1475,6 +1569,7 @@ mod tests {
                 panic!("ftp");
             };
             assert_eq!((c.port, c.passive), (kept, None), "{security:?} {port}");
+            assert_eq!(c.transfer_limit, None);
         }
     }
 

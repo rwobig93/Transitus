@@ -259,6 +259,7 @@ impl BulkForm {
             | FieldId::ProxyCredential
             | FieldId::ProxyVersion => every(ProtocolKind::is_network),
             FieldId::ConnectTimeout | FieldId::ConnectAttempts => every(ProtocolKind::is_network),
+            FieldId::TransferLimit => every(ProtocolKind::has_transfers),
             FieldId::TerminalKeepalive => every(TerminalForm::has_keepalive),
             FieldId::TerminalColor
             | FieldId::TerminalHighlight

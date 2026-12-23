@@ -27,6 +27,7 @@ fn ssh(name: &str, proxy: Option<ProxyChoice>) -> Session {
             proxy,
             username: None,
             transfer_mode: None,
+            transfer_limit: None,
             options: Default::default(),
         }),
         schema_version: Session::SCHEMA_VERSION,

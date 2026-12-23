@@ -81,6 +81,7 @@ mod state;
 mod store;
 mod tab_title;
 mod tags_tab;
+mod transfer_limit;
 pub use tags_tab::{TAG_LABELS, TagRules};
 mod terminal;
 mod terminal_typography;

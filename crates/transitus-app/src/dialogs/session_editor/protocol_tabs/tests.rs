@@ -1,4 +1,4 @@
-use transitus_core::model::RdpChannelSettings;
+use transitus_core::model::{RdpChannelSettings, TransferLimit};
 
 use super::*;
 
@@ -63,15 +63,16 @@ fn the_sftp_tab_has_the_ssh_connection_rows_without_transfer_mode_and_forwarding
             &fields,
             &EditorContext::default(),
             &forms.ssh,
+            &forms.transfer,
             terminal,
         ))
         .focusables()
         .len()
     };
 
-    // The headers of the Forwarding and File transfer sections, the transfer mode, add forward,
-    // agent forwarding and X11 mode.
-    assert_eq!(stops(false), stops(true) - 2 - 4);
+    // The header of the Forwarding section, the transfer mode, add forward, agent forwarding and
+    // X11 mode; both tabs keep the File transfer section with the transfers at once.
+    assert_eq!(stops(false), stops(true) - 1 - 4);
 }
 
 /// The focusable count and laid-out height of the smart card sign-in row of a form with a
@@ -598,9 +599,9 @@ fn every_transfer_mode_has_its_own_label_and_explanation() {
 
 /// The SSH tab offers Tab: the auth method, the profile, the custom algorithms switch, the
 /// delegation check, the smart card key list, its button and the typed token, key id and key
-/// label, the knock choice, the transfer mode and the forwarding group (add, agent, X11 mode),
-/// each section behind its header; a custom set adds the controls of its four lists, the
-/// compression choice and the legacy check.
+/// label, the knock choice, the transfer mode, the transfers at once and the forwarding group
+/// (add, agent, X11 mode), each section behind its header; a custom set adds the controls of its
+/// four lists, the compression choice and the legacy check.
 #[test]
 fn tab_reaches_the_new_ssh_controls() {
     use crate::dialogs::keys::harness::Ui;
@@ -615,6 +616,7 @@ fn tab_reaches_the_new_ssh_controls() {
             &fields,
             &EditorContext::default(),
             &forms.ssh,
+            &forms.transfer,
             true,
         ))
         .focusables()
@@ -622,7 +624,7 @@ fn tab_reaches_the_new_ssh_controls() {
     };
     let mut forms = ProtocolForms::default();
     let headers = 6;
-    assert_eq!(stops(&forms), headers + 1 + 5 + 2 + 1 + 3 + 3);
+    assert_eq!(stops(&forms), headers + 1 + 5 + 2 + 1 + 3 + 3 + 1);
 
     forms.edit(ProtocolEdit::Ssh(SshEdit::Algorithms(
         AlgorithmsEdit::Custom {
@@ -631,7 +633,10 @@ fn tab_reaches_the_new_ssh_controls() {
         },
     )));
     let lists = forms.ssh.algorithms.list_stops();
-    assert_eq!(stops(&forms), headers + 1 + 5 + 2 + 1 + 3 + 3 + lists + 2);
+    assert_eq!(
+        stops(&forms),
+        headers + 1 + 5 + 2 + 1 + 3 + 3 + 1 + lists + 2
+    );
 }
 
 #[test]
@@ -645,6 +650,7 @@ fn a_credential_makes_the_authentication_row_inactive_until_it_is_cleared() {
             &fields,
             &EditorContext::default(),
             &forms.ssh,
+            &forms.transfer,
             true,
         ))
         .focusables()
@@ -1147,6 +1153,60 @@ fn the_connect_rows_are_on_the_tab_of_every_protocol_that_dials_out_and_of_no_ot
         assert_eq!(with - without, rows + section, "{kind:?}");
         let own = connect_attempts::rows(&fields, &form.protocols().connect, kind);
         assert_eq!(stops(own), rows, "{kind:?}");
+    }
+}
+
+#[test]
+fn the_transfer_limit_is_written_reset_and_kept_off_protocols_without_transfers() {
+    for kind in ProtocolKind::ALL {
+        let mut forms = ProtocolForms::from_config(&blank_config(kind));
+        let mut config = blank_config(kind);
+        forms.edit(ProtocolEdit::Transfer(TransferLimit::Unlimited));
+        forms.apply(&mut config, &FieldPolicy::default());
+        let stored = config
+            .transfer_overrides()
+            .map(|units| units.transfer_limit);
+        if kind.has_transfers() {
+            assert_eq!(stored, Some(Some(TransferLimit::Unlimited)), "{kind:?}");
+        } else {
+            assert_eq!(stored, None, "{kind:?}");
+        }
+
+        let reset = ProtocolEdit::reset(FieldId::TransferLimit).expect("a unit field");
+        forms.edit(reset);
+        forms.apply(&mut config, &FieldPolicy::default());
+        let stored = config
+            .transfer_overrides()
+            .map(|units| units.transfer_limit);
+        assert_eq!(stored.flatten(), None, "{kind:?}");
+
+        let reloaded = ProtocolForms::from_config(&config);
+        assert_eq!(reloaded.transfer.limit.get(), None, "{kind:?}");
+    }
+
+    let mut config = blank_config(ProtocolKind::Ftp);
+    let ProtocolConfig::Ftp(ftp) = &mut config else {
+        panic!("ftp");
+    };
+    ftp.transfer_limit = TransferLimit::limited(12);
+    let forms = ProtocolForms::from_config(&config);
+    assert_eq!(
+        forms.transfer.limit.get(),
+        TransferLimit::limited(12).as_ref()
+    );
+}
+
+#[test]
+fn the_transfer_limit_row_is_one_tab_stop() {
+    use crate::dialogs::keys::harness::Ui;
+
+    for kind in ProtocolKind::ALL {
+        let form = form_of(kind);
+        let fields = FieldView::new(&form, &[]);
+        let row = Ui::new(transfer_limit::row(&fields, &form.protocols().transfer))
+            .focusables()
+            .len();
+        assert_eq!(row, 1, "{kind:?}");
     }
 }
 
@@ -2106,6 +2166,11 @@ fn unit_edits() -> Vec<(ProtocolKind, ProtocolEdit)> {
                 ]
                 .map(|edit| (kind, ProtocolEdit::Connect(edit)))
             }),
+    )
+    .chain(
+        [Ssh, Sftp, Scp, Ftp]
+            .into_iter()
+            .map(|kind| (kind, ProtocolEdit::Transfer(TransferLimit::default()))),
     )
     .collect()
 }

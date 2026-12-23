@@ -116,8 +116,19 @@ pub(super) fn ftp_is_plain(fields: &FieldView<'_>, form: &FtpForm) -> bool {
 }
 
 /// The FTP tab's own section.
-pub(super) fn ftp_view<'a>(fields: &FieldView<'_>, form: &FtpForm) -> Element<'a, Message> {
-    fields.section(SectionId::SecurityTransfer, || ftp_rows(fields, form))
+pub(super) fn ftp_view<'a>(
+    fields: &FieldView<'_>,
+    form: &FtpForm,
+    transfer: &TransferForm,
+) -> Element<'a, Message> {
+    column![
+        fields.section(SectionId::SecurityTransfer, || ftp_rows(fields, form)),
+        fields.section(SectionId::FileTransfer, || transfer_limit::row(
+            fields, transfer
+        )),
+    ]
+    .spacing(ROW_GAP)
+    .into()
 }
 
 fn ftp_rows<'a>(fields: &FieldView<'_>, form: &FtpForm) -> Element<'a, Message> {

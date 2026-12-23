@@ -73,8 +73,8 @@ use transitus_core::model::{
 use transitus_core::model::{
     DataBits, FlowControl, FtpSecurity, FtpSessionConfig, LocalShellConfig, Parity, ProtocolConfig,
     RdpDisplayOverrides, RdpSecurity, RdpSessionConfig, SerialSessionConfig, SshAuthMethod,
-    SshConfigProfileId, SshSessionConfig, StopBits, TelnetSessionConfig, TransferMode,
-    VncDisplayOverrides, VncSessionConfig,
+    SshConfigProfileId, SshSessionConfig, StopBits, TelnetSessionConfig, TransferLimit,
+    TransferMode, VncDisplayOverrides, VncSessionConfig,
 };
 use transitus_display::Monitor;
 
@@ -92,6 +92,7 @@ use super::ssh_algorithms::{self, AlgorithmsEdit, AlgorithmsForm};
 use super::ssh_forwarding::{self, ForwardingEdit, ForwardingForm};
 use super::ssh_smartcard;
 use super::store::EditorContext;
+use super::transfer_limit::{self, TransferForm};
 use super::unit::{Unit, UnitRows, state};
 use crate::rdp_session::monitor_picker;
 use crate::settings_screen::RowState;
@@ -172,6 +173,12 @@ impl ProtocolKind {
     pub const fn uses_ssh(self) -> bool {
         matches!(self, Self::Ssh | Self::Sftp | Self::Scp)
     }
+
+    /// Whether the session transfers files (SSH terminals through their SFTP panel, and the
+    /// file protocols).
+    pub const fn has_transfers(self) -> bool {
+        matches!(self, Self::Ssh | Self::Sftp | Self::Scp | Self::Ftp)
+    }
 }
 
 impl fmt::Display for ProtocolKind {
@@ -184,11 +191,12 @@ impl fmt::Display for ProtocolKind {
 /// takes back to the inherited value through [`ProtocolEdit::Reset`]. The other SSH tab units
 /// (the forwards, X11, the smart card key and the algorithms) keep drafts of their own shape and
 /// reset through `SshForm::reset` too.
-const UNIT_FIELDS: [FieldId; 37] = [
+const UNIT_FIELDS: [FieldId; 38] = [
     FieldId::SshUsername,
     FieldId::SshAuthMethod,
     FieldId::SshDelegation,
     FieldId::SshTransferMode,
+    FieldId::TransferLimit,
     FieldId::AgentForwarding,
     FieldId::TelnetTerminalType,
     FieldId::SerialBaudRate,
@@ -235,6 +243,8 @@ pub enum ProtocolEdit {
     Ftp(FtpEdit),
     /// The connect timeout or attempts of the protocols that dial out.
     Connect(ConnectEdit),
+    /// The transfers at once of the SSH, SFTP, SCP and FTP tabs.
+    Transfer(TransferLimit),
     /// The unit of a row goes back to the value it inherits.
     Reset(FieldId),
 }
@@ -249,6 +259,7 @@ impl ProtocolEdit {
             Self::Rdp(edit) => edit.field(),
             Self::Ftp(edit) => edit.field(),
             Self::Connect(edit) => edit.field(),
+            Self::Transfer(_) => FieldId::TransferLimit,
             Self::Reset(field) => *field,
         }
     }
@@ -273,6 +284,8 @@ pub struct ProtocolForms {
     pub ftp: FtpForm,
     /// The connect timeout and attempts, shared by the protocols that dial out.
     pub connect: ConnectForm,
+    /// The transfers at once, shared by the protocols with file transfers.
+    pub transfer: TransferForm,
 }
 
 impl ProtocolForms {
@@ -286,6 +299,7 @@ impl ProtocolForms {
             || self.vnc.copy_field(field, &from.vnc)
             || self.ftp.copy_field(field, &from.ftp)
             || self.connect.copy_field(field, &from.connect)
+            || self.transfer.copy_field(field, &from.transfer)
     }
 
     /// Drafts for editing `config`: its own protocol's draft holds its values, the others start
@@ -306,12 +320,16 @@ impl ProtocolForms {
         if let Some(units) = config.connect_overrides() {
             forms.connect = ConnectForm::from_units(units.timeout_secs, units.attempts);
         }
+        if let Some(units) = config.transfer_overrides() {
+            forms.transfer = TransferForm::from_stored(units.transfer_limit);
+        }
         forms
     }
 
     pub fn edit(&mut self, edit: ProtocolEdit) {
         match edit {
             ProtocolEdit::Connect(edit) => self.connect.edit(edit),
+            ProtocolEdit::Transfer(limit) => self.transfer.edit(limit),
             ProtocolEdit::Ssh(edit) => self.ssh.edit(edit),
             ProtocolEdit::Telnet(edit) => self.telnet.edit(edit),
             ProtocolEdit::Serial(edit) => self.serial.edit(edit),
@@ -332,6 +350,7 @@ impl ProtocolForms {
         self.vnc.reset(field);
         self.ftp.reset(field);
         self.connect.reset(field);
+        self.transfer.reset(field);
     }
 
     /// Writes the draft of `config`'s protocol into it, leaving every field the tab does not
@@ -351,6 +370,9 @@ impl ProtocolForms {
         }
         if let Some((timeout_secs, attempts)) = config.connect_units_mut() {
             self.connect.apply(timeout_secs, attempts, policy);
+        }
+        if let Some(slot) = config.transfer_limit_mut() {
+            self.transfer.apply(slot, policy);
         }
     }
 
@@ -389,6 +411,7 @@ fn blank_ssh(port: u16) -> SshSessionConfig {
         proxy: None,
         username: None,
         transfer_mode: None,
+        transfer_limit: None,
         options: SshSessionOptions::default(),
     }
 }
@@ -405,6 +428,7 @@ fn blank_ftp(port: u16) -> FtpSessionConfig {
         username: None,
         credential: None,
         passive: None,
+        transfer_limit: None,
         proxy: None,
         allow_cleartext_credential: None,
     }
@@ -500,12 +524,14 @@ fn own_sections<'a>(
 ) -> Element<'a, Message> {
     let forms = form.protocols();
     match form.kind() {
-        ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh, true),
-        ProtocolKind::Sftp | ProtocolKind::Scp => ssh_view(fields, context, &forms.ssh, false),
+        ProtocolKind::Ssh => ssh_view(fields, context, &forms.ssh, &forms.transfer, true),
+        ProtocolKind::Sftp | ProtocolKind::Scp => {
+            ssh_view(fields, context, &forms.ssh, &forms.transfer, false)
+        }
         ProtocolKind::Serial => serial_view(fields, &forms.serial),
         ProtocolKind::Vnc => vnc_view(fields, &forms.vnc),
         ProtocolKind::Rdp => rdp_view(fields, &forms.rdp, context),
-        ProtocolKind::Ftp => ftp_view(fields, &forms.ftp),
+        ProtocolKind::Ftp => ftp_view(fields, &forms.ftp, &forms.transfer),
         // The terminal type, Telnet's own setting, is in the Terminal section of the General tab,
         // and a local shell has no tab of its own settings.
         ProtocolKind::Telnet | ProtocolKind::LocalShell => column![].into(),

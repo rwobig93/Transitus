@@ -26,9 +26,9 @@ use crate::model::{
     SshConnectionOverrides, SshConnectionSettings, SshConnectionSources, SshExtrasOverrides,
     SshExtrasSettings, SshExtrasSources, SshProtocolProfile, TabTitleOverrides, TabTitleSettings,
     TabTitleSources, TelnetOverrides, TelnetProtocolProfile, TelnetSettings, TelnetSources,
-    TerminalGroupSettings, TerminalOverrides, TerminalSources, TypographyGroupSettings,
-    TypographyOverrides, TypographySources, VncOverrides, VncProtocolProfile, VncSettings,
-    VncSources,
+    TerminalGroupSettings, TerminalOverrides, TerminalSources, TransferOverrides, TransferSettings,
+    TransferSources, TypographyGroupSettings, TypographyOverrides, TypographySources, VncOverrides,
+    VncProtocolProfile, VncSettings, VncSources,
 };
 use crate::profiles::protocol::{
     ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind, TagCandidate, TagCredentialPick,
@@ -103,6 +103,7 @@ pub(super) struct Layer {
     pub(super) ssh_extras: SshExtrasOverrides,
     pub(super) login: LoginOverrides,
     pub(super) cleartext: CleartextOverrides,
+    pub(super) transfer: TransferOverrides,
     pub(super) connect_through: ConnectThroughOverrides,
     pub(super) terminal: TerminalOverrides,
     pub(super) typography: TypographyOverrides,
@@ -126,6 +127,7 @@ impl Layer {
             connect: protocol.connect_overrides().unwrap_or_default(),
             login: protocol.login_overrides(),
             cleartext: protocol.cleartext_overrides().unwrap_or_default(),
+            transfer: protocol.transfer_overrides().unwrap_or_default(),
             connect_through: protocol.connect_through_overrides().unwrap_or_default(),
             terminal: TerminalOverrides {
                 color_profile: terminal.color_profile,
@@ -190,6 +192,7 @@ impl Layer {
             ssh_extras: group(e.ssh_extras.as_ref(), SshExtrasOverrides::complete),
             login: group(Some(&e.login), LoginOverrides::complete),
             cleartext: group(e.cleartext.as_ref(), CleartextOverrides::complete),
+            transfer: group(e.transfer.as_ref(), TransferOverrides::complete),
             connect_through: group(
                 e.connect_through.as_ref(),
                 ConnectThroughOverrides::complete,
@@ -257,6 +260,9 @@ impl Layer {
         }
         if let Some(proxy) = session.protocol.proxy_mut() {
             set(proxy, &self.connect_through.connect_through);
+        }
+        if let Some(slot) = session.protocol.transfer_limit_mut() {
+            set(slot, &self.transfer.transfer_limit);
         }
         if let Some((timeout_secs, attempts)) = session.protocol.connect_units_mut() {
             set(timeout_secs, &self.connect.timeout_secs);
@@ -417,6 +423,11 @@ impl ProfileLayer {
     pub fn cleartext(&self) -> &CleartextOverrides {
         &self.layer.cleartext
     }
+
+    /// The transfer limit the profile sets; unset when its protocol has no file transfers.
+    pub fn transfer(&self) -> &TransferOverrides {
+        &self.layer.transfer
+    }
 }
 
 /// Which overlay groups a protocol uses: the groups of its profile kind.
@@ -428,6 +439,7 @@ struct Uses {
     ssh_extras: bool,
     login: bool,
     cleartext: bool,
+    transfer: bool,
     connect_through: bool,
     terminal: bool,
     typography: bool,
@@ -547,11 +559,15 @@ macro_rules! protocol_layers {
 
 protocol_layers! {
     SshProtocolProfile, Ssh {
-        endpoint, connect, ssh, ssh_extras, login, connect_through, terminal, typography, keepalive,
-        tab_title
+        endpoint, connect, ssh, ssh_extras, login, transfer, connect_through, terminal, typography,
+        keepalive, tab_title
     }
-    SftpProtocolProfile, Sftp { endpoint, connect, ssh, login, connect_through, keepalive, tab_title }
-    ScpProtocolProfile, Scp { endpoint, connect, ssh, login, connect_through, keepalive, tab_title }
+    SftpProtocolProfile, Sftp {
+        endpoint, connect, ssh, login, transfer, connect_through, keepalive, tab_title
+    }
+    ScpProtocolProfile, Scp {
+        endpoint, connect, ssh, login, transfer, connect_through, keepalive, tab_title
+    }
     TelnetProtocolProfile, Telnet {
         endpoint, connect, telnet, login, cleartext, connect_through, terminal, typography, keepalive,
         tab_title
@@ -563,7 +579,9 @@ protocol_layers! {
     VncProtocolProfile, Vnc {
         endpoint, connect, vnc, login, cleartext, connect_through, remote_desktop, tab_title
     }
-    FtpProtocolProfile, Ftp { endpoint, connect, ftp, login, cleartext, connect_through, tab_title }
+    FtpProtocolProfile, Ftp {
+        endpoint, connect, ftp, login, transfer, cleartext, connect_through, tab_title
+    }
     LocalShellProtocolProfile, LocalShell { terminal, typography, tab_title }
 }
 
@@ -735,6 +753,7 @@ pub struct Effective<'a> {
     pub ssh_extras: Option<Resolved<SshExtrasSettings, SshExtrasSources>>,
     pub login: Resolved<LoginSettings, LoginSources>,
     pub cleartext: Option<Resolved<CleartextSettings, CleartextSources>>,
+    pub transfer: Option<Resolved<TransferSettings, TransferSources>>,
     pub connect_through: Option<Resolved<ConnectThroughSettings, ConnectThroughSources>>,
     pub terminal: Option<Resolved<TerminalGroupSettings, TerminalSources>>,
     pub typography: Option<Resolved<TypographyGroupSettings, TypographySources>>,
@@ -1174,6 +1193,13 @@ impl ProtocolProfileSet {
                     |l| &l.cleartext,
                     CleartextOverrides::fold,
                     &CleartextSettings::builtin(),
+                )
+            }),
+            transfer: uses.transfer.then(|| {
+                stack.fold(
+                    |l| &l.transfer,
+                    TransferOverrides::fold,
+                    &TransferSettings::builtin(),
                 )
             }),
             connect_through: uses.connect_through.then(|| {

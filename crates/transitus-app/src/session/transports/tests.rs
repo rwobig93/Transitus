@@ -643,6 +643,7 @@ fn direct_target(delegate_credentials: bool) -> SshTarget {
         credential: None,
         algorithm_profile: None,
         transfer_mode: TransferMode::default(),
+        transfer_limit: Default::default(),
         chain: None,
         denied: Vec::new(),
         options: SshOptionSettings {

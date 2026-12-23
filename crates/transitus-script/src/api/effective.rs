@@ -10,7 +10,7 @@ use transitus_core::model::{
     CleartextSettings, ConnectAttemptsSettings, ConnectThroughSettings, CredentialRef,
     EndpointSettings, FtpSettings, KeepaliveSettings, LoginSettings, ProfileProtocol, RdpSettings,
     RemoteDesktopUiSettings, SerialLineSettings, Session, SessionId, Source, SshConnectionSettings,
-    SshExtrasSettings, TabTitleSettings, TelnetSettings, TerminalGroupSettings,
+    SshExtrasSettings, TabTitleSettings, TelnetSettings, TerminalGroupSettings, TransferSettings,
     TypographyGroupSettings, VncSettings,
 };
 use transitus_core::profiles::Effective;
@@ -143,6 +143,10 @@ pub struct EffectiveSettings {
     /// Whether an inherited credential may cross an unencrypted connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleartext: Option<CleartextSettings>,
+    /// How many file transfers run at once (`transfer_limit`: a count from 1 to 64, or
+    /// `"unlimited"`) for SSH, SFTP, SCP and FTP sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferSettings>,
     /// Direct, or the jump host or proxy the session connects through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_through: Option<ConnectThroughSettings>,
@@ -228,6 +232,10 @@ impl EffectiveSession {
             sources_of(e.cleartext.as_ref().map(|r| &r.sources)),
         );
         add(
+            "transfer",
+            sources_of(e.transfer.as_ref().map(|r| &r.sources)),
+        );
+        add(
             "connect_through",
             sources_of(e.connect_through.as_ref().map(|r| &r.sources)),
         );
@@ -260,6 +268,7 @@ impl EffectiveSession {
             ssh_extras: e.ssh_extras.as_ref().map(|r| r.settings.clone()),
             login: e.login.settings.clone(),
             cleartext: e.cleartext.as_ref().map(|r| r.settings.clone()),
+            transfer: e.transfer.as_ref().map(|r| r.settings.clone()),
             connect_through: e.connect_through.as_ref().map(|r| r.settings.clone()),
             terminal: e.terminal.as_ref().map(|r| r.settings.clone()),
             typography: e.typography.as_ref().map(|r| r.settings.clone()),

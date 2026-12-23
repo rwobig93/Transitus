@@ -868,6 +868,7 @@ mod from_v1 {
             algorithm_profile: c.algorithm_profile,
             credential: c.credential.map(CredentialChoice::Use),
             proxy: c.proxy.map(ProxyChoice::Via),
+            transfer_limit: None,
             username: c.username,
             transfer_mode: Some(c.transfer_mode),
             options: options.map_or_else(SshSessionOptions::default, |options| SshSessionOptions {
@@ -978,6 +979,7 @@ mod from_v1 {
                 security: Some(c.security),
                 username: c.username,
                 credential: c.credential.map(CredentialChoice::Use),
+                transfer_limit: None,
                 passive: Some(c.passive),
                 proxy: c.proxy.map(ProxyChoice::Via),
                 allow_cleartext_credential: None,
@@ -1086,6 +1088,7 @@ mod written {
             proxy: None,
             username: None,
             transfer_mode: None,
+            transfer_limit: None,
             options: SshSessionOptions::default(),
         }
     }
@@ -1122,6 +1125,7 @@ mod written {
                 security: None,
                 username: None,
                 credential: None,
+                transfer_limit: None,
                 passive: None,
                 proxy: None,
                 allow_cleartext_credential: None,
@@ -1239,6 +1243,7 @@ mod written {
             for inherited in [
                 "auth_method",
                 "transfer_mode",
+                "transfer_limit",
                 "terminal_type",
                 "baud_rate",
                 "data_bits",

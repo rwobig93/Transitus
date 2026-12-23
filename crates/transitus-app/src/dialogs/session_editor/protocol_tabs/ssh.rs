@@ -268,11 +268,12 @@ pub(super) fn credential_decides_auth(fields: &FieldView<'_>) -> bool {
 }
 
 /// The sections of the SSH tab; without `terminal` (SFTP and SCP sessions) only those of the
-/// connection, no Forwarding or File transfer.
+/// connection and the transfers at once, no Forwarding or transfer mode.
 pub(super) fn ssh_view<'a>(
     fields: &FieldView<'_>,
     context: &EditorContext,
     form: &'a SshForm,
+    transfer: &TransferForm,
     terminal: bool,
 ) -> Element<'a, Message> {
     let ssh = |edit: SshEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(edit)));
@@ -354,13 +355,22 @@ pub(super) fn ssh_view<'a>(
     });
     let mut content = column![authentication, algorithms, kerberos, knocking].spacing(ROW_GAP);
     if terminal {
-        content = content
-            .push(fields.section(SectionId::Forwarding, || {
-                ssh_forwarding::view(fields, context, &form.forwarding)
-            }))
-            .push(fields.section(SectionId::FileTransfer, || ssh_transfer_row(fields, form)));
+        content = content.push(fields.section(SectionId::Forwarding, || {
+            ssh_forwarding::view(fields, context, &form.forwarding)
+        }));
     }
-    content.into()
+    content
+        .push(fields.section(SectionId::FileTransfer, || {
+            let limit = transfer_limit::row(fields, transfer);
+            if terminal {
+                column![ssh_transfer_row(fields, form), limit]
+                    .spacing(ROW_GAP)
+                    .into()
+            } else {
+                limit
+            }
+        }))
+        .into()
 }
 
 /// The authentication method row, fixed while the assigned credential decides it.

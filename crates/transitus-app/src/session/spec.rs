@@ -59,7 +59,8 @@ use transitus_core::model::{
     ProtocolProfileId, ProxyChoice, RdpChannelOverrides, RdpDisplayOverrides, RdpSessionConfig,
     SerialSessionConfig, Session, SessionId, Source, SshAuthMethod, SshConfigProfileId,
     SshForwardingGate, SshOptionSettings, SshSessionConfig, SshSessionOptions, TelnetSessionConfig,
-    TerminalGroupSettings, TerminalSettings, TransferMode, VncDisplayOverrides, VncSessionConfig,
+    TerminalGroupSettings, TerminalSettings, TransferLimit, TransferMode, VncDisplayOverrides,
+    VncSessionConfig,
 };
 use transitus_core::profiles::protocol::{Effective, ProtocolStores};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
@@ -98,6 +99,8 @@ pub struct SshTarget {
     pub algorithm_profile: Option<SshConfigProfileId>,
     /// The protocol the session's file transfers use.
     pub transfer_mode: TransferMode,
+    /// How many transfers run at once, resolved.
+    pub transfer_limit: TransferLimit,
     /// Jump hosts and proxies before the destination; `None` connects directly.
     pub chain: Option<ProxyChain>,
     /// Forwards, agent and X11 forwarding, inline algorithms and Kerberos delegation, resolved;
@@ -218,6 +221,7 @@ impl SshTarget {
             credential,
             algorithm_profile: ssh.algorithm_profile,
             transfer_mode: ssh.extras_settings().transfer_mode,
+            transfer_limit: ssh.transfer_overrides().effective().transfer_limit,
             chain,
             options: ssh.options.effective(),
             forward_policy: ForwardPolicy::LOOPBACK_ONLY,
@@ -369,6 +373,15 @@ impl ConnectSpec {
         match &self.target {
             Target::Ssh(ssh) => ssh.transfer_mode,
             _ => TransferMode::default(),
+        }
+    }
+
+    /// How many transfers of the session run at once, uploads and downloads together.
+    pub fn transfer_limit(&self) -> TransferLimit {
+        match &self.target {
+            Target::Ssh(ssh) => ssh.transfer_limit,
+            Target::Ftp(ftp) => ftp.config.transfer_overrides().effective().transfer_limit,
+            _ => TransferLimit::default(),
         }
     }
 
@@ -864,6 +877,7 @@ impl QuickConnect {
             proxy: None,
             username: self.username.clone(),
             transfer_mode: None,
+            transfer_limit: None,
             options: SshSessionOptions::default(),
         };
         match self.protocol {
@@ -887,6 +901,7 @@ impl QuickConnect {
                 security: None,
                 username: self.username.clone(),
                 credential: None,
+                transfer_limit: None,
                 passive: None,
                 proxy: None,
                 allow_cleartext_credential: None,

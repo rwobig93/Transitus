@@ -522,6 +522,7 @@ impl SftpPanel {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
     use std::path::Path;
     use std::time::Duration;
 
@@ -749,7 +750,7 @@ mod tests {
             .enqueue(TransferRequest::upload(TransferProtocol::Sftp, "a", "/a"))
             .unwrap();
         let waiting = {
-            queue.set_max_concurrent(1);
+            queue.set_max_concurrent(NonZeroUsize::new(1));
             queue
                 .enqueue(TransferRequest::upload(TransferProtocol::Sftp, "b", "/b"))
                 .unwrap()

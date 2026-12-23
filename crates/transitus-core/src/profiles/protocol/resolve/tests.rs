@@ -9,8 +9,8 @@ use crate::model::{
     KeyMappingProfileId, LocalShellConfig, PortForwardSpec, ProfileChoice, ProxyRef,
     RdpBarPosition, RdpGateway, RdpGatewayChoice, RdpScale, RdpSessionConfig, SerialSessionConfig,
     SessionId, SocksVersion, SshAuthMethod, SshConfigProfileId, SshSessionConfig, TabTitle,
-    TabTitleMode, TelnetSessionConfig, TerminalSettings, VncScaleMode, VncSecurityPreference,
-    VncSessionConfig, WordDelimiters,
+    TabTitleMode, TelnetSessionConfig, TerminalSettings, TransferLimit, VncScaleMode,
+    VncSecurityPreference, VncSessionConfig, WordDelimiters,
 };
 use crate::settings::{AdminPolicy, TerminalInputSettings, UserSettings, resolve_settings};
 
@@ -32,6 +32,7 @@ pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session
         credential: None,
         proxy: None,
         username: None,
+        transfer_limit: None,
         transfer_mode: None,
         options: Default::default(),
     };
@@ -91,6 +92,7 @@ pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session
             security: None,
             username: None,
             credential: None,
+            transfer_limit: None,
             passive: None,
             proxy: None,
             allow_cleartext_credential: None,
@@ -150,6 +152,8 @@ enum Unit {
     ConnectTimeout,
     /// The total connect attempts: a unit of the connect group.
     ConnectAttempts,
+    /// How many transfers run at once: the transfer group of the file protocols.
+    TransferLimit,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -169,6 +173,7 @@ enum Value {
     Scale(RdpScale),
     Timeout(u16),
     Attempts(u8),
+    Transfers(TransferLimit),
     VncSecurity(VncSecurityPreference),
     FtpSecurity(FtpSecurity),
     BarPosition(RdpBarPosition),
@@ -176,7 +181,7 @@ enum Value {
 }
 
 impl Unit {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Port,
         Self::Credential,
         Self::UserName,
@@ -191,6 +196,7 @@ impl Unit {
         Self::Gateway,
         Self::ConnectTimeout,
         Self::ConnectAttempts,
+        Self::TransferLimit,
     ];
 
     /// Whether sessions and profiles of `protocol` both carry the unit.
@@ -207,6 +213,7 @@ impl Unit {
                 matches!(protocol, Ssh | Telnet | Serial | LocalShell)
             }
             Self::Forwards => protocol == Ssh,
+            Self::TransferLimit => matches!(protocol, Ssh | Sftp | Scp | Ftp),
             Self::BarPosition | Self::Gateway => protocol == Rdp,
         }
     }
@@ -246,6 +253,9 @@ impl Unit {
             })),
             Self::ConnectTimeout => Value::Timeout(40 + u16::from(n)),
             Self::ConnectAttempts => Value::Attempts(6 + n),
+            Self::TransferLimit => {
+                Value::Transfers(TransferLimit::limited(8 + n).expect("in range"))
+            }
             Self::Plain => match protocol {
                 Ssh | Sftp | Scp => Value::AuthMethod(
                     [
@@ -297,6 +307,7 @@ impl Unit {
             Self::Gateway => Value::Gateway(RdpGatewayChoice::None),
             Self::ConnectTimeout => Value::Timeout(builtin_connect(protocol).timeout_secs),
             Self::ConnectAttempts => Value::Attempts(builtin_connect(protocol).attempts),
+            Self::TransferLimit => Value::Transfers(TransferLimit::default()),
             Self::Plain => match protocol {
                 Ssh | Sftp | Scp => Value::AuthMethod(SshAuthMethod::PublicKey),
                 Telnet => Value::TerminalType("xterm-256color".into()),
@@ -388,6 +399,13 @@ impl Unit {
                     connect.sources.attempts,
                 )
             }
+            Self::TransferLimit => {
+                let transfer = e.transfer.as_ref().expect("transfer");
+                (
+                    Value::Transfers(transfer.settings.transfer_limit),
+                    transfer.sources.transfer_limit,
+                )
+            }
             Self::Plain => match e.protocol {
                 Ssh | Sftp | Scp => {
                     let ssh = e.ssh.as_ref().expect("ssh");
@@ -452,6 +470,7 @@ impl Value {
             Self::Scale(scale) => layer.rdp.scale = Some(scale),
             Self::Timeout(secs) => layer.connect.timeout_secs = Some(secs),
             Self::Attempts(count) => layer.connect.attempts = Some(count),
+            Self::Transfers(limit) => layer.transfer.transfer_limit = Some(limit),
             Self::VncSecurity(security) => layer.vnc.security = Some(security),
             Self::FtpSecurity(security) => layer.ftp.security = Some(security),
             Self::BarPosition(position) => layer.rdp.action_bar_position = Some(position),
@@ -480,6 +499,9 @@ impl Value {
             }
             (Self::Timeout(secs), protocol) => {
                 *protocol.connect_units_mut().expect("dials out").0 = Some(secs);
+            }
+            (Self::Transfers(limit), protocol) => {
+                *protocol.transfer_limit_mut().expect("transfers") = Some(limit);
             }
             (Self::Attempts(count), protocol) => {
                 *protocol.connect_units_mut().expect("dials out").1 = Some(count);

@@ -194,6 +194,7 @@ impl SshConfigImporter {
                         .map(|jump| ProxyRef::Session(aliases.list[jump].session_id()).into()),
                     username: host.user,
                     transfer_mode: Some(TransferMode::default()),
+                    transfer_limit: None,
                     options: host.options,
                 }),
                 schema_version: Session::SCHEMA_VERSION,

@@ -39,7 +39,7 @@ use std::sync::{Arc, Weak};
 
 use iced::Task;
 use tokio::runtime::Handle;
-use transitus_core::model::TransferMode;
+use transitus_core::model::{TransferLimit, TransferMode};
 use transitus_ssh::client::SshClient;
 use transitus_ssh::error::SshError;
 use transitus_ssh::scp::{ScpOptions, TransferSetupError, prepare_transfers};
@@ -105,12 +105,13 @@ pub struct OpenJob {
     key: SftpKey,
     client: Arc<SshClient>,
     mode: TransferMode,
+    limit: TransferLimit,
 }
 
 impl OpenJob {
     pub async fn run(self) -> Message {
         let client = Arc::downgrade(&self.client);
-        let result = open(&self.client, self.mode).await;
+        let result = open(&self.client, self.mode, self.limit).await;
         Message::Opened {
             tab: self.tab,
             key: self.key,
@@ -129,8 +130,12 @@ impl OpenJob {
 /// or [`TransferMode::Scp`]) the panel browses over the server's POSIX shell when it has one
 /// ([`RemoteSide::over_scp`]); otherwise there is nothing to browse with, and `sftp` is `None`:
 /// the panel then takes typed remote paths.
-async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
-    let queue = TransferQueue::new(Handle::current());
+async fn open(
+    client: &SshClient,
+    mode: TransferMode,
+    limit: TransferLimit,
+) -> Result<Ready, String> {
+    let queue = TransferQueue::new(Handle::current()).with_max_concurrent(limit.cap());
     let setup = prepare_transfers(client, mode, &queue, ScpOptions::default())
         .await
         .map_err(|err| match err {
@@ -214,6 +219,7 @@ impl SessionSftp {
             .ok_or_else(not_connected)?;
         let spec = sessions.spec(tab).ok_or_else(not_connected)?;
         let mode = spec.transfer_mode();
+        let limit = spec.transfer_limit();
         let key = self.free_key(&spec.key.to_string());
         self.opening.insert(tab, key.clone());
         Ok(Some(OpenJob {
@@ -221,6 +227,7 @@ impl SessionSftp {
             key,
             client,
             mode,
+            limit,
         }))
     }
 

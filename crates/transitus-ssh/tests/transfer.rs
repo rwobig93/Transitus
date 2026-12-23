@@ -2,6 +2,7 @@
 //! enqueues jobs, reports progress and finishes them using only the public API - proof that a
 //! second protocol plugs in without touching `transfer.rs`.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -97,7 +98,7 @@ async fn errors_skips_and_cancellation_use_the_same_states_as_sftp() {
                 .with_options(TransferOptions::default().with_conflict(ConflictPolicy::Skip)),
         )
         .unwrap();
-    queue.set_max_concurrent(1);
+    queue.set_max_concurrent(NonZeroUsize::new(1));
     let blocker = queue
         .enqueue(TransferRequest::upload(TransferProtocol::Scp, "a", "/a"))
         .unwrap();

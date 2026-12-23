@@ -264,6 +264,7 @@ impl SessionMapper {
             proxy: proxy.map(Into::into),
             username,
             transfer_mode: Some(TransferMode::default()),
+            transfer_limit: None,
             options: SshSessionOptions {
                 forwards: (!forwards.is_empty()).then_some(forwards),
                 ..SshSessionOptions::default()

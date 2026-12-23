@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use super::ftp::{FtpConfigError, FtpSessionConfig};
 use crate::model::{
     AlgorithmChoice, CredentialChoice, ProxyChoice, SSH_PORT, SshConnectionOverrides,
-    SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings, ssh_options::SshSessionOptions,
+    SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings, TransferLimit, TransferOverrides,
+    ssh_options::SshSessionOptions,
 };
 
 /// SSH authentication method. Concrete auth modules (FIDO, Kerberos,
@@ -63,6 +64,9 @@ pub struct SshSessionConfig {
     /// existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_mode: Option<TransferMode>,
+    /// Transfers that run at once, uploads and downloads together; absent inherits (5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_limit: Option<TransferLimit>,
     /// Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card
     /// key; absent in sessions saved before they existed.
     #[serde(default, skip_serializing_if = "SshSessionOptions::is_default")]
@@ -86,6 +90,7 @@ impl Default for SshSessionConfig {
             proxy: None,
             username: None,
             transfer_mode: Some(TransferMode::default()),
+            transfer_limit: None,
             options: SshSessionOptions::default(),
             connect_timeout_secs: None,
             connect_attempts: None,
@@ -140,6 +145,13 @@ impl SshSessionConfig {
             agent_forwarding: self.options.agent_forwarding,
             x11: self.options.x11.clone(),
             forwards: self.options.forwards.clone(),
+        }
+    }
+
+    /// The session's own transfer limit unit.
+    pub fn transfer_overrides(&self) -> TransferOverrides {
+        TransferOverrides {
+            transfer_limit: self.transfer_limit,
         }
     }
 

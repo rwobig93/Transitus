@@ -293,6 +293,7 @@
 ---@field tab_title TabTitleSettings # The tab title.
 ---@field telnet? TelnetSettings
 ---@field terminal? TerminalGroupSettings # The color and highlight profiles, logging and the terminal behaviour.
+---@field transfer? TransferSettings # How many file transfers run at once (`transfer_limit`: a count from 1 to 64, or `"unlimited"`) for SSH, SFTP, SCP and FTP sessions.
 ---@field typography? TypographyGroupSettings # The terminal font, spacing and bold options.
 ---@field vnc? VncSettings
 
@@ -505,6 +506,7 @@
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
+---@field transfer? TransferOverrides
 
 --- How an FTP session protects its connections.
 ---@alias FtpSecurity
@@ -523,6 +525,7 @@
 ---@field port? integer # The port; absent inherits (the default port of the security).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field security? FtpSecurity # How the connections are protected; absent inherits (explicit TLS).
+---@field transfer_limit? TransferLimit # Transfers that run at once, uploads and downloads together; absent inherits (5).
 ---@field username? string # The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none".
 
 --- The resolved values of [`FtpOverrides`].
@@ -816,6 +819,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field transfer? TransferOverrides
 ---@field typography? TypographyOverrides
 
 ---@class NewProfileProtocolSftp
@@ -831,6 +835,7 @@
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
+---@field transfer? TransferOverrides
 
 ---@class NewProfileProtocolScp
 ---@field connect? ConnectAttemptsOverrides
@@ -845,6 +850,7 @@
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
+---@field transfer? TransferOverrides
 
 ---@class NewProfileProtocolTelnet
 ---@field cleartext? CleartextOverrides
@@ -917,6 +923,7 @@
 ---@field schema_version? integer
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
+---@field transfer? TransferOverrides
 
 ---@class NewProfileProtocolLocalShell
 ---@field id? string
@@ -1039,6 +1046,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field transfer? TransferOverrides
 ---@field typography? TypographyOverrides
 
 ---@class ProfileProtocolSftp
@@ -1054,6 +1062,7 @@
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
+---@field transfer? TransferOverrides
 
 ---@class ProfileProtocolScp
 ---@field kind "protocol_scp"
@@ -1068,6 +1077,7 @@
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
+---@field transfer? TransferOverrides
 
 ---@class ProfileProtocolTelnet
 ---@field kind "protocol_telnet"
@@ -1140,6 +1150,7 @@
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
+---@field transfer? TransferOverrides
 
 ---@class ProfileProtocolLocalShell
 ---@field kind "protocol_local_shell"
@@ -1213,6 +1224,7 @@
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port? integer # The port; absent inherits (22).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
+---@field transfer_limit? TransferLimit # Transfers that run at once, uploads and downloads together; absent inherits (5).
 ---@field transfer_mode? TransferMode # File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
@@ -1276,6 +1288,7 @@
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port? integer # The port; absent inherits (22).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
+---@field transfer_limit? TransferLimit # Transfers that run at once, uploads and downloads together; absent inherits (5).
 ---@field transfer_mode? TransferMode # File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
@@ -1291,6 +1304,7 @@
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port? integer # The port; absent inherits (22).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
+---@field transfer_limit? TransferLimit # Transfers that run at once, uploads and downloads together; absent inherits (5).
 ---@field transfer_mode? TransferMode # File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
@@ -1306,6 +1320,7 @@
 ---@field port? integer # The port; absent inherits (the default port of the security).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
 ---@field security? FtpSecurity # How the connections are protected; absent inherits (explicit TLS).
+---@field transfer_limit? TransferLimit # Transfers that run at once, uploads and downloads together; absent inherits (5).
 ---@field username? string # The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none".
 
 --- A shell on this computer.
@@ -1565,6 +1580,7 @@
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
+---@field transfer? TransferOverrides
 
 --- The visible screen of a terminal tab as text, one string per row.
 ---@class ScreenText
@@ -1743,6 +1759,7 @@
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
+---@field transfer? TransferOverrides
 
 --- How shell mode tells that the command has finished.
 ---@alias ShellCompletion
@@ -1831,6 +1848,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field transfer? TransferOverrides
 ---@field typography? TypographyOverrides
 
 ---@class SshSessionConfig
@@ -1843,6 +1861,7 @@
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port? integer # The port; absent inherits (22).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
+---@field transfer_limit? TransferLimit # Transfers that run at once, uploads and downloads together; absent inherits (5).
 ---@field transfer_mode? TransferMode # File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
@@ -1988,11 +2007,21 @@
 ---@field oldest_line integer # The index of the oldest row the terminal still holds.
 ---@field truncated boolean # A limit stopped the page before the last row.
 
+---@alias TransferLimit "unlimited"|integer
+
 --- Which protocol carries file transfers for an SSH session. An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
 ---@alias TransferMode
 ---| "Sftp" # SFTP only. A server without the `sftp` subsystem fails instead of falling back.
 ---| "Scp" # Legacy SCP over an exec channel only, for devices that have no SFTP subsystem.
 ---| "SftpWithScpFallback" # SFTP, and legacy SCP when (and only when) the server refuses the `sftp` subsystem.
+
+--- How many transfers an SFTP, SCP or FTP session runs at once, uploads and downloads together.
+---@class TransferOverrides
+---@field transfer_limit? TransferLimit
+
+--- The resolved values of [`TransferOverrides`].
+---@class TransferSettings
+---@field transfer_limit TransferLimit
 
 --- The resolved values of [`TypographyOverrides`].
 ---@class TypographyGroupSettings

@@ -82,6 +82,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Kerberos delegation | SSH, SFTP, SCP | Lets the server use your Kerberos ticket. Off by default; turn it on only for hosts you trust. The ticket goes to the destination server only, never to jump hosts |
 | Port knocking | SSH, SFTP, SCP | **Inherit**, **No knock** or **Custom sequence**: the connection attempts sent to the server before the connection starts. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Port knocking](#port-knocking) |
 | File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
+| Transfers at once | SSH, SFTP, SCP, FTP | How many file transfers run at the same time, uploads and downloads together: 1 to 64, or **Unlimited**. Defaults to 5, inherited from the protocol profile until you choose. See [The transfer queue](sftp.md#the-transfer-queue) |
 | Terminal type | Telnet | Defaults to `xterm-256color` unless the protocol profile sets another |
 | Color profile | SSH, Telnet, Serial | A saved [color profile](profiles.md#color-profiles) for this session's terminal colors, or **No profile** to follow the app theme. Inherited from the protocol profile until you choose |
 | Highlight profile | SSH, Telnet, Serial | A saved or built-in [highlight profile](highlighting.md), or **No profile**. Inherited from the protocol profile until you choose |

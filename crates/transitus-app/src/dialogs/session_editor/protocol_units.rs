@@ -2,16 +2,17 @@
 //! session a profile mode form edits (see [`profile_mode`](super::profile_mode)).
 //!
 //! Only the units the protocol tabs edit are moved: the SSH authentication method, Kerberos
-//! delegation, transfer mode and user name, the user name of VNC and FTP, the Telnet, serial,
-//! RDP, VNC and FTP groups and the remote action bar of RDP and VNC. Every other unit of the
-//! profile stays as it is.
+//! delegation, transfer mode, transfer limit and user name, the user name of VNC and FTP, the
+//! transfer limit of FTP, the Telnet, serial, RDP, VNC and FTP groups and the remote action bar of
+//! RDP and VNC. Every other unit of the profile stays as it is.
 
 use transitus_core::model::{
     FtpOverrides, FtpProtocolProfile, FtpSessionConfig, LocalShellProtocolProfile, LoginOverrides,
     ProtocolConfig, RdpChannelOverrides, RdpOverrides, RdpProtocolProfile, ScpProtocolProfile,
     SerialLineOverrides, SerialProtocolProfile, SerialSessionConfig, SftpProtocolProfile,
     SshConnectionOverrides, SshProtocolProfile, SshSessionConfig, TelnetOverrides,
-    TelnetProtocolProfile, VncDisplayOverrides, VncOverrides, VncProtocolProfile,
+    TelnetProtocolProfile, TransferOverrides, VncDisplayOverrides, VncOverrides,
+    VncProtocolProfile,
 };
 
 /// A profile whose protocol tab units the carrier session of a profile mode form holds.
@@ -24,33 +25,41 @@ pub trait ProtocolUnits {
 }
 
 /// The units of an SSH, SFTP or SCP profile the SSH tab edits.
-fn load_ssh(config: &mut SshSessionConfig, ssh: &SshConnectionOverrides, login: &LoginOverrides) {
+fn load_ssh(
+    config: &mut SshSessionConfig,
+    ssh: &SshConnectionOverrides,
+    login: &LoginOverrides,
+    transfer: &TransferOverrides,
+) {
     config.auth_method.clone_from(&ssh.auth_method);
     config.options.delegate_credentials = ssh.delegate_credentials;
     config.username.clone_from(&login.user_name);
+    config.transfer_limit = transfer.transfer_limit;
 }
 
 fn store_ssh(
     config: &SshSessionConfig,
     ssh: &mut SshConnectionOverrides,
     login: &mut LoginOverrides,
+    transfer: &mut TransferOverrides,
 ) {
     ssh.auth_method.clone_from(&config.auth_method);
     ssh.delegate_credentials = config.options.delegate_credentials;
     login.user_name.clone_from(&config.username);
+    transfer.transfer_limit = config.transfer_limit;
 }
 
 impl ProtocolUnits for SshProtocolProfile {
     fn load_units(&self, config: &mut ProtocolConfig) {
         if let ProtocolConfig::Ssh(config) = config {
-            load_ssh(config, &self.ssh, &self.login);
+            load_ssh(config, &self.ssh, &self.login, &self.transfer);
             config.transfer_mode = self.ssh_extras.transfer_mode;
         }
     }
 
     fn store_units(&mut self, config: &ProtocolConfig) {
         if let ProtocolConfig::Ssh(config) = config {
-            store_ssh(config, &mut self.ssh, &mut self.login);
+            store_ssh(config, &mut self.ssh, &mut self.login, &mut self.transfer);
             self.ssh_extras.transfer_mode = config.transfer_mode;
         }
     }
@@ -59,13 +68,13 @@ impl ProtocolUnits for SshProtocolProfile {
 impl ProtocolUnits for SftpProtocolProfile {
     fn load_units(&self, config: &mut ProtocolConfig) {
         if let ProtocolConfig::Sftp(config) = config {
-            load_ssh(config, &self.ssh, &self.login);
+            load_ssh(config, &self.ssh, &self.login, &self.transfer);
         }
     }
 
     fn store_units(&mut self, config: &ProtocolConfig) {
         if let ProtocolConfig::Sftp(config) = config {
-            store_ssh(config, &mut self.ssh, &mut self.login);
+            store_ssh(config, &mut self.ssh, &mut self.login, &mut self.transfer);
         }
     }
 }
@@ -73,13 +82,13 @@ impl ProtocolUnits for SftpProtocolProfile {
 impl ProtocolUnits for ScpProtocolProfile {
     fn load_units(&self, config: &mut ProtocolConfig) {
         if let ProtocolConfig::Scp(config) = config {
-            load_ssh(config, &self.ssh, &self.login);
+            load_ssh(config, &self.ssh, &self.login, &self.transfer);
         }
     }
 
     fn store_units(&mut self, config: &ProtocolConfig) {
         if let ProtocolConfig::Scp(config) = config {
-            store_ssh(config, &mut self.ssh, &mut self.login);
+            store_ssh(config, &mut self.ssh, &mut self.login, &mut self.transfer);
         }
     }
 }
@@ -205,22 +214,29 @@ impl ProtocolUnits for VncProtocolProfile {
     }
 }
 
-fn load_ftp(config: &mut FtpSessionConfig, ftp: &FtpOverrides, login: &LoginOverrides) {
+fn load_ftp(
+    config: &mut FtpSessionConfig,
+    ftp: &FtpOverrides,
+    login: &LoginOverrides,
+    transfer: &TransferOverrides,
+) {
     config.security = ftp.security;
     config.passive = ftp.passive;
+    config.transfer_limit = transfer.transfer_limit;
     config.username.clone_from(&login.user_name);
 }
 
 impl ProtocolUnits for FtpProtocolProfile {
     fn load_units(&self, config: &mut ProtocolConfig) {
         if let ProtocolConfig::Ftp(config) = config {
-            load_ftp(config, &self.ftp, &self.login);
+            load_ftp(config, &self.ftp, &self.login, &self.transfer);
         }
     }
 
     fn store_units(&mut self, config: &ProtocolConfig) {
         if let ProtocolConfig::Ftp(config) = config {
             self.ftp = config.overrides();
+            self.transfer = config.transfer_overrides();
             self.login.user_name.clone_from(&config.username);
         }
     }

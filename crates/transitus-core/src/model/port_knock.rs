@@ -272,6 +272,7 @@ mod stored_tests {
             proxy: None,
             username: None,
             transfer_mode: None,
+            transfer_limit: None,
             options: Default::default(),
         };
         config.options.knock = knock;

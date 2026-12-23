@@ -392,6 +392,8 @@ class EffectiveSettings(TypedDict):
 	telnet: NotRequired[TelnetSettings | None]
 	terminal: NotRequired[TerminalGroupSettings | None]
 	"""The color and highlight profiles, logging and the terminal behaviour."""
+	transfer: NotRequired[TransferSettings | None]
+	"""How many file transfers run at once (`transfer_limit`: a count from 1 to 64, or `"unlimited"`) for SSH, SFTP, SCP and FTP sessions."""
 	typography: NotRequired[TypographyGroupSettings | None]
 	"""The terminal font, spacing and bold options."""
 	vnc: NotRequired[VncSettings | None]
@@ -624,6 +626,7 @@ class FtpProtocolProfile(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
+	transfer: NotRequired[TransferOverrides]
 
 # How an FTP session protects its connections.
 FtpSecurity: TypeAlias = Literal["Plain", "ExplicitTls", "ImplicitTls"]
@@ -648,6 +651,8 @@ class FtpSessionConfig(TypedDict):
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	security: NotRequired[FtpSecurity | None]
 	"""How the connections are protected; absent inherits (explicit TLS)."""
+	transfer_limit: NotRequired[TransferLimit | None]
+	"""Transfers that run at once, uploads and downloads together; absent inherits (5)."""
 	username: NotRequired[str | None]
 	"""The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none"."""
 
@@ -1001,6 +1006,7 @@ class NewProfileProtocolSsh(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	transfer: NotRequired[TransferOverrides]
 	typography: NotRequired[TypographyOverrides]
 
 class NewProfileProtocolSftp(TypedDict):
@@ -1017,6 +1023,7 @@ class NewProfileProtocolSftp(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
+	transfer: NotRequired[TransferOverrides]
 
 class NewProfileProtocolScp(TypedDict):
 	connect: NotRequired[ConnectAttemptsOverrides]
@@ -1032,6 +1039,7 @@ class NewProfileProtocolScp(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
+	transfer: NotRequired[TransferOverrides]
 
 class NewProfileProtocolTelnet(TypedDict):
 	cleartext: NotRequired[CleartextOverrides]
@@ -1109,6 +1117,7 @@ class NewProfileProtocolFtp(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
+	transfer: NotRequired[TransferOverrides]
 
 class NewProfileProtocolLocalShell(TypedDict):
 	id: NotRequired[str]
@@ -1243,6 +1252,7 @@ class ProfileProtocolSsh(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	transfer: NotRequired[TransferOverrides]
 	typography: NotRequired[TypographyOverrides]
 
 class ProfileProtocolSftp(TypedDict):
@@ -1259,6 +1269,7 @@ class ProfileProtocolSftp(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
+	transfer: NotRequired[TransferOverrides]
 
 class ProfileProtocolScp(TypedDict):
 	kind: Literal["protocol_scp"]
@@ -1274,6 +1285,7 @@ class ProfileProtocolScp(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
+	transfer: NotRequired[TransferOverrides]
 
 class ProfileProtocolTelnet(TypedDict):
 	kind: Literal["protocol_telnet"]
@@ -1351,6 +1363,7 @@ class ProfileProtocolFtp(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
+	transfer: NotRequired[TransferOverrides]
 
 class ProfileProtocolLocalShell(TypedDict):
 	kind: Literal["protocol_local_shell"]
@@ -1414,6 +1427,8 @@ class ProtocolConfigSsh(TypedDict):
 	"""The port; absent inherits (22)."""
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
+	transfer_limit: NotRequired[TransferLimit | None]
+	"""Transfers that run at once, uploads and downloads together; absent inherits (5)."""
 	transfer_mode: NotRequired[TransferMode | None]
 	"""File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
@@ -1516,6 +1531,8 @@ class ProtocolConfigSftp(TypedDict):
 	"""The port; absent inherits (22)."""
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
+	transfer_limit: NotRequired[TransferLimit | None]
+	"""Transfers that run at once, uploads and downloads together; absent inherits (5)."""
 	transfer_mode: NotRequired[TransferMode | None]
 	"""File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
@@ -1542,6 +1559,8 @@ class ProtocolConfigScp(TypedDict):
 	"""The port; absent inherits (22)."""
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
+	transfer_limit: NotRequired[TransferLimit | None]
+	"""Transfers that run at once, uploads and downloads together; absent inherits (5)."""
 	transfer_mode: NotRequired[TransferMode | None]
 	"""File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
@@ -1568,6 +1587,8 @@ class ProtocolConfigFtp(TypedDict):
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	security: NotRequired[FtpSecurity | None]
 	"""How the connections are protected; absent inherits (explicit TLS)."""
+	transfer_limit: NotRequired[TransferLimit | None]
+	"""Transfers that run at once, uploads and downloads together; absent inherits (5)."""
 	username: NotRequired[str | None]
 	"""The sign-in name; without one the user name of the credential is used. Absent inherits (none) and an empty name is "explicitly none"."""
 
@@ -1910,6 +1931,7 @@ class ScpProtocolProfile(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
+	transfer: NotRequired[TransferOverrides]
 
 class ScreenText(TypedDict):
 	"""The visible screen of a terminal tab as text, one string per row."""
@@ -2139,6 +2161,7 @@ class SftpProtocolProfile(TypedDict):
 	tab_title: NotRequired[TabTitleOverrides]
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
+	transfer: NotRequired[TransferOverrides]
 
 # How shell mode tells that the command has finished.
 ShellCompletion: TypeAlias = Literal["prompt", "marker", "idle"]
@@ -2243,6 +2266,7 @@ class SshProtocolProfile(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	transfer: NotRequired[TransferOverrides]
 	typography: NotRequired[TypographyOverrides]
 
 class SshSessionConfig(TypedDict):
@@ -2263,6 +2287,8 @@ class SshSessionConfig(TypedDict):
 	"""The port; absent inherits (22)."""
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
+	transfer_limit: NotRequired[TransferLimit | None]
+	"""Transfers that run at once, uploads and downloads together; absent inherits (5)."""
 	transfer_mode: NotRequired[TransferMode | None]
 	"""File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
@@ -2444,8 +2470,20 @@ class TextPage(TypedDict):
 	truncated: bool
 	"""A limit stopped the page before the last row."""
 
+TransferLimit: TypeAlias = Literal["unlimited"] | int
+
 # Which protocol carries file transfers for an SSH session. An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
 TransferMode: TypeAlias = Literal["Sftp", "Scp", "SftpWithScpFallback"]
+
+class TransferOverrides(TypedDict):
+	"""How many transfers an SFTP, SCP or FTP session runs at once, uploads and downloads together."""
+
+	transfer_limit: NotRequired[TransferLimit | None]
+
+class TransferSettings(TypedDict):
+	"""The resolved values of [`TransferOverrides`]."""
+
+	transfer_limit: TransferLimit
 
 class TypographyGroupSettings(TypedDict):
 	"""The resolved values of [`TypographyOverrides`]."""

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     CredentialChoice, EndpointOverrides, EndpointSettings, FtpOverrides, FtpSettings, ProxyChoice,
+    TransferLimit, TransferOverrides,
 };
 
 /// How an FTP session protects its connections.
@@ -72,6 +73,9 @@ pub struct FtpSessionConfig {
     /// firewalls; absent inherits (on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passive: Option<bool>,
+    /// Transfers that run at once, uploads and downloads together; absent inherits (5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_limit: Option<TransferLimit>,
     /// The jump host or proxy the session connects through; absent inherits (direct).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyChoice>,
@@ -96,6 +100,7 @@ impl Default for FtpSessionConfig {
             username: None,
             credential: None,
             passive: Some(true),
+            transfer_limit: None,
             proxy: None,
             allow_cleartext_credential: None,
             connect_timeout_secs: None,
@@ -109,6 +114,13 @@ impl FtpSessionConfig {
         FtpOverrides {
             security: self.security,
             passive: self.passive,
+        }
+    }
+
+    /// The session's own transfer limit unit.
+    pub fn transfer_overrides(&self) -> TransferOverrides {
+        TransferOverrides {
+            transfer_limit: self.transfer_limit,
         }
     }
 

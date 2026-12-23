@@ -767,6 +767,16 @@ pub const EDITOR_LABEL_SSH_TRANSFER: &str = "File transfer";
 pub const EDITOR_SSH_TRANSFER_SCP_NOTE: &str =
     "SCP cannot list folders, so the file browser works with typed paths";
 
+pub const EDITOR_LABEL_TRANSFER_LIMIT: &str = "Transfers at once";
+pub const EDITOR_TRANSFER_LIMIT_NOTE: &str =
+    "Uploads and downloads share this limit; the rest of the queue waits";
+
+pub fn transfer_limit_label(limit: &transitus_core::model::TransferLimit) -> String {
+    limit
+        .count()
+        .map_or_else(|| "Unlimited".to_owned(), |count| count.to_string())
+}
+
 pub const fn transfer_mode_label(mode: transitus_core::model::TransferMode) -> &'static str {
     use transitus_core::model::TransferMode;
     match mode {

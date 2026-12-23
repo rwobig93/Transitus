@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -299,7 +300,7 @@ async fn cancelling_a_queued_transfer_never_starts_it() {
     let f = Fixture::start().await;
     std::fs::write(f.local("a.bin"), noise(2 * 1024 * 1024, 1)).unwrap();
     std::fs::write(f.local("b.bin"), noise(1024, 2)).unwrap();
-    f.queue.set_max_concurrent(1);
+    f.queue.set_max_concurrent(NonZeroUsize::new(1));
 
     let first = f
         .queue

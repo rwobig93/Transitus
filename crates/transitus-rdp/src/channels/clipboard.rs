@@ -8,7 +8,8 @@
 //!   the text ([`RdpSession::request_clipboard`](crate::RdpSession::request_clipboard)) through
 //!   `transitus_display::ClipboardBridge`, which bounds the wait. One request is in flight at a
 //!   time and pastes meanwhile share its answer. A server that never answers leaves only a
-//!   dropped reply behind: the next request supersedes it.
+//!   dropped reply behind: the next request supersedes it, and a late answer to the old
+//!   request serves the new one only if no copy came in between.
 //! - **To the server:** the owner offers local text
 //!   ([`RdpSession::send_clipboard`](crate::RdpSession::send_clipboard)); it is announced as a
 //!   copy and handed over when the server asks for it (delayed rendering).
@@ -176,11 +177,17 @@ type OfferReply = oneshot::Sender<Result<(), ClipboardFailure>>;
 struct Fetch {
     /// Owners waiting for the answer; a paste while the request is out joins it.
     replies: Vec<PasteReply>,
-    /// The server announced newer text after the request went out: the answer is out of date.
-    stale: bool,
+    /// The [`ClipboardChannel::generation`] the request asked about; once the server announces
+    /// newer text the answer is out of date.
+    generation: u32,
+    /// Times the request was repeated because the answer was out of date.
+    retries: u8,
 }
 
 impl Fetch {
+    /// Repeats allowed per paste; after that the latest answer is delivered as it is.
+    const MAX_RETRIES: u8 = 2;
+
     fn waited_for(&self) -> bool {
         self.replies.iter().any(|reply| !reply.is_closed())
     }
@@ -198,10 +205,18 @@ pub(crate) struct ClipboardChannel {
     /// Local text announced to the server, handed over when it asks.
     local: Option<String>,
     fetch: Option<Fetch>,
+    /// Counts the server's copies that offer text.
+    generation: u32,
+    /// The generations of requests replaced while unanswered, oldest first. Answers carry no
+    /// request id and come in send order, so these take the next answers before the fetch.
+    abandoned: VecDeque<u32>,
     offer: Option<OfferReply>,
 }
 
 impl ClipboardChannel {
+    /// Replaced requests remembered; a server that never answers cannot grow the list.
+    const MAX_ABANDONED: usize = 4;
+
     /// The channel for `sharing`; `None` when both directions are off (then the channel is not
     /// offered to the server at all).
     pub(crate) fn new(sharing: ClipboardSharing) -> Option<Self> {
@@ -212,6 +227,8 @@ impl ClipboardChannel {
             remote_text: false,
             local: None,
             fetch: None,
+            generation: 0,
+            abandoned: VecDeque::new(),
             offer: None,
         })
     }
@@ -224,6 +241,7 @@ impl ClipboardChannel {
         self.remote_text = false;
         self.local = None;
         self.fetch = None;
+        self.abandoned.clear();
         self.offer = None;
         Cliprdr::new(Box::new(Backend {
             signals: self.signals.clone(),
@@ -247,8 +265,8 @@ impl ClipboardChannel {
                     self.local = None;
                     self.remote_text = text;
                     tracing::debug!(text, "RDP clipboard format list received");
-                    if let Some(fetch) = self.fetch.as_mut().filter(|_| text) {
-                        fetch.stale = true;
+                    if text {
+                        self.generation = self.generation.wrapping_add(1);
                     }
                     if text && self.sharing.from_remote() {
                         events.push(RdpEvent::ClipboardOffered);
@@ -269,13 +287,22 @@ impl ClipboardChannel {
                         bytes = text.as_deref().map_or(0, str::len),
                         "RDP clipboard data response received"
                     );
+                    if !self.answers_fetch() {
+                        tracing::debug!(
+                            "the late answer to a replaced RDP clipboard request was dropped"
+                        );
+                        continue;
+                    }
                     match self.fetch.take() {
                         // One copy can arrive as two lists: ask again for the newest text.
                         Some(fetch)
-                            if fetch.stale && fetch.waited_for() && self.can_paste().is_ok() =>
+                            if fetch.generation != self.generation
+                                && fetch.retries < Fetch::MAX_RETRIES
+                                && fetch.waited_for()
+                                && self.can_paste().is_ok() =>
                         {
                             tracing::debug!("an out-of-date RDP clipboard response was dropped");
-                            self.request(fetch.replies, &mut messages, cliprdr);
+                            self.request(fetch.replies, fetch.retries + 1, &mut messages, cliprdr);
                         }
                         Some(fetch) => {
                             let result = text.ok_or(ClipboardFailure::Refused);
@@ -316,9 +343,14 @@ impl ClipboardChannel {
                 } else {
                     match &mut self.fetch {
                         Some(fetch) if fetch.waited_for() => fetch.replies.push(reply),
-                        // A request nobody waits for any more (timed out) is never answered
-                        // by a server that stalled: it is replaced.
-                        _ => self.request(vec![reply], &mut messages, cliprdr),
+                        // A request nobody waits for any more (timed out) is replaced; a late
+                        // answer to it is matched in `answers_fetch`.
+                        _ => {
+                            if let Some(replaced) = self.fetch.take() {
+                                self.abandon(replaced.generation);
+                            }
+                            self.request(vec![reply], 0, &mut messages, cliprdr);
+                        }
                     }
                 }
             }
@@ -342,14 +374,35 @@ impl ClipboardChannel {
     fn request(
         &mut self,
         replies: Vec<PasteReply>,
+        retries: u8,
         messages: &mut Vec<SvcMessage>,
         cliprdr: &mut CliprdrClient,
     ) {
         self.fetch = Some(Fetch {
             replies,
-            stale: false,
+            generation: self.generation,
+            retries,
         });
         extend(messages, cliprdr.initiate_paste(TEXT));
+    }
+
+    /// Remembers a request replaced before its answer came.
+    fn abandon(&mut self, generation: u32) {
+        if self.abandoned.len() == Self::MAX_ABANDONED {
+            self.abandoned.pop_front();
+        }
+        self.abandoned.push_back(generation);
+    }
+
+    /// Whether the answer that came in serves the current fetch. A replaced request takes it
+    /// first, and its answer still carries the text the fetch asks for when no copy came in
+    /// between. The fetch's own request is then given up: xrdp answers only one of several.
+    fn answers_fetch(&mut self) -> bool {
+        self.abandoned.pop_front().is_none_or(|generation| {
+            self.fetch
+                .as_ref()
+                .is_some_and(|fetch| fetch.generation == generation)
+        })
     }
 
     fn can_paste(&self) -> Result<(), ClipboardFailure> {
@@ -738,6 +791,129 @@ mod tests {
                 .is_empty()
         );
         assert!(h.channel.fetch.is_none());
+    }
+
+    /// Both requests asked about one copy, so the late answer is the text the paste wants;
+    /// the answer to its own request, if it comes, is not handed to anyone.
+    #[test]
+    fn a_late_answer_about_the_same_copy_resolves_the_paste_that_replaced_its_request() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        drop(paste(&mut h));
+        let (sent, mut second) = paste(&mut h);
+        assert_eq!(sent, [Sent::DataRequest(13)]);
+        h.server_delivers(OwnedFormatDataResponse::new_unicode_string("late"));
+        assert_eq!(second.try_recv().expect("reply"), Ok("late".to_owned()));
+        assert!(
+            h.server_delivers(OwnedFormatDataResponse::new_unicode_string("own"))
+                .is_empty()
+        );
+        assert!(h.channel.fetch.is_none() && h.channel.abandoned.is_empty());
+    }
+
+    #[test]
+    fn a_late_answer_from_before_a_copy_is_dropped() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        drop(paste(&mut h));
+        h.remote_copy(&[13]);
+        let (sent, mut second) = paste(&mut h);
+        assert_eq!(sent, [Sent::DataRequest(13)]);
+        assert!(
+            h.server_delivers(OwnedFormatDataResponse::new_unicode_string("old"))
+                .is_empty(),
+            "the answer to the replaced request is not asked for again"
+        );
+        assert!(
+            second.try_recv().is_err(),
+            "the old text is not handed over"
+        );
+        h.server_delivers(OwnedFormatDataResponse::new_unicode_string("new"));
+        assert_eq!(second.try_recv().expect("reply"), Ok("new".to_owned()));
+    }
+
+    /// xrdp 0.9 answers one of two outstanding requests; the paste after the next copy is not
+    /// left waiting for the answer that never came.
+    #[test]
+    fn one_answer_to_two_requests_resolves_the_paste_and_the_next_one_still_works() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        drop(paste(&mut h));
+        let (_, mut second) = paste(&mut h);
+        h.server_delivers(OwnedFormatDataResponse::new_unicode_string("text"));
+        assert_eq!(second.try_recv().expect("reply"), Ok("text".to_owned()));
+
+        h.remote_copy(&[13]);
+        let (sent, mut third) = paste(&mut h);
+        assert_eq!(sent, [Sent::DataRequest(13)]);
+        h.server_delivers(OwnedFormatDataResponse::new_unicode_string("next"));
+        assert_eq!(third.try_recv().expect("reply"), Ok("next".to_owned()));
+    }
+
+    /// The late answer stands for the paste's own request, which a copy since made out of
+    /// date, so the text is asked for again.
+    #[test]
+    fn a_late_answer_for_an_out_of_date_paste_asks_again() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        drop(paste(&mut h));
+        let (_, mut second) = paste(&mut h);
+        h.remote_copy(&[13]);
+        assert_eq!(
+            h.server_delivers(OwnedFormatDataResponse::new_unicode_string("old")),
+            [Sent::DataRequest(13)]
+        );
+        assert!(second.try_recv().is_err());
+        h.server_delivers(OwnedFormatDataResponse::new_unicode_string("new"));
+        assert_eq!(second.try_recv().expect("reply"), Ok("new".to_owned()));
+    }
+
+    #[test]
+    fn a_server_that_never_answers_cannot_grow_the_replaced_requests() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        for _ in 0..ClipboardChannel::MAX_ABANDONED + 3 {
+            let (sent, _) = paste(&mut h);
+            assert_eq!(sent, [Sent::DataRequest(13)]);
+        }
+        assert_eq!(h.channel.abandoned.len(), ClipboardChannel::MAX_ABANDONED);
+    }
+
+    #[test]
+    fn a_server_that_keeps_sending_lists_is_asked_a_bounded_number_of_times() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        let (_, mut rx) = paste(&mut h);
+        let mut requests = 1;
+        for round in 0..10 {
+            h.remote_copy(&[13]);
+            let sent = h.server_delivers(OwnedFormatDataResponse::new_unicode_string(&format!(
+                "text {round}"
+            )));
+            requests += sent.len();
+            if rx.try_recv().is_ok() {
+                break;
+            }
+        }
+        assert_eq!(requests, usize::from(Fetch::MAX_RETRIES) + 1);
+        assert!(h.channel.fetch.is_none(), "the paste was answered");
+    }
+
+    #[test]
+    fn the_latest_text_is_delivered_once_the_retries_are_used() {
+        let mut h = Harness::new(ClipboardSharing::Both).ready();
+        h.remote_copy(&[13]);
+        let (_, mut rx) = paste(&mut h);
+        for _ in 0..Fetch::MAX_RETRIES {
+            h.remote_copy(&[13]);
+            h.server_delivers(OwnedFormatDataResponse::new_unicode_string("old"));
+        }
+        h.remote_copy(&[13]);
+        assert!(
+            h.server_delivers(OwnedFormatDataResponse::new_unicode_string("last"))
+                .is_empty()
+        );
+        assert_eq!(rx.try_recv().expect("reply"), Ok("last".to_owned()));
     }
 
     #[test]

@@ -7966,6 +7966,7 @@ dependencies = [
  "tokio-util",
  "transitus-core",
  "transitus-proto",
+ "zeroize",
 ]
 
 [[package]]

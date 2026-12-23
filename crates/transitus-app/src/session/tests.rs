@@ -72,6 +72,7 @@ mod scrollback_cap;
 mod ssh_options;
 mod tab_title;
 mod tag_credentials;
+mod telnet_login;
 
 const SERIAL_PORT: &str = "COM-TEST";
 

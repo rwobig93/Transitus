@@ -9,6 +9,8 @@
 //! the warning the session UI must show for the whole session.
 //!
 //! - [`iac`] - the byte-stream `IAC` parser and outbound escaping
+//! - [`login`] - answering the server's login and password prompts with a chosen
+//!   credential
 //! - [`negotiate`] - per-option negotiation state (RFC 1143)
 //! - [`session`] - parser plus negotiator as one I/O-free unit, and the
 //!   fuzz entry point
@@ -19,11 +21,13 @@
 
 pub mod config;
 pub mod iac;
+pub mod login;
 pub mod negotiate;
 pub mod session;
 pub mod transport;
 
 pub use config::{DEFAULT_PORT, TelnetConfig, connect_target};
+pub use login::{AutoLogin, LoginFuture, LoginSource, TelnetLogin};
 pub use negotiate::NegotiatedOptions;
 pub use session::{TelnetSession, fuzz_session};
 pub use transport::{SecurityWarning, TelnetTransport, UNENCRYPTED_WARNING, parse_target};

@@ -23,7 +23,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpStream;
@@ -42,6 +42,7 @@ use transitus_proto::transport::{
 
 use crate::config::{DEFAULT_PORT, TelnetConfig};
 use crate::iac::{IAC, NOP};
+use crate::login::{AutoLogin, LoginSource, TelnetLogin};
 use crate::negotiate::NegotiatedOptions;
 use crate::session::TelnetSession;
 
@@ -90,6 +91,8 @@ struct Shared {
     session: Mutex<TelnetSession>,
     writer: Mutex<Option<mpsc::Sender<WriteCommand>>>,
     options: watch::Sender<NegotiatedOptions>,
+    /// The prompts of this connection still to answer with the chosen credential.
+    login: Mutex<Option<AutoLogin>>,
 }
 
 impl Shared {
@@ -185,6 +188,9 @@ pub struct TelnetTransport {
     config: TelnetConfig,
     window: (u16, u16),
     shared: Arc<Shared>,
+    login: Option<Arc<dyn LoginSource>>,
+    /// The credential read for the current connection.
+    armed: Option<TelnetLogin>,
     connection: Option<Connection>,
 }
 
@@ -198,13 +204,31 @@ impl TelnetTransport {
             session: Mutex::new(TelnetSession::new(&config, window)),
             writer: Mutex::new(None),
             options,
+            login: Mutex::new(None),
         };
         Self {
             config,
             window,
             shared: Arc::new(shared),
+            login: None,
+            armed: None,
             connection: None,
         }
+    }
+
+    /// Signs in with the credential `source` gives on every connect: the server's login and
+    /// password prompts are answered once each as the text arrives ([`AutoLogin`]). Without a
+    /// source nothing is sent, and a source that fails ends the connect before anything is dialled.
+    pub fn set_login(&mut self, source: impl LoginSource + 'static) {
+        self.login = Some(Arc::new(source));
+    }
+
+    async fn read_login(&mut self) -> Result<(), TransportError> {
+        self.armed = match &self.login {
+            Some(source) => Some(source.login().await.map_err(TransportError::Auth)?),
+            None => None,
+        };
+        Ok(())
     }
 
     /// The warning the session UI must display for the whole session
@@ -273,6 +297,11 @@ impl TelnetTransport {
     {
         self.teardown().await;
         let generation = self.shared.begin_connect();
+        if let Err(error) = self.read_login().await {
+            self.shared
+                .set_state(generation, TransportState::Failed(error.kind()));
+            return Err(error);
+        }
         self.start(stream, generation);
         Ok(())
     }
@@ -293,6 +322,10 @@ impl TelnetTransport {
             self.shared.publish_options(session.options());
             opening
         };
+        *self.shared.login.lock_recover() = self
+            .armed
+            .take()
+            .map(|login| AutoLogin::new(login, Instant::now()));
         // The queue is fresh and empty, so this cannot fail.
         let _ = write_tx.try_send(WriteCommand::Frame(opening));
         *self.shared.writer.lock_recover() = Some(write_tx.clone());
@@ -347,6 +380,11 @@ impl Transport for TelnetTransport {
     async fn connect(&mut self, target: ConnectTarget) -> Result<(), TransportError> {
         self.teardown().await;
         let generation = self.shared.begin_connect();
+        if let Err(error) = self.read_login().await {
+            self.shared
+                .set_state(generation, TransportState::Failed(error.kind()));
+            return Err(error);
+        }
         match dial(&target, &self.config).await {
             Ok(stream) => {
                 self.start(stream, generation);
@@ -501,6 +539,18 @@ async fn read_task<R>(
             session.options()
         };
         shared.publish_options(options);
+        if !data.is_empty()
+            && let Some(line) = shared
+                .login
+                .lock_recover()
+                .as_mut()
+                .and_then(|login| login.feed(&data, Instant::now()))
+        {
+            shared
+                .session
+                .lock_recover()
+                .encode_input(&line, &mut replies);
+        }
 
         if !replies.is_empty() {
             let reply = WriteCommand::Frame(std::mem::take(&mut replies));

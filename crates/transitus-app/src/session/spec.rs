@@ -19,7 +19,7 @@
 //!
 //! A credential or user name the session inherits from a profile is marked on the target
 //! (`inherited_login`, `crate::credential_origin`): SSH uses it (the host key prompt names it),
-//! FTP only over FTPS or with the cleartext opt-in, and the Telnet path reads no credential.
+//! FTP only over FTPS or with the cleartext opt-in, and the Telnet path reads no inherited credential: it signs in only with one chosen for a one-time connect (`cleartext` says whether the profile lets it go in cleartext).
 //!
 //! # Model gaps
 //!
@@ -189,6 +189,8 @@ pub enum Target {
         chain: Option<ProxyChain>,
         /// Username for SSH jump hosts in the chain (not in the model).
         username: Option<String>,
+        /// Whether the profile lets a credential be sent in cleartext (`allow_cleartext_credential`).
+        cleartext: bool,
     },
     Serial(SerialSessionConfig),
     /// The user's shell on this computer; what runs is decided when it starts.
@@ -439,6 +441,10 @@ impl ConnectSpec {
                 config: telnet.with_settings(telnet.settings()),
                 chain: chain()?,
                 username: None,
+                cleartext: effective
+                    .cleartext
+                    .as_ref()
+                    .is_some_and(|cleartext| cleartext.settings.allow_cleartext_credential),
             },
             ProtocolConfig::Serial(serial) => Target::Serial(serial.with_line(serial.line())),
             ProtocolConfig::Ftp(ftp) => Target::Ftp(FtpTarget::new(ftp, chain()?, inherited)),
@@ -473,6 +479,11 @@ impl ConnectSpec {
         proxy: &ProxyMode,
     ) -> Result<Self, SpecError> {
         let QuickSession { session, inherited } = quick_session(request, profiles)?;
+        let cleartext = profiles
+            .resolve_new(ProfileProtocol::of(&session.protocol))
+            .cleartext
+            .as_ref()
+            .is_some_and(|cleartext| cleartext.settings.allow_cleartext_credential);
         let input = input_of(&profiles.resolve_new(ProfileProtocol::of(&session.protocol)));
         let port = session
             .protocol
@@ -501,6 +512,7 @@ impl ConnectSpec {
                     config: telnet.with_settings(telnet.settings()),
                     chain,
                     username: None,
+                    cleartext,
                 },
                 None,
             ),

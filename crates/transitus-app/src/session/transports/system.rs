@@ -1,3 +1,4 @@
+use super::telnet_login::ChosenLogin;
 use super::*;
 use crate::session::prompt::EnteredCredential;
 
@@ -324,21 +325,45 @@ impl SystemConnector {
     fn launch_telnet(
         &self,
         tab: TabId,
-        config: &transitus_core::model::TelnetSessionConfig,
-        chain: Option<(&ProxyChain, &str)>,
-        keepalive_choice: Option<ProfileChoice<KeepaliveProfileId>>,
+        spec: &ConnectSpec,
         cols: u16,
         rows: u16,
     ) -> Result<Launch, String> {
+        let Target::Telnet {
+            config,
+            chain,
+            username,
+            cleartext,
+        } = &spec.target
+        else {
+            return Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned());
+        };
+        let chain = chain
+            .as_ref()
+            .map(|chain| (chain, username.as_deref().unwrap_or_default()));
         let profiles = self
-            .profiles(keepalive_choice, ProfileProtocol::Telnet)
+            .profiles(spec.terminal.keepalive_profile, ProfileProtocol::Telnet)
             .ending_on_misses();
         let keepalive_profile = profiles.keepalive.clone();
         let mut telnet = TelnetConfig::from_session(config);
         telnet.cols = cols;
         telnet.rows = rows;
         telnet.tcp_keepalive = keepalive_profile.as_ref().and_then(|p| p.tcp_keepalive);
-        let transport = TelnetTransport::new(telnet);
+        let mut transport = TelnetTransport::new(telnet);
+        if let Some(chosen) = spec
+            .one_time
+            .as_ref()
+            .and_then(|login| login.credential.clone())
+        {
+            transport.set_login(ChosenLogin {
+                chosen,
+                host: config.host.clone(),
+                auth: self.env.auth.clone(),
+                prompter: Arc::new(TabPrompter::new(tab, self.env.prompter.clone())),
+                cleartext: *cleartext,
+                confirmed: AtomicBool::new(false),
+            });
+        }
         let options = transport.subscribe_options();
         let keepalive = keepalive_profile.map(|profile| {
             (
@@ -503,20 +528,7 @@ impl Connector for SystemConnector {
             Target::Ssh(ssh) => {
                 self.launch_ssh(tab, ssh, keepalive, cols, rows, spec.typed_sign_in())
             }
-            Target::Telnet {
-                config,
-                chain,
-                username,
-            } => self.launch_telnet(
-                tab,
-                config,
-                chain
-                    .as_ref()
-                    .map(|chain| (chain, username.as_deref().unwrap_or_default())),
-                keepalive,
-                cols,
-                rows,
-            ),
+            Target::Telnet { .. } => self.launch_telnet(tab, spec, cols, rows),
             Target::Serial(serial) => Ok(self.launch_serial(&spec.key, serial)),
             Target::LocalShell => Ok(self.launch_local_shell(cols, rows)),
             // A file session opens a file-manager tab (`files`), never a terminal.

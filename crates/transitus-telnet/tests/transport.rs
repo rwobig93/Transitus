@@ -683,3 +683,145 @@ async fn attach_stream_runs_the_protocol_over_any_byte_stream() {
     peer.write_all(b"hi").await.unwrap();
     assert_eq!(read_exact(&mut halves.reader, 2).await, b"hi");
 }
+
+mod chosen_login {
+    use transitus_telnet::TelnetLogin;
+    use zeroize::Zeroizing;
+
+    use super::*;
+
+    async fn signed_in(username: Option<&str>) -> Session {
+        let (listener, target) = bind().await;
+        let mut transport = TelnetTransport::new(config());
+        transport.set_login(TelnetLogin {
+            username: username.map(str::to_owned),
+            password: Zeroizing::new("s3cret".to_owned()),
+        });
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+        transport.connect(target).await.unwrap();
+        let mut server = accept.await.unwrap();
+        server.set_nodelay(true).unwrap();
+        let halves = transport.split();
+        assert_eq!(read_exact(&mut server, OPENING.len()).await, OPENING);
+        Session {
+            transport,
+            halves,
+            server,
+        }
+    }
+
+    /// A plain line as the client puts it on the wire: the carriage return followed by NUL.
+    fn wire(line: &str) -> Vec<u8> {
+        let mut bytes = line.as_bytes().to_vec();
+        bytes.extend_from_slice(b"\r\0");
+        bytes
+    }
+
+    #[tokio::test]
+    async fn the_login_and_password_prompts_are_answered_once_each() {
+        let mut session = signed_in(Some("alice")).await;
+
+        session
+            .server
+            .write_all(b"Debian GNU/Linux\r\nhost login: ")
+            .await
+            .unwrap();
+        let sent = wire("alice");
+        assert_eq!(read_exact(&mut session.server, sent.len()).await, sent);
+
+        session
+            .server
+            .write_all(b"alice\r\nPassword: ")
+            .await
+            .unwrap();
+        let sent = wire("s3cret");
+        assert_eq!(read_exact(&mut session.server, sent.len()).await, sent);
+
+        // A second prompt (a refused password) is not answered again.
+        session
+            .server
+            .write_all(b"\r\nLogin incorrect\r\nhost login: ")
+            .await
+            .unwrap();
+        let mut seen = [0u8; 1];
+        let silent = tokio::time::timeout(
+            Duration::from_millis(300),
+            session.server.read_exact(&mut seen),
+        )
+        .await;
+        assert!(silent.is_err(), "nothing more is sent");
+        drop(session.halves);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_asks_is_sent_nothing() {
+        let mut session = signed_in(Some("alice")).await;
+
+        session
+            .server
+            .write_all(b"Last login: Mon\r\n$ ")
+            .await
+            .unwrap();
+        let mut seen = [0u8; 1];
+        let silent = tokio::time::timeout(
+            Duration::from_millis(300),
+            session.server.read_exact(&mut seen),
+        )
+        .await;
+        assert!(silent.is_err(), "no prompt, no answer");
+    }
+
+    #[tokio::test]
+    async fn a_credential_without_a_user_name_answers_only_the_password() {
+        let mut session = signed_in(None).await;
+
+        session.server.write_all(b"login: ").await.unwrap();
+        session.server.write_all(b"Password: ").await.unwrap();
+        let sent = wire("s3cret");
+        assert_eq!(read_exact(&mut session.server, sent.len()).await, sent);
+    }
+
+    struct Refusing;
+
+    impl transitus_telnet::LoginSource for Refusing {
+        fn login(&self) -> transitus_telnet::LoginFuture<'_> {
+            Box::pin(async { Err("no credential".to_owned()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_that_cannot_be_read_fails_the_connect_before_dialling() {
+        let (listener, target) = bind().await;
+        let mut transport = TelnetTransport::new(config());
+        transport.set_login(Refusing);
+
+        let error = transport.connect(target).await.unwrap_err();
+
+        assert!(matches!(error, TransportError::Auth(text) if text == "no credential"));
+        assert!(matches!(transport.state(), TransportState::Failed(_)));
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "nothing was dialled");
+    }
+
+    #[tokio::test]
+    async fn the_login_applies_again_after_a_reconnect() {
+        let (listener, target) = bind().await;
+        let mut transport = TelnetTransport::new(config());
+        transport.set_login(TelnetLogin {
+            username: Some("alice".into()),
+            password: Zeroizing::new("s3cret".to_owned()),
+        });
+        for _ in 0..2 {
+            let listener_ref = &listener;
+            let accept = async { listener_ref.accept().await.unwrap().0 };
+            let (connected, accepted) = tokio::join!(transport.connect(target.clone()), accept);
+            connected.unwrap();
+            let mut server = accepted;
+            let _halves = transport.split();
+            assert_eq!(read_exact(&mut server, OPENING.len()).await, OPENING);
+            server.write_all(b"login: ").await.unwrap();
+            let sent = wire("alice");
+            assert_eq!(read_exact(&mut server, sent.len()).await, sent);
+        }
+    }
+}

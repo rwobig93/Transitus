@@ -108,6 +108,7 @@ use crate::workspace::TabId;
 mod auth;
 mod chain;
 mod system;
+mod telnet_login;
 
 #[cfg(test)]
 pub use self::auth::UnlockingCredentials;

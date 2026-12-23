@@ -12,7 +12,8 @@
 #
 # Environment: CI_COMMIT_TAG, CI_COMMIT_SHA, WT_GITHUB_MIRROR_TOKEN (a GitHub token with
 # contents write on the mirror repository; scoped to the GitLab environment `release-github`).
-# Optional: MINISIGN_PUBLIC_KEY (defaults to packaging/keys/transitus.pub), RELEASE_DRY_RUN=1
+# Optional: MINISIGN_PUBLIC_KEY (defaults to packaging/keys/transitus.pub), RELEASE_GITHUB_LATEST
+# (true by default; false publishes without becoming the repository's latest release), RELEASE_DRY_RUN=1
 # to verify and print the planned GitHub calls without a token and without any request.
 #
 # Flow, using the GitHub REST API with curl and python3 for JSON (the CI image has no gh or jq):
@@ -37,6 +38,7 @@ dist_dir="target/package/dist"
 release_dir="target/release"
 public_key="${MINISIGN_PUBLIC_KEY:-packaging/keys/transitus.pub}"
 dry_run="${RELEASE_DRY_RUN:-0}"
+make_latest="${RELEASE_GITHUB_LATEST:-true}"
 github_repo="rwobig93/Transitus"
 api="https://api.github.com/repos/${github_repo}"
 uploads_api="https://uploads.github.com/repos/${github_repo}"
@@ -44,6 +46,7 @@ tag_wait_seconds=600
 tag_poll_seconds=15
 
 release_require_env CI_COMMIT_TAG CI_COMMIT_SHA
+[ "$make_latest" = true ] || [ "$make_latest" = false ] || release_fail "RELEASE_GITHUB_LATEST must be true or false"
 if [ "$dry_run" != 1 ]; then
     release_require_env WT_GITHUB_MIRROR_TOKEN
     [[ "$WT_GITHUB_MIRROR_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] ||
@@ -242,6 +245,6 @@ done
 verify_assets "$release_id"
 release_log "publishing ${CI_COMMIT_TAG}"
 gh_call PATCH "${api}/releases/${release_id}" --header 'Content-Type: application/json' \
-    --data-binary '{"draft":false,"make_latest":"true"}'
+    --data-binary "{\"draft\":false,\"make_latest\":\"${make_latest}\"}"
 gh_expect 200
 release_log "published ${CI_COMMIT_TAG} on ${github_repo}"

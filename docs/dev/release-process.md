@@ -120,6 +120,8 @@ Dry run: the command under [Run the release steps locally](#run-the-release-step
 
 Recovery: the job is safe to retry. A published release for the tag is only verified against the files (the job then succeeds without changes), and a leftover draft from a failed run is deleted and recreated. A published release whose assets differ fails the job: delete that GitHub release by hand and retry. A failure here never touches the GitLab release.
 
+Backfill: [`backfill-github.sh`](../../scripts/release/backfill-github.sh) copies every GitLab release to GitHub, oldest first, for a mirror that was created or recreated after the releases were published. Run it locally with `glab`, `curl`, `jq`, `minisign` and `WT_GITHUB_MIRROR_TOKEN` available; `--dry-run` needs no token, `--only <tag>` and `--from <tag>` narrow the run. Each release is downloaded from its GitLab asset links, goes through `publish-github.sh` with its recorded tag commit, and the download is deleted afterwards. Only the newest release becomes GitHub's `latest` (`RELEASE_GITHUB_LATEST=false` for the others). Releases from before the SBOM existed are published without it (`RELEASE_SBOM_OPTIONAL=1`, set by the script); every other gate still applies. The script is safe to re-run: published releases are verified and skipped, failures are listed in the summary and the exit status is non-zero.
+
 ### GitHub mirror
 
 GitLab pushes `main` and the protected tags to https://github.com/rwobig93/Transitus through a project push mirror (Settings > Repository > Mirroring repositories, protected branches only, divergent refs not kept). The mirror stores its own copy of the GitHub token in its URL; it does not read `WT_GITHUB_MIRROR_TOKEN`

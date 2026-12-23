@@ -58,7 +58,8 @@ release_json_escape() {
 # Every asset in dist_dir matches the canonical SHA256SUMS, the manifest carries a valid
 # signature from the committed release key and is for <version>, and the signed
 # `release_notes` (the manifest's last line, as xtask writes it) are notes exactly, or its
-# first 16 KiB followed by a `...` line. Notes that needed cleaning (CR, control characters)
+# first 16 KiB followed by a `...` line. RELEASE_SBOM_OPTIONAL=1 skips the SBOM entry check, for
+# releases that predate the SBOM (backfill-github.sh). Notes that needed cleaning (CR, control characters)
 # fail here: compare, do not guess.
 release_verify_inputs() {
     local version="$1" dist_dir="$2" sums="$3" manifest="$4" notes="$5" public_key="$6"
@@ -69,7 +70,7 @@ release_verify_inputs() {
 
     (cd "$dist_dir" && sha256sum --check --strict --quiet "${OLDPWD}/${sums}") ||
         release_fail "an asset in ${dist_dir} does not match ${sums}"
-    grep -q "^[0-9a-f]\{64\}  transitus-${version}\.cdx\.json\$" "$sums" ||
+    [ "${RELEASE_SBOM_OPTIONAL:-0}" = 1 ] || grep -q "^[0-9a-f]\{64\}  transitus-${version}\.cdx\.json\$" "$sums" ||
         release_fail "${sums} does not list the SBOM transitus-${version}.cdx.json"
     minisign -V -p "$public_key" -m "$manifest" >/dev/null ||
         release_fail "${manifest}.minisig does not verify against ${public_key}"

@@ -48,6 +48,8 @@ pub enum ClipboardError {
     Aborted,
     #[error("the clipboard content is larger than {limit} bytes")]
     TooLarge { limit: usize },
+    #[error("the clipboard transfer failed: the server refused the clipboard transfer")]
+    Refused,
     #[error("the clipboard transfer failed: {0}")]
     Transfer(String),
 }
@@ -97,14 +99,26 @@ impl ClipboardBridge {
         F: Future<Output = Result<(), E>> + Send + 'static,
         E: Display,
     {
+        self.send_classified(content, transfer, |_| false)
+    }
+
+    /// Like [`Self::send`]; a failure `refused` accepts becomes [`ClipboardError::Refused`].
+    pub fn send_classified<F, E>(
+        &mut self,
+        content: ClipboardContent,
+        transfer: impl FnOnce(ClipboardContent) -> F,
+        refused: impl FnOnce(&E) -> bool + Send + 'static,
+    ) -> impl Future<Output = Result<(), ClipboardError>> + Send + 'static
+    where
+        F: Future<Output = Result<(), E>> + Send + 'static,
+        E: Display,
+    {
         let limit = self.max_bytes;
         let fits = content.byte_len() <= limit;
         let transfer = fits.then(|| transfer(content));
         self.start(Direction::ToRemote, async move {
             match transfer {
-                Some(transfer) => transfer
-                    .await
-                    .map_err(|e| ClipboardError::Transfer(e.to_string())),
+                Some(transfer) => transfer.await.map_err(|e| Self::classify(&e, refused)),
                 None => Err(ClipboardError::TooLarge { limit }),
             }
         })
@@ -120,16 +134,35 @@ impl ClipboardBridge {
         F: Future<Output = Result<ClipboardContent, E>> + Send + 'static,
         E: Display,
     {
+        self.receive_classified(transfer, |_| false)
+    }
+
+    /// Like [`Self::receive`]; a failure `refused` accepts becomes [`ClipboardError::Refused`].
+    pub fn receive_classified<F, E>(
+        &mut self,
+        transfer: F,
+        refused: impl FnOnce(&E) -> bool + Send + 'static,
+    ) -> impl Future<Output = Result<ClipboardContent, ClipboardError>> + Send + 'static
+    where
+        F: Future<Output = Result<ClipboardContent, E>> + Send + 'static,
+        E: Display,
+    {
         let limit = self.max_bytes;
         self.start(Direction::FromRemote, async move {
-            let content = transfer
-                .await
-                .map_err(|e| ClipboardError::Transfer(e.to_string()))?;
+            let content = transfer.await.map_err(|e| Self::classify(&e, refused))?;
             if content.byte_len() > limit {
                 return Err(ClipboardError::TooLarge { limit });
             }
             Ok(content)
         })
+    }
+
+    fn classify<E: Display>(error: &E, refused: impl FnOnce(&E) -> bool) -> ClipboardError {
+        if refused(error) {
+            ClipboardError::Refused
+        } else {
+            ClipboardError::Transfer(error.to_string())
+        }
     }
 
     /// Aborts the transfer in flight in `direction`; it resolves to [`ClipboardError::Aborted`].
@@ -252,5 +285,37 @@ mod tests {
         );
         let ok = bridge.receive(async { Ok::<_, Infallible>(text("hi")) });
         assert_eq!(ok.await, Ok(text("hi")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_the_owner_classifies_as_refused_is_typed() {
+        let mut bridge = ClipboardBridge::new(TIMEOUT, 1024);
+        let refused = bridge.receive_classified(
+            async { Err::<ClipboardContent, _>("denied") },
+            |e: &&str| *e == "denied",
+        );
+        assert_eq!(refused.await, Err(ClipboardError::Refused));
+        let other = bridge.receive_classified(
+            async { Err::<ClipboardContent, _>("closed") },
+            |e: &&str| *e == "denied",
+        );
+        assert_eq!(
+            other.await,
+            Err(ClipboardError::Transfer("closed".to_owned()))
+        );
+        let sent = bridge.send_classified(
+            text("x"),
+            |_| async { Err::<(), _>("denied") },
+            |e: &&str| *e == "denied",
+        );
+        assert_eq!(sent.await, Err(ClipboardError::Refused));
+    }
+
+    #[test]
+    fn a_refusal_reads_like_the_transfer_failure_it_replaces() {
+        assert_eq!(
+            ClipboardError::Refused.to_string(),
+            "the clipboard transfer failed: the server refused the clipboard transfer"
+        );
     }
 }

@@ -481,9 +481,10 @@ impl TabChannels {
 
     fn request(&mut self, session: &RdpSession, tab: TabId, generation: u64) -> Task<Message> {
         let request = session.request_clipboard();
-        let received = self
-            .bridge
-            .receive(async move { request.await.map(ClipboardContent::Text) });
+        let received = self.bridge.receive_classified(
+            async move { request.await.map(ClipboardContent::Text) },
+            |failure| *failure == ClipboardFailure::Refused,
+        );
         Task::perform(received, move |result| Message::ClipboardReceived {
             tab,
             generation,
@@ -520,11 +521,7 @@ impl TabChannels {
 
     /// Whether `err` is a refusal of a copy that has not been retried yet; spends the retry.
     fn take_retry(&mut self, err: &ClipboardError) -> bool {
-        let refused = matches!(
-            err,
-            ClipboardError::Transfer(reason) if *reason == ClipboardFailure::Refused.to_string()
-        );
-        refused && std::mem::take(&mut self.retry)
+        matches!(err, ClipboardError::Refused) && std::mem::take(&mut self.retry)
     }
 
     /// Whether the server copied text so recently that a local offer would take the clipboard

@@ -486,7 +486,7 @@ fn consecutive_pointer_moves_keep_only_the_last_and_other_events_keep_their_orde
 }
 
 fn refused() -> ClipboardError {
-    ClipboardError::Transfer(ClipboardFailure::Refused.to_string())
+    ClipboardError::Refused
 }
 
 #[test]

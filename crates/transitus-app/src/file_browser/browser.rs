@@ -343,6 +343,11 @@ impl Pane {
         changed
     }
 
+    /// Selects nothing. Returns whether anything was selected.
+    pub fn clear_selection(&mut self) -> bool {
+        self.selection.clear()
+    }
+
     /// Reduces several selected rows to the menu row (Escape). Returns whether it changed.
     pub fn collapse(&mut self) -> bool {
         if self.selection_len() < 2 {

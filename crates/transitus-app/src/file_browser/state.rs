@@ -480,8 +480,13 @@ impl FileBrowser {
                 Vec::new()
             }
             Message::Collapse(side) => {
-                let changed = self.pane_mut(side).collapse();
+                let pane = self.pane_mut(side);
+                let changed = pane.collapse() || pane.clear_selection();
                 self.selection_moved(side, changed);
+                Vec::new()
+            }
+            Message::ClearSelections => {
+                self.clear_selections();
                 Vec::new()
             }
             Message::OpenSelected(side) => {
@@ -768,7 +773,20 @@ impl FileBrowser {
         } else {
             pane.select(name);
         }
-        if side == Side::Remote {
+        // Selecting in one pane leaves nothing selected in the other.
+        let other_cleared = match side {
+            Side::Local => self.server.clear_selection(),
+            Side::Remote => self.local.clear_selection(),
+        };
+        if side == Side::Remote || other_cleared {
+            self.sync_chmod_field();
+        }
+    }
+
+    /// Nothing stays selected in either pane; the chmod field follows the server pane.
+    pub(super) fn clear_selections(&mut self) {
+        self.local.clear_selection();
+        if self.server.clear_selection() {
             self.sync_chmod_field();
         }
     }

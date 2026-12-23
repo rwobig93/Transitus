@@ -44,6 +44,15 @@ impl Selection {
         self.cursor = Some(name.to_owned());
     }
 
+    /// Selects nothing and forgets the anchor and the cursor; whether anything was selected.
+    pub fn clear(&mut self) -> bool {
+        let had = !self.names.is_empty();
+        self.names.clear();
+        self.anchor = None;
+        self.cursor = None;
+        had
+    }
+
     /// Flips `name`; it becomes the anchor and the cursor.
     pub fn toggle(&mut self, name: &str) {
         if !self.names.remove(name) {

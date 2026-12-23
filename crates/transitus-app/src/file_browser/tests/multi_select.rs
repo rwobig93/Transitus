@@ -267,15 +267,19 @@ async fn the_keyboard_extends_selects_all_and_collapses_with_escape() {
 }
 
 #[tokio::test]
-async fn escape_is_left_alone_unless_several_rows_are_selected() {
+async fn escape_is_left_alone_unless_a_row_is_selected() {
     let mut rig = rig_with_five().await;
     let mut keys = Keyboard::default();
     press(&mut rig, "b.txt").await;
     keys.focus_list(&rig, Side::Remote);
 
     let sent = keys.send(&mut rig, &tap(Named::Escape)).await;
-    assert!(sent.is_empty(), "one row selected: {sent:?}");
+    assert_eq!(shown(&sent), ["Collapse(Remote)"], "one row selected");
+    assert_eq!(rig.browser.pane(Side::Remote).selection_len(), 0);
+    let sent = keys.send(&mut rig, &tap(Named::Escape)).await;
+    assert!(sent.is_empty(), "nothing selected: {sent:?}");
 
+    press(&mut rig, "b.txt").await;
     ctrl_click(&mut rig, &["c.txt"]).await;
     keys.focus_list(&rig, Side::Remote);
     let sent = keys.send(&mut rig, &tap(Named::Escape)).await;

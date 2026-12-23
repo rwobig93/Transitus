@@ -33,6 +33,7 @@ pub mod pane_keys;
 pub mod passthrough;
 #[cfg(test)]
 mod plain_buttons;
+pub mod press_away;
 pub mod progress_ring;
 pub mod protocol_tag;
 pub mod readonly_text;

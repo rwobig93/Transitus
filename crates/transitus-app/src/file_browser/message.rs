@@ -65,8 +65,10 @@ pub enum Message {
     Extend(Side, SelectMove),
     /// Ctrl+A: select every row of this pane.
     SelectAll(Side),
-    /// Escape: reduce several selected rows of this pane to one.
+    /// Escape: reduce several selected rows of this pane to one, or clear a single one.
     Collapse(Side),
+    /// A press landed on empty space or outside the browser: no row stays selected in either pane.
+    ClearSelections,
     /// The keyboard opened the selected entry of this pane (a folder opens, a file opens with its
     /// default application).
     OpenSelected(Side),

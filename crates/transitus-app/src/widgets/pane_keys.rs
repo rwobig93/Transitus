@@ -8,9 +8,6 @@
 //! - focus participation: `operate` reports the region to `operation.focusable`, so Tab
 //!   (`focus_next`/`focus_previous`) and `focus(id)` reach it between the path box and the
 //!   transfer buttons
-//! - the shared focus ring (a thin outline, 2 px in high-contrast themes, with an equal gap in
-//!   `primary.strong`) around the whole
-//!   list, so the focused pane is marked by a shape and not by color alone
 //! - a left press on the list focuses it and a press anywhere else unfocuses it
 //!
 //! # Keys (when the list has focus)
@@ -20,7 +17,7 @@
 //! | Up, Down, Home, End | [`PaneCommand::Step`]: move the selection (stops at the ends) |
 //! | Shift+Up, Down, Home, End | [`PaneCommand::Extend`]: extend the selection from its anchor |
 //! | Ctrl+A | [`PaneCommand::SelectAll`]: select every row |
-//! | Escape | [`PaneCommand::Collapse`]: reduce several selected rows to one (only while several are selected, see [`PaneKeys::collapses`]) |
+//! | Escape | [`PaneCommand::Collapse`]: reduce several selected rows to one, or clear a single one (only while a row is selected, see [`PaneKeys::collapses`]) |
 //! | Enter (on release) | [`PaneCommand::Open`]: open the selected folder or file |
 //! | F3 | [`PaneCommand::View`]: show the selected file in the viewer |
 //! | Backspace | [`PaneCommand::Parent`]: go up one folder |
@@ -56,9 +53,7 @@ use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, keyboard, mou
 
 use crate::panels::sftp_panel::Side;
 use crate::widgets::context_menu::ContextMenuState;
-use crate::widgets::key_button::{
-    ActivationKey, KeyOutcome, KeyState, draw_focus_ring, is_pointer_press,
-};
+use crate::widgets::key_button::{ActivationKey, KeyOutcome, KeyState, is_pointer_press};
 use crate::widgets::key_select::SelectMove;
 
 /// What a key asks of a focused pane.
@@ -70,7 +65,7 @@ pub enum PaneCommand {
     Extend(SelectMove),
     /// Select every row.
     SelectAll,
-    /// Reduce several selected rows to one.
+    /// Reduce several selected rows to one, or clear a single one.
     Collapse,
     /// Open the selected folder or file.
     Open,
@@ -222,7 +217,7 @@ impl<Message, Renderer> PaneKeys<'_, Message, Renderer> {
         self
     }
 
-    /// Whether Escape is a [`PaneCommand::Collapse`] (several rows are selected). Otherwise the
+    /// Whether Escape is a [`PaneCommand::Collapse`] (a row is selected). Otherwise the
     /// key is left alone for whatever else listens to it.
     #[must_use]
     pub fn collapses(mut self, collapses: bool) -> Self {
@@ -388,10 +383,6 @@ where
             cursor,
             viewport,
         );
-
-        if tree.state.downcast_ref::<KeyState>().is_focused() {
-            draw_focus_ring(renderer, layout.bounds(), viewport, theme);
-        }
     }
 
     fn mouse_interaction(

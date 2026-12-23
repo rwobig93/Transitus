@@ -25,6 +25,7 @@ use crate::panels::row_cues;
 use crate::widgets::filter_select::filter_select;
 use crate::widgets::hover_row::hover_row;
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
+use crate::widgets::press_away::press_away;
 use crate::widgets::ui::ButtonKind;
 use crate::{strings, style, theme};
 
@@ -202,7 +203,11 @@ impl FileBrowser {
                 .into(),
             None => space::vertical().height(Length::Shrink).into(),
         };
-        container(column![notice, body]).padding(GAP).into()
+        press_away(
+            container(column![notice, body]).padding(GAP),
+            Message::ClearSelections,
+        )
+        .into()
     }
 
     pub(super) fn notice_bar<'a>(&'a self, notice: &'a str) -> Element<'a, Message> {
@@ -462,7 +467,7 @@ impl FileBrowser {
                     .width(Length::Fill),
                 move |command| command_message(side, command),
             )
-            .collapses(pane.selection_len() > 1)
+            .collapses(pane.selection_len() > 0)
             .id(self.list_id(side));
             column![header, list]
                 .spacing(GAP)

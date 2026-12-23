@@ -2571,7 +2571,7 @@ async fn no_widget_sits_between_the_panes_and_every_transfer_route_stays() {
     rig.open_remote("/srv").await;
     rig.send(Message::Pressed(Side::Remote, "hello.txt".to_owned()))
         .await;
-    rig.send(Message::Pressed(Side::Local, "up.txt".to_owned()))
+    rig.send(Message::Moved(Side::Local, SelectMove::First))
         .await;
     rig.send(Message::DragCancelled).await;
 
@@ -3528,7 +3528,7 @@ async fn one_delete_or_name_row_at_a_time_blocks_the_other_on_either_pane() {
     rig.open_remote("/srv").await;
     rig.send(Message::Pressed(Side::Local, "mine.txt".to_owned()))
         .await;
-    rig.send(Message::Pressed(Side::Remote, "a.txt".to_owned()))
+    rig.send(Message::Moved(Side::Remote, SelectMove::First))
         .await;
 
     rig.send(Message::DeleteStart(Side::Local)).await;
@@ -4747,4 +4747,99 @@ async fn the_pane_buttons_are_as_tall_as_a_compact_button() {
             .expect("the button around the label");
         assert_eq!(button.height, compact.height);
     }
+}
+
+#[tokio::test]
+async fn clearing_the_selections_empties_both_panes_and_the_chmod_field() {
+    let mut rig = Rig::new().await;
+    rig.fs.add_file("/srv/run.sh", b"#!/bin/sh");
+    std::fs::write(rig.local_file("up.txt"), b"x").unwrap();
+    rig.send(Message::Refresh(Side::Local)).await;
+    rig.open_remote("/srv").await;
+    rig.send(Message::Pressed(Side::Remote, "run.sh".to_owned()))
+        .await;
+    rig.send(Message::Moved(Side::Local, SelectMove::First))
+        .await;
+    assert_eq!(rig.browser.chmod, "0644");
+    assert_eq!(rig.browser.pane(Side::Local).selection_len(), 1);
+
+    rig.send(Message::ClearSelections).await;
+
+    assert_eq!(rig.browser.pane(Side::Remote).selection_len(), 0);
+    assert_eq!(rig.browser.pane(Side::Local).selection_len(), 0);
+    assert_eq!(rig.browser.chmod, "");
+}
+
+#[tokio::test]
+async fn a_row_press_selects_it_and_clears_the_other_pane() {
+    let mut rig = Rig::new().await;
+    rig.fs.add_file("/srv/run.sh", b"#!/bin/sh");
+    std::fs::write(rig.local_file("up.txt"), b"x").unwrap();
+    rig.send(Message::Refresh(Side::Local)).await;
+    rig.open_remote("/srv").await;
+    rig.send(Message::Pressed(Side::Remote, "run.sh".to_owned()))
+        .await;
+    assert_eq!(rig.browser.chmod, "0644");
+
+    rig.send(Message::Pressed(Side::Local, "up.txt".to_owned()))
+        .await;
+
+    assert_eq!(rig.browser.pane(Side::Local).selected(), Some("up.txt"));
+    assert_eq!(rig.browser.pane(Side::Remote).selection_len(), 0);
+    assert_eq!(rig.browser.chmod, "");
+}
+
+#[tokio::test]
+async fn escape_clears_a_single_selection_and_arrows_restart_from_the_ends() {
+    let mut rig = Rig::new().await;
+    rig.fs.add_file("/srv/a.txt", b"a");
+    rig.fs.add_file("/srv/b.txt", b"b");
+    rig.fs.add_file("/srv/c.txt", b"c");
+    rig.open_remote("/srv").await;
+    let mut keys = Keyboard::default();
+    keys.focus_list(&rig, Side::Remote);
+    rig.send(Message::Pressed(Side::Remote, "b.txt".to_owned()))
+        .await;
+
+    let sent = keys.send(&mut rig, &tap(Named::Escape)).await;
+
+    assert!(
+        matches!(sent.as_slice(), [Message::Collapse(Side::Remote)]),
+        "{sent:?}"
+    );
+    assert_eq!(rig.browser.pane(Side::Remote).selection_len(), 0);
+    keys.send(&mut rig, &tap(Named::ArrowUp)).await;
+    assert_eq!(rig.browser.pane(Side::Remote).selected(), Some("c.txt"));
+    keys.send(&mut rig, &tap(Named::Escape)).await;
+    keys.send(&mut rig, &tap(Named::ArrowDown)).await;
+    assert_eq!(rig.browser.pane(Side::Remote).selected(), Some("a.txt"));
+}
+
+#[tokio::test]
+async fn a_press_on_empty_list_space_clears_and_one_on_a_row_does_not() {
+    use crate::panels::focus_probe::Probe;
+
+    let mut rig = Rig::new().await;
+    rig.fs.add_file("/srv/a.txt", b"a");
+    rig.open_remote("/srv").await;
+    let press = [iced::Event::Mouse(mouse::Event::ButtonPressed(
+        mouse::Button::Left,
+    ))];
+
+    let mut probe = Probe::new(rig.browser.view());
+    let mut rows = 0;
+    let mut empty = 0;
+    for x in (50..900).step_by(50) {
+        for y in (0..700).step_by(10) {
+            let sent = probe.send_at(&press, Point::new(x as f32, y as f32));
+            let row = sent.iter().any(|m| matches!(m, Message::Pressed(..)));
+            let clear = sent.iter().any(|m| matches!(m, Message::ClearSelections));
+            assert!(!(row && clear), "a row press never also clears: {sent:?}");
+            rows += usize::from(row);
+            empty += usize::from(clear);
+        }
+    }
+
+    assert!(rows > 0, "a row takes presses");
+    assert!(empty > 0, "empty space reports presses");
 }

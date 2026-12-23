@@ -4,12 +4,12 @@ Audience: administrators
 
 ## What it does
 
-Transitus looks for new releases by asking the release server (`gitlab.wobig.tech`, over https only) for the latest stable release and, when it is newer than the installed version, for that release's manifest and its signature. The request carries nothing but a `User-Agent` of `Transitus/<version>`. Pre-release tags are ignored. A check announces the update in the status bar and in Settings, and installs nothing by itself. Users install it from the notice, and what happens next depends on the install type and the update mode ([updates](../user/updates.md), [update mode](policy-reference.md#update-mode-values))
+Transitus looks for new releases by asking the project's GitHub releases (`api.github.com`, over https only) for the latest stable release and, when it is newer than the installed version, for that release's manifest and its signature. When GitHub is rate limiting, answers with a server error (5xx) or cannot be reached, it asks the GitLab release server (`gitlab.wobig.tech`) instead. A release that GitHub does not have (HTTP 404) is not looked up on GitLab. The request carries nothing but a `User-Agent` of `Transitus/<version>`; the GitHub request adds the standard `Accept: application/vnd.github+json` and `X-GitHub-Api-Version` headers. Pre-release tags are ignored. A check announces the update in the status bar and in Settings, and installs nothing by itself. Users install it from the notice, and what happens next depends on the install type and the update mode ([updates](../user/updates.md), [update mode](policy-reference.md#update-mode-values))
 
 - Interval: a background check every 24 hours unless the policy sets another interval. Each launch also checks once, about 10 seconds after start, whatever the time since the last check
 - Proxy: the system proxy settings, unless a custom proxy is configured, unless the `proxy` policy manages it, which wins over both. See [Proxy and firewall](#proxy-and-firewall)
 - Manual checks: a user's **Check now** in Settings and a click on the application name in the title bar share one cooldown of 30 seconds from the start of the previous manual check. It is not configurable and applies even where the schedule is locked
-- Rate limits: a server answer of 429, 502, 503 or 504 is retried a few times, honoring `Retry-After`, and is then given up until the next interval
+- Rate limits: a server answer of 429, 502, 503 or 504 is retried a few times, honoring `Retry-After`, and is then given up until the next interval. GitHub allows 60 unauthenticated API requests per hour and address: an answer of 403 or 429 with no requests left is not retried and moves the check to the GitLab server
 - Signatures: the manifest is verified against the minisign keys built into Transitus at check time, and again before an install. A release that fails is never announced. There is no setting to switch the verification off or to point Transitus at another server
 
 ## Setting it
@@ -70,14 +70,23 @@ Update traffic follows the proxy order in [deployment.md](deployment.md#proxy-co
 
 - With the proxy on `System`, the proxy comes from the environment (`ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, any case, with `NO_PROXY`) and, on Windows when none of these is set, from the current user's Internet Settings (`ProxyEnable`, `ProxyServer`, `ProxyOverride`)
 - PAC files and WPAD auto-detection are not supported. Where a proxy is only reachable through a PAC file, set a custom proxy by policy
-- A policy proxy and the system proxy carry no credentials, so a proxy that needs a user name and password blocks update traffic through them; allow `gitlab.wobig.tech` without authentication. A user's custom proxy with a vault credential (a password entry with a user name) authenticates update traffic while the vault is unlocked and connects without it while the vault is locked
+- A policy proxy and the system proxy carry no credentials, so a proxy that needs a user name and password blocks update traffic through them; allow the hosts below without authentication. A user's custom proxy with a vault credential (a password entry with a user name) authenticates update traffic while the vault is unlocked and connects without it while the vault is locked
 - A SOCKS policy proxy resolves the server name at the proxy
 
-Allow outbound https (TCP 443) to `gitlab.wobig.tech`. The release API and the package downloads are both served from that origin (`/api/v4/projects/applications%2Ftransitus/...`). Transitus follows at most three redirects, so if a download is handed over to another host (for example object storage behind the release server), allow that host too
+Allow outbound https (TCP 443) to these hosts
+
+| Host | Used for |
+| --- | --- |
+| `api.github.com` | The latest release (`/repos/rwobig93/Transitus/releases/latest`) |
+| `github.com` | The release's manifest, signature and package links (`/rwobig93/Transitus/releases/download/...`) |
+| `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | The file storage GitHub redirects those downloads to |
+| `gitlab.wobig.tech` | The fallback: the release API and the package downloads are both served from that origin (`/api/v4/projects/applications%2Ftransitus/...`) |
+
+Transitus follows at most three redirects. A GitHub download may only be redirected between `github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com`, and any other target is refused, so these hosts are all that is needed. If you block GitHub, checks still work through `gitlab.wobig.tech`, after a failed attempt on each check. The GitLab server may hand a download over to another host (for example object storage behind it), which must then be allowed too
 
 ## Check from a script
 
-`transitus --check-for-updates [--json]` runs one check and prints one line, for deployment scripts and monitoring. It must be the first argument. It only checks: it downloads and installs nothing, writes no update state, opens no window and is safe while Transitus runs. It uses the settings the app would use, policy and proxy included, and a release build only asks the official server. The user switch for background checks does not apply, a policy `UpdatesEnabled` = 0 does
+`transitus --check-for-updates [--json]` runs one check and prints one line, for deployment scripts and monitoring. It must be the first argument. It only checks: it downloads and installs nothing, writes no update state, opens no window and is safe while Transitus runs. It uses the settings the app would use, policy and proxy included, and a release build only asks the official sources. The user switch for background checks does not apply, a policy `UpdatesEnabled` = 0 does
 
 ```text
 transitus 0.90.0: up to date

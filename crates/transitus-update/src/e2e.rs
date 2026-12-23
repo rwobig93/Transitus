@@ -45,6 +45,10 @@ pub const MARKER: &str = "TRANSITUS-E2E-UPDATE-HOOKS-ENABLED";
 /// The release permalink URL of the loopback mock server, for example
 /// `http://127.0.0.1:41234/api/v4/projects/applications%2Ftransitus/releases/permalink/latest`.
 pub const URL_VAR: &str = "TRANSITUS_E2E_UPDATE_URL";
+/// Optional second release URL (same rules as [`URL_VAR`]) asked when the first one is rate
+/// limiting, failing or unreachable. A `/repos/...` path is read as the GitHub release shape,
+/// anything else as the GitLab one.
+pub const FALLBACK_URL_VAR: &str = "TRANSITUS_E2E_UPDATE_FALLBACK_URL";
 /// The path of a minisign public key file (`minisign -G` format) that replaces the release keys.
 pub const PUBKEY_VAR: &str = "TRANSITUS_E2E_UPDATE_PUBKEY";
 /// A public key file is about 100 bytes; anything far larger is not one.
@@ -76,10 +80,11 @@ pub enum E2eHookError {
     ReleaseKey,
 }
 
-/// The two e2e variables, read once.
+/// The e2e variables, read once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct E2eEnv {
     url: Option<OsString>,
+    fallback_url: Option<OsString>,
     pubkey: Option<PathBuf>,
 }
 
@@ -88,6 +93,7 @@ impl E2eEnv {
     pub fn from_process() -> Self {
         Self {
             url: std::env::var_os(URL_VAR),
+            fallback_url: std::env::var_os(FALLBACK_URL_VAR),
             pubkey: std::env::var_os(PUBKEY_VAR).map(PathBuf::from),
         }
     }
@@ -96,6 +102,7 @@ impl E2eEnv {
     pub fn new(url: Option<&str>, pubkey: Option<&Path>) -> Self {
         Self {
             url: url.map(OsString::from),
+            fallback_url: None,
             pubkey: pubkey.map(Path::to_path_buf),
         }
     }
@@ -108,6 +115,22 @@ impl E2eEnv {
             .filter(|url| !url.is_empty())
             .ok_or(E2eHookError::NotSet(URL_VAR))?;
         LoopbackUrl::parse(url)
+    }
+
+    /// A fallback release server for tests of the fallback path.
+    #[cfg(test)]
+    pub(crate) fn with_fallback_url(mut self, url: &str) -> Self {
+        self.fallback_url = Some(OsString::from(url));
+        self
+    }
+
+    /// The optional fallback release URL, checked like [`Self::release_url`].
+    pub(crate) fn fallback_release_url(&self) -> Result<Option<Url>, E2eHookError> {
+        self.fallback_url
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .map(LoopbackUrl::parse)
+            .transpose()
     }
 
     /// The public key file, read and checked by [`TestPublicKey`].
@@ -364,6 +387,33 @@ mod tests {
         );
         assert_eq!(url("ftp://127.0.0.1/x"), Err(E2eHookError::NotHttp));
         assert_eq!(url("not a url"), Err(E2eHookError::InvalidUrl));
+    }
+
+    #[test]
+    fn an_optional_fallback_url_follows_the_same_loopback_rules() {
+        let env = E2eEnv::new(Some("http://127.0.0.1:1/repos/o/r/releases/latest"), None);
+        let source = ReleaseSource::from_e2e(&env).expect("source");
+        assert_eq!(source.endpoints().len(), 1);
+
+        let with_fallback = env
+            .clone()
+            .with_fallback_url(&format!("http://127.0.0.1:2{LATEST_PATH}"));
+        let source = ReleaseSource::from_e2e(&with_fallback).expect("source");
+        assert_eq!(source.endpoints().len(), 2);
+
+        for refused in ["https://127.0.0.1:2/x", "http://example.org/x", "nonsense"] {
+            let env = env.clone().with_fallback_url(refused);
+            assert!(ReleaseSource::from_e2e(&env).is_err(), "{refused}");
+        }
+        // An empty value is the same as none.
+        let empty = env.with_fallback_url("");
+        assert_eq!(
+            ReleaseSource::from_e2e(&empty)
+                .expect("source")
+                .endpoints()
+                .len(),
+            1
+        );
     }
 
     #[test]

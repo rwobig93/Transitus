@@ -1,4 +1,4 @@
-//! `update-e2e-server`: the loopback GitLab release server of the end-to-end update test between
+//! `update-e2e-server`: the loopback release server of the end-to-end update test between
 //! two real builds (`scripts/update-e2e/`). A test tool only: it exists solely with the
 //! `e2e-test-hooks` feature and is never part of a package.
 //!
@@ -12,17 +12,20 @@
 //! - A throwaway minisign key pair is generated at every start. Only the public key is written
 //!   (`{key-dir}/e2e-test.pub`, for `TRANSITUS_E2E_UPDATE_PUBKEY`); the secret key lives in this
 //!   process only. `--key-dir` must not be inside `packaging/keys`, and no release key is read.
-//! - It answers the GitLab permalink request (`/api/v4/projects/applications%2Ftransitus/
-//!   releases/permalink/latest`) and serves `release-manifest.json`, its `.minisig` and every
-//!   asset of the manifest under `/dl/{name}`, with `Range` support, on `127.0.0.1` only.
+//! - It answers the GitHub shape (`/repos/rwobig93/Transitus/releases/latest`; assets under
+//!   `/rwobig93/Transitus/releases/download/v{version}/{name}` redirect to `/storage/{name}`) and
+//!   the GitLab shape for the fallback (`/api/v4/projects/applications%2Ftransitus/releases/
+//!   permalink/latest`; assets under `/dl/{name}`). It serves `release-manifest.json`, its
+//!   `.minisig` and every asset of the manifest with `Range` support, on `127.0.0.1` only.
 //! - Faults (repeatable): `tamper-asset` (the last byte of every package differs), `rogue-key`
 //!   (the manifest is signed by a key the client does not trust), `older-version` (the release
 //!   advertises a tag older than any running build), `drop-mid-download` (the first package
-//!   download is cut half way, later ones are served whole) and `no-range` (`Range` is ignored
-//!   and the whole file answered with 200).
-//! - It prints one line `ready port=<port> url=<permalink> pubkey=<file> ...` on stdout once it
-//!   listens, logs every request on stderr, and exits by itself after `--max-seconds`
-//!   (default 3600) so a forgotten run cannot linger.
+//!   download is cut half way, later ones are served whole), `no-range` (`Range` is ignored
+//!   and the whole file answered with 200) and `github-unavailable` (the GitHub release answers
+//!   500, which sends a client that has the fallback URL to the GitLab shape).
+//! - It prints one line `ready port=<port> url=<github latest> gitlab_url=<gitlab permalink>
+//!   pubkey=<file> ...` on stdout once it listens, logs every request on stderr, and exits by
+//!   itself after `--max-seconds` (default 3600) so a forgotten run cannot linger.
 //!
 //! The mock server binds an ephemeral loopback port itself, so `--port` only accepts `0`.
 //! The test keys come from [`TestKey`], which takes a one byte seed: they are throwaway keys
@@ -45,8 +48,12 @@ use transitus_update::test_sign::TestKey;
 
 const USAGE: &str = "usage: update-e2e-server --dist DIR --manifest FILE --version X.Y.Z \
 --key-dir DIR [--port 0] [--max-seconds N] [--fault MODE]...\n\
-modes: tamper-asset rogue-key older-version drop-mid-download no-range";
-const LATEST_PATH: &str = "/api/v4/projects/applications%2Ftransitus/releases/permalink/latest";
+modes: tamper-asset rogue-key older-version drop-mid-download no-range github-unavailable";
+const GITLAB_LATEST_PATH: &str =
+    "/api/v4/projects/applications%2Ftransitus/releases/permalink/latest";
+const GITHUB_LATEST_PATH: &str = "/repos/rwobig93/Transitus/releases/latest";
+const GITHUB_DOWNLOAD_PREFIX: &str = "/rwobig93/Transitus/releases/download/";
+const STORAGE_PREFIX: &str = "/storage/";
 const ASSET_PREFIX: &str = "/dl/";
 const MANIFEST_NAME: &str = "release-manifest.json";
 const SIGNATURE_NAME: &str = "release-manifest.json.minisig";
@@ -62,15 +69,17 @@ enum Fault {
     OlderVersion,
     DropMidDownload,
     NoRange,
+    GithubUnavailable,
 }
 
 impl Fault {
-    const ALL: [Fault; 5] = [
+    const ALL: [Fault; 6] = [
         Self::TamperAsset,
         Self::RogueKey,
         Self::OlderVersion,
         Self::DropMidDownload,
         Self::NoRange,
+        Self::GithubUnavailable,
     ];
 
     fn name(self) -> &'static str {
@@ -80,6 +89,7 @@ impl Fault {
             Self::OlderVersion => "older-version",
             Self::DropMidDownload => "drop-mid-download",
             Self::NoRange => "no-range",
+            Self::GithubUnavailable => "github-unavailable",
         }
     }
 
@@ -322,6 +332,47 @@ impl Release {
         }))
     }
 
+    /// The GitHub release JSON; asset links point at the host the client used and redirect to
+    /// the storage path, as GitHub redirects to its asset hosts.
+    fn github_latest(&self, host: &str) -> MockResponse {
+        if self.has(Fault::GithubUnavailable) {
+            return MockResponse::status(500);
+        }
+        let tag = format!("v{}", self.advertised);
+        let asset = |name: &str| {
+            json!({
+                "name": name,
+                "browser_download_url": format!("http://{host}{GITHUB_DOWNLOAD_PREFIX}{tag}/{name}"),
+            })
+        };
+        let assets: Vec<_> = [MANIFEST_NAME, SIGNATURE_NAME]
+            .into_iter()
+            .chain(self.asset_names.iter().map(String::as_str))
+            .map(asset)
+            .collect();
+        MockResponse::json(&json!({
+            "tag_name": tag,
+            "name": format!("Transitus {}", self.advertised),
+            "body": self.release_notes.as_deref().unwrap_or("End-to-end update test release"),
+            "draft": false,
+            "prerelease": false,
+            "html_url": format!("http://{host}/rwobig93/Transitus/releases/tag/{tag}"),
+            "assets": assets,
+        }))
+    }
+
+    /// `/rwobig93/Transitus/releases/download/v{version}/{name}` answers a redirect to the file.
+    fn github_download(rest: &str) -> (MockResponse, String) {
+        match rest.split_once('/') {
+            Some((_, name)) if Self::checked_name(name).is_ok() => (
+                MockResponse::status(302)
+                    .with_header("Location", &format!("{STORAGE_PREFIX}{name}")),
+                String::new(),
+            ),
+            _ => (MockResponse::status(404), String::new()),
+        }
+    }
+
     fn download(&self, request: &RecordedRequest, name: &str) -> (MockResponse, String) {
         match name {
             MANIFEST_NAME => (MockResponse::bytes(self.manifest.clone()), String::new()),
@@ -366,10 +417,18 @@ impl Release {
         let path = request.target.split('?').next().unwrap_or_default();
         let (response, note) = if request.method != "GET" {
             (MockResponse::status(405), String::new())
-        } else if path == LATEST_PATH {
+        } else if path == GITLAB_LATEST_PATH {
             let host = request.header("host").unwrap_or("127.0.0.1");
             (self.permalink(host), String::new())
-        } else if let Some(name) = path.strip_prefix(ASSET_PREFIX) {
+        } else if path == GITHUB_LATEST_PATH {
+            let host = request.header("host").unwrap_or("127.0.0.1");
+            (self.github_latest(host), String::new())
+        } else if let Some(rest) = path.strip_prefix(GITHUB_DOWNLOAD_PREFIX) {
+            Self::github_download(rest)
+        } else if let Some(name) = path
+            .strip_prefix(ASSET_PREFIX)
+            .or_else(|| path.strip_prefix(STORAGE_PREFIX))
+        {
             self.download(request, name)
         } else {
             (MockResponse::status(404), String::new())
@@ -405,10 +464,10 @@ fn run() -> Result<(), String> {
         MockServer::start(move |request| release.handle(request))
     };
     let faults: Vec<_> = args.faults.iter().map(|fault| fault.name()).collect();
+    let base = server.base_url();
     println!(
-        "ready port={} url={}{LATEST_PATH} pubkey={} version={} faults={}",
+        "ready port={} url={base}{GITHUB_LATEST_PATH} gitlab_url={base}{GITLAB_LATEST_PATH} pubkey={} version={} faults={}",
         server.addr().port(),
-        server.base_url(),
         pubkey.display(),
         release.advertised,
         if faults.is_empty() {

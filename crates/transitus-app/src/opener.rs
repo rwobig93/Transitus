@@ -1,10 +1,10 @@
 //! Opening a link, a folder or a file with the platform's handler.
 //!
 //! The only link the update UI ever opens is the release page of the signed release, and only
-//! when it is an https link on the release server's origin ([`release_page`]; the engine checks
-//! the same when it reads the release, this is the second look at the moment of use). Release
-//! notes are never links. Nothing is run through a shell: the handler is started with the link or
-//! the folder as one plain argument.
+//! when it is an https link on a release page of the release sources ([`release_page`]; the
+//! engine checks the same when it reads the release, this is the second look at the moment of
+//! use). Release notes are never links. Nothing is run through a shell: the handler is started
+//! with the link or the folder as one plain argument.
 //!
 //! The file browser opens files through [`FileOpener`]: the default application, the platform's
 //! "Open with" chooser (the Windows dialog, the XDG desktop portal on Linux) or a program the
@@ -180,14 +180,13 @@ pub fn runs_code(path: &Path) -> bool {
     })
 }
 
-/// The link of the release page of `info`, only when it is https on the release origin.
+/// The link of the release page of `info`, only when the release source accepts it: https on the
+/// GitHub project's releases, or https on the GitLab release origin.
 pub fn release_page(info: &UpdateInfo) -> Option<String> {
     let page = info.release_page.as_ref()?;
-    let official = ReleaseSource::official();
-    let allowed = page.scheme() == "https"
-        && page.host_str().is_some()
-        && page.origin() == official.latest_release_url().origin();
-    allowed.then(|| page.as_str().to_owned())
+    ReleaseSource::official()
+        .accepts_release_page(page)
+        .then(|| page.as_str().to_owned())
 }
 
 /// Whether `url` may be handed to the desktop: https, printable ASCII, no quotes, so it passes as
@@ -486,6 +485,7 @@ mod tests {
     }
 
     const OFFICIAL: &str = "https://gitlab.wobig.tech/applications/transitus/-/releases/v1.1.0";
+    const GITHUB_PAGE: &str = "https://github.com/rwobig93/Transitus/releases/tag/v1.1.0";
 
     #[test]
     fn project_links_are_plain_https_pages_of_the_repository_on_the_release_origin() {
@@ -515,16 +515,24 @@ mod tests {
     }
 
     #[test]
-    fn only_an_https_page_on_the_release_origin_is_openable() {
-        assert_eq!(
-            release_page(&info(Some(OFFICIAL))).as_deref(),
-            Some(OFFICIAL)
-        );
+    fn only_an_https_page_on_a_release_source_is_openable() {
+        for accepted in [OFFICIAL, GITHUB_PAGE] {
+            assert_eq!(
+                release_page(&info(Some(accepted))).as_deref(),
+                Some(accepted)
+            );
+        }
         for refused in [
             "http://gitlab.wobig.tech/applications/transitus/-/releases/v1.1.0",
             "https://evil.example/applications/transitus/-/releases/v1.1.0",
             "https://gitlab.wobig.tech:8443/releases",
             "https://gitlab.wobig.tech.evil.example/releases",
+            "http://github.com/rwobig93/Transitus/releases/tag/v1.1.0",
+            "https://github.com/evil/Transitus/releases/tag/v1.1.0",
+            "https://github.com/rwobig93/Transitus-fork/releases/tag/v1.1.0",
+            "https://github.com/rwobig93/Transitus/issues/1",
+            "https://github.com:8443/rwobig93/Transitus/releases/tag/v1.1.0",
+            "https://github.com.evil.example/rwobig93/Transitus/releases/tag/v1.1.0",
             "file:///C:/Windows/System32/calc.exe",
             "javascript:alert(1)",
         ] {

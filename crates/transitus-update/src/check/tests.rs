@@ -7,6 +7,7 @@ use transitus_core::settings::{
     AdminPolicy, ProxyConfig, ProxyKind, ProxyMode, UserSettings, resolve_settings,
 };
 
+use super::source::ReleaseShape;
 use super::*;
 use crate::manifest::MAX_RELEASE_NOTES_BYTES;
 use crate::proxy::ProxyAuth;
@@ -53,6 +54,8 @@ struct FakeRelease {
     with_signature: bool,
     signature: Option<String>,
     link_host: Option<String>,
+    /// Answer in the GitHub release shape instead of the GitLab one.
+    github: bool,
     /// Extra top-level fields of the release JSON (`description`, `_links`).
     extra: serde_json::Map<String, Value>,
 }
@@ -65,6 +68,7 @@ impl FakeRelease {
             with_signature: true,
             signature: None,
             link_host: None,
+            github: false,
             extra: serde_json::Map::new(),
         }
     }
@@ -101,13 +105,37 @@ impl FakeRelease {
                 "link_type": "other",
             }));
         }
+        if self.github {
+            let assets: Vec<_> = links
+                .iter()
+                .map(|link| {
+                    json!({
+                        "name": link["name"],
+                        "browser_download_url": link["url"].as_str().map(|url| url.replace("/dl/", "/gh/")),
+                        "size": 10,
+                    })
+                })
+                .collect();
+            return json!({
+                "tag_name": self.tag,
+                "draft": false,
+                "prerelease": false,
+                "html_url": format!("http://{host}/rwobig93/Transitus/releases/tag/{}", self.tag),
+                "assets": assets,
+            });
+        }
         json!({"tag_name": self.tag, "assets": {"count": links.len(), "links": links}})
     }
 
     fn respond(&self, request: &RecordedRequest) -> MockResponse {
         let host = request.header("host").unwrap_or("missing-host");
         match request.target.as_str() {
-            t if t.ends_with("/permalink/latest") => MockResponse::json(&self.release_json(host)),
+            t if t.ends_with("/permalink/latest") || t.ends_with("/releases/latest") => {
+                MockResponse::json(&self.release_json(host))
+            }
+            t if t.starts_with("/gh/") => {
+                MockResponse::status(302).with_header("Location", &t.replacen("/gh/", "/dl/", 1))
+            }
             t if t.ends_with(MANIFEST_ASSET_NAME) => MockResponse::json(&self.manifest),
             t if t.ends_with(SIGNATURE_ASSET_NAME) && self.with_signature => {
                 MockResponse::bytes(self.signature().into_bytes())
@@ -656,18 +684,24 @@ fn production_sources_require_https() {
     let official = ReleaseSource::official();
     assert_eq!(official.latest_release_url().scheme(), "https");
     assert_eq!(
-        official.latest_release_url().host_str(),
-        Some("gitlab.wobig.tech")
+        official.latest_release_url().as_str(),
+        "https://api.github.com/repos/rwobig93/Transitus/releases/latest"
     );
+    let [github, gitlab] = official.endpoints() else {
+        panic!("the official source is GitHub, then GitLab");
+    };
+    assert_eq!(github.shape(), ReleaseShape::GitHub);
+    assert_eq!(gitlab.shape(), ReleaseShape::GitLab);
+    assert_eq!(gitlab.url().host_str(), Some("gitlab.wobig.tech"));
     assert!(
-        official
-            .latest_release_url()
+        gitlab
+            .url()
             .as_str()
             .ends_with("/projects/applications%2Ftransitus/releases/permalink/latest")
     );
 
     let https = "https://gitlab.wobig.tech/api/v4/projects/1/packages/generic/transitus/1.0.0/release-manifest.json";
-    assert!(official.accept_asset_url(https).is_some());
+    assert!(gitlab.accept_asset(https, false).is_some());
     for rejected in [
         "http://gitlab.wobig.tech/x",
         "https://evil.example/x",
@@ -675,17 +709,16 @@ fn production_sources_require_https() {
         "https://gitlab.wobig.tech:8443/x",
         "ftp://gitlab.wobig.tech/x",
         "not a url",
+        // A GitLab release may not link to the GitHub project's hosts.
+        "https://github.com/rwobig93/Transitus/releases/download/v1.0.0/x",
     ] {
-        assert!(official.accept_asset_url(rejected).is_none(), "{rejected}");
+        assert!(gitlab.accept_asset(rejected, false).is_none(), "{rejected}");
     }
 
     // A plain-http endpoint is refused by the client itself, not just by the URL checks.
     let server = release_server(FakeRelease::new("1.2.3"));
-    let http_source = ReleaseSource {
-        latest_release_url: Url::parse(&format!("{}{LATEST_PATH}", server.base_url())).unwrap(),
-        allow_http: false,
-        direct: false,
-    };
+    let http_source =
+        ReleaseSource::https_only_for_tests(&format!("{}{LATEST_PATH}", server.base_url()));
     let result = UpdateChecker::new(version("1.0.0"), settings(ProxyPlan::default()))
         .with_source(http_source)
         .check_now();
@@ -697,6 +730,107 @@ fn production_sources_require_https() {
         "{result:?}"
     );
     assert_eq!(server.request_count(), 0);
+}
+
+const GITHUB_ASSET: &str =
+    "https://github.com/rwobig93/Transitus/releases/download/v1.2.3/release-manifest.json";
+
+#[test]
+fn github_assets_must_be_https_on_github_under_the_project_download_path() {
+    let github = ReleaseSource::official().endpoints()[0].clone();
+    assert!(github.accept_asset(GITHUB_ASSET, false).is_some());
+    for rejected in [
+        "http://github.com/rwobig93/Transitus/releases/download/v1.2.3/x",
+        "https://evil.example/rwobig93/Transitus/releases/download/v1.2.3/x",
+        "https://github.com.evil.example/rwobig93/Transitus/releases/download/v1.2.3/x",
+        "https://github.com:8443/rwobig93/Transitus/releases/download/v1.2.3/x",
+        "https://user@github.com/rwobig93/Transitus/releases/download/v1.2.3/x",
+        "https://github.com/other/Transitus/releases/download/v1.2.3/x",
+        "https://github.com/rwobig93/Transitus-fork/releases/download/v1.2.3/x",
+        "https://github.com/rwobig93/Transitus/archive/refs/tags/v1.2.3.zip",
+        "https://github.com/rwobig93/Transitus/releases/tag/v1.2.3",
+        "https://api.github.com/rwobig93/Transitus/releases/download/v1.2.3/x",
+        "https://objects.githubusercontent.com/rwobig93/Transitus/releases/download/v1.2.3/x",
+        "https://gitlab.wobig.tech/api/v4/projects/1/packages/generic/x",
+    ] {
+        assert!(github.accept_asset(rejected, false).is_none(), "{rejected}");
+    }
+
+    let page = "https://github.com/rwobig93/Transitus/releases/tag/v1.2.3";
+    assert!(github.accept_release_page(page, false).is_some());
+    for rejected in [
+        "https://github.com/evil/repo/releases/tag/v1.2.3",
+        "http://github.com/rwobig93/Transitus/releases/tag/v1.2.3",
+        "https://gitlab.wobig.tech/applications/transitus/-/releases/v1.2.3",
+    ] {
+        assert!(
+            github.accept_release_page(rejected, false).is_none(),
+            "{rejected}"
+        );
+    }
+}
+
+#[test]
+fn a_release_page_of_either_official_source_is_accepted() {
+    let official = ReleaseSource::official();
+    for accepted in [
+        "https://github.com/rwobig93/Transitus/releases/tag/v1.2.3",
+        "https://gitlab.wobig.tech/applications/transitus/-/releases/v1.2.3",
+    ] {
+        let page = Url::parse(accepted).unwrap();
+        assert!(official.accepts_release_page(&page), "{accepted}");
+    }
+    for refused in [
+        "https://evil.example/rwobig93/Transitus/releases/tag/v1.2.3",
+        "http://gitlab.wobig.tech/applications/transitus/-/releases/v1.2.3",
+        "https://github.com/rwobig93/Transitus-fork/releases/tag/v1.2.3",
+    ] {
+        let page = Url::parse(refused).unwrap();
+        assert!(!official.accepts_release_page(&page), "{refused}");
+    }
+}
+
+#[test]
+fn github_redirects_only_go_to_the_github_release_hosts() {
+    let official = ReleaseSource::official();
+    let asset = Url::parse(GITHUB_ASSET).unwrap();
+    let hop = |from: &Url, to: &str| official.accept_redirect(from, &Url::parse(to).unwrap());
+    for accepted in [
+        "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=x",
+        "https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/2",
+        "https://github.com/rwobig93/Transitus/releases/download/v1.2.3/other",
+    ] {
+        assert!(hop(&asset, accepted), "{accepted}");
+    }
+    for refused in [
+        "http://release-assets.githubusercontent.com/x",
+        "https://evil.example/x",
+        "https://githubusercontent.com/x",
+        "https://release-assets.githubusercontent.com.evil.example/x",
+        "https://release-assets.githubusercontent.com:8443/x",
+        "https://user@objects.githubusercontent.com/x",
+        "https://api.github.com/x",
+        "https://gitlab.wobig.tech/x",
+    ] {
+        assert!(!hop(&asset, refused), "{refused}");
+    }
+    // The storage hosts cannot be used to hop on to anywhere else either.
+    let storage = Url::parse("https://release-assets.githubusercontent.com/x").unwrap();
+    assert!(!hop(&storage, "https://evil.example/x"));
+    assert!(hop(&storage, "https://objects.githubusercontent.com/x"));
+
+    // The API host may only move within itself (a renamed repository).
+    let api = Url::parse(GitHubReleases::LATEST_URL).unwrap();
+    assert!(hop(
+        &api,
+        "https://api.github.com/repositories/1/releases/latest"
+    ));
+    assert!(!hop(&api, "https://evil.example/x"));
+
+    // GitLab and test sources keep following any https link.
+    let gitlab = Url::parse("https://gitlab.wobig.tech/x").unwrap();
+    assert!(hop(&gitlab, "https://storage.example/x"));
+    assert!(!hop(&gitlab, "http://storage.example/x"));
 }
 
 #[test]
@@ -875,6 +1009,313 @@ fn an_unreachable_server_is_a_network_error() {
         ),
         "{result:?}"
     );
+}
+
+const GITHUB_LATEST_PATH: &str = "/repos/rwobig93/Transitus/releases/latest";
+
+fn github_checker(base_url: &str, fallback_base_url: Option<&str>, current: &str) -> UpdateChecker {
+    let fallback = fallback_base_url.map(|base| format!("{base}{LATEST_PATH}"));
+    UpdateChecker::new(version(current), settings(ProxyPlan::default()))
+        .with_source(ReleaseSource::insecure_for_tests_with_fallback(
+            &format!("{base_url}{GITHUB_LATEST_PATH}"),
+            fallback.as_deref(),
+        ))
+        .with_retry_policy(fast_retry())
+        .with_trusted_keys(test_keys())
+}
+
+fn github_release() -> FakeRelease {
+    FakeRelease {
+        github: true,
+        ..FakeRelease::new("1.2.3")
+    }
+}
+
+#[test]
+fn a_github_release_is_found_verified_and_offered() {
+    let server = release_server(github_release());
+
+    let result = github_checker(&server.base_url(), None, "1.0.0").check_now();
+
+    let UpdateCheckResult::Available(update) = result else {
+        panic!("expected an available update, got {result:?}");
+    };
+    assert_eq!(update.version, version("1.2.3"));
+    assert_eq!(update.manifest_url.path(), "/gh/release-manifest.json");
+    assert_eq!(
+        update.signature_url.path(),
+        "/gh/release-manifest.json.minisig"
+    );
+    assert_eq!(
+        update.asset_url(MANIFEST_ASSET_NAME),
+        Some(&update.manifest_url)
+    );
+    assert_eq!(
+        update.release_page.as_ref().map(Url::path),
+        Some("/rwobig93/Transitus/releases/tag/v1.2.3")
+    );
+    // The release request names the GitHub media type and API version; asset requests do not.
+    let requests = server.requests();
+    assert_eq!(requests[0].target, GITHUB_LATEST_PATH);
+    assert_eq!(
+        requests[0].header("accept"),
+        Some("application/vnd.github+json")
+    );
+    assert_eq!(
+        requests[0].header("x-github-api-version"),
+        Some("2022-11-28")
+    );
+    for asset_request in &requests[1..] {
+        assert_eq!(asset_request.header("x-github-api-version"), None);
+        assert_ne!(
+            asset_request.header("accept"),
+            Some("application/vnd.github+json")
+        );
+    }
+    // Manifest and signature were each requested through the asset redirect.
+    assert_eq!(server.request_count(), 5);
+}
+
+#[test]
+fn a_github_release_finds_the_manifest_and_signature_by_name() {
+    let mut release = github_release();
+    release.with_signature = false;
+    let server = release_server(release);
+
+    assert_eq!(
+        github_checker(&server.base_url(), None, "1.0.0").check_now(),
+        UpdateCheckResult::Error(UpdateCheckError::MissingAsset(SIGNATURE_ASSET_NAME))
+    );
+}
+
+#[test]
+fn a_github_draft_or_pre_release_is_not_a_release() {
+    for flag in ["draft", "prerelease"] {
+        let release = github_release();
+        let server = MockServer::start(move |request| {
+            let mut json = release.release_json(request.header("host").unwrap_or_default());
+            json[flag] = json!(true);
+            MockResponse::json(&json)
+        });
+        assert_eq!(
+            github_checker(&server.base_url(), None, "1.0.0").check_now(),
+            UpdateCheckResult::NoRelease,
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn github_asset_links_off_the_api_origin_are_not_followed() {
+    let mut release = github_release();
+    release.link_host = Some("evil.example".into());
+    let server = release_server(release);
+
+    let result = github_checker(&server.base_url(), None, "1.0.0").check_now();
+
+    assert_eq!(
+        result,
+        UpdateCheckResult::Error(UpdateCheckError::UntrustedAssetUrl(MANIFEST_ASSET_NAME))
+    );
+    assert_eq!(server.request_count(), 1);
+}
+
+/// A GitLab-shaped release server and the number of requests it has seen.
+fn gitlab_fallback() -> MockServer {
+    release_server(FakeRelease::new("1.2.3"))
+}
+
+fn assert_falls_back(primary: &MockServer, fallback: &MockServer) {
+    let result =
+        github_checker(&primary.base_url(), Some(&fallback.base_url()), "1.0.0").check_now();
+    let UpdateCheckResult::Available(update) = result else {
+        panic!("expected the fallback release, got {result:?}");
+    };
+    assert_eq!(update.version, version("1.2.3"));
+    for url in update.asset_urls.values() {
+        assert_eq!(url.origin().ascii_serialization(), fallback.base_url());
+    }
+    assert!(primary.request_count() >= 1);
+    assert_eq!(fallback.request_count(), 3);
+}
+
+#[test]
+fn a_rate_limit_a_server_error_or_a_network_failure_falls_back_to_gitlab() {
+    let reset = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    let limited = |status: u16| {
+        MockServer::start(move |_| {
+            MockResponse::status(status)
+                .with_header("x-ratelimit-remaining", "0")
+                .with_header("x-ratelimit-reset", &reset.to_string())
+        })
+    };
+    for primary in [
+        limited(403),
+        limited(429),
+        MockServer::start(|_| MockResponse::status(500)),
+        MockServer::start(|_| MockResponse::status(503)),
+        MockServer::start(|_| MockResponse::status(502)),
+    ] {
+        assert_falls_back(&primary, &gitlab_fallback());
+    }
+
+    let fallback = gitlab_fallback();
+    let result =
+        github_checker("http://127.0.0.1:1", Some(&fallback.base_url()), "1.0.0").check_now();
+    assert!(
+        matches!(result, UpdateCheckResult::Available(_)),
+        "{result:?}"
+    );
+    assert_eq!(fallback.request_count(), 3);
+}
+
+#[test]
+fn a_missing_github_release_or_a_bad_answer_does_not_fall_back() {
+    let primaries = [
+        (
+            MockServer::start(|_| MockResponse::status(404)),
+            UpdateCheckResult::NoRelease,
+        ),
+        (
+            MockServer::start(|_| MockResponse::bytes(b"{".to_vec())),
+            UpdateCheckResult::Error(UpdateCheckError::InvalidRelease(
+                "EOF while parsing an object at line 1 column 1".into(),
+            )),
+        ),
+        (
+            MockServer::start(|_| MockResponse::status(403)),
+            UpdateCheckResult::Error(UpdateCheckError::HttpStatus(403)),
+        ),
+        (
+            MockServer::start(|_| MockResponse::status(401)),
+            UpdateCheckResult::Error(UpdateCheckError::HttpStatus(401)),
+        ),
+    ];
+    for (primary, expected) in primaries {
+        let fallback = gitlab_fallback();
+
+        let result =
+            github_checker(&primary.base_url(), Some(&fallback.base_url()), "1.0.0").check_now();
+
+        assert_eq!(result, expected);
+        assert_eq!(fallback.request_count(), 0);
+    }
+}
+
+#[test]
+fn a_github_release_that_fails_its_signature_is_not_worked_around_by_the_fallback() {
+    let mut release = github_release();
+    release.signature = Some(TestKey::new(9).sign(b"other"));
+    let primary = release_server(release);
+    let fallback = gitlab_fallback();
+
+    let result =
+        github_checker(&primary.base_url(), Some(&fallback.base_url()), "1.0.0").check_now();
+
+    assert!(
+        matches!(
+            result,
+            UpdateCheckResult::Error(UpdateCheckError::Untrusted(_))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(fallback.request_count(), 0);
+}
+
+#[test]
+fn when_both_sources_fail_the_fallbacks_error_is_reported() {
+    let primary = MockServer::start(|_| MockResponse::status(500));
+    let fallback = MockServer::start(|_| MockResponse::status(504));
+
+    let result =
+        github_checker(&primary.base_url(), Some(&fallback.base_url()), "1.0.0").check_now();
+
+    assert_eq!(
+        result,
+        UpdateCheckResult::Error(UpdateCheckError::HttpStatus(504))
+    );
+}
+
+#[test]
+fn an_exhausted_github_rate_limit_is_a_try_later_without_retries() {
+    let reset = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 30;
+    let server = MockServer::start(move |_| {
+        MockResponse::status(403)
+            .with_header("x-ratelimit-remaining", "0")
+            .with_header("x-ratelimit-reset", &reset.to_string())
+    });
+
+    let result = github_checker(&server.base_url(), None, "1.0.0").check_now();
+
+    let UpdateCheckResult::Error(UpdateCheckError::RateLimited {
+        retry_after: Some(wait),
+    }) = result
+    else {
+        panic!("expected a rate limit with a wait, got {result:?}");
+    };
+    assert!(
+        wait > Duration::from_secs(20) && wait <= Duration::from_secs(30),
+        "{wait:?}"
+    );
+    assert_eq!(server.request_count(), 1);
+
+    // A secondary limit says how long to wait with Retry-After, and a 403 for another reason
+    // (remaining requests left) is an ordinary error.
+    let secondary =
+        MockServer::start(|_| MockResponse::status(403).with_header("Retry-After", "3600"));
+    assert_eq!(
+        github_checker(&secondary.base_url(), None, "1.0.0").check_now(),
+        UpdateCheckResult::Error(UpdateCheckError::RateLimited {
+            retry_after: Some(Duration::from_secs(3600))
+        })
+    );
+    let forbidden =
+        MockServer::start(|_| MockResponse::status(403).with_header("x-ratelimit-remaining", "12"));
+    assert_eq!(
+        github_checker(&forbidden.base_url(), None, "1.0.0").check_now(),
+        UpdateCheckResult::Error(UpdateCheckError::HttpStatus(403))
+    );
+}
+
+#[test]
+fn a_redirect_to_an_unusable_scheme_or_a_loop_is_refused() {
+    let to_ftp = MockServer::start(|request| {
+        if request.target.starts_with("/dl/") {
+            MockResponse::status(302).with_header("Location", "ftp://127.0.0.1/x")
+        } else {
+            FakeRelease::new("1.2.3").respond(request)
+        }
+    });
+    assert_eq!(
+        checker(&to_ftp, "1.0.0").check_now(),
+        UpdateCheckResult::Error(UpdateCheckError::UntrustedRedirect)
+    );
+
+    let looping = MockServer::start(|request| {
+        if request.target.starts_with("/dl/") {
+            MockResponse::status(302).with_header("Location", &request.target)
+        } else {
+            FakeRelease::new("1.2.3").respond(request)
+        }
+    });
+    let result = checker(&looping, "1.0.0").check_now();
+    assert!(
+        matches!(
+            result,
+            UpdateCheckResult::Error(UpdateCheckError::Network(_))
+        ),
+        "{result:?}"
+    );
+    // The release, then the first manifest request and its three redirects.
+    assert_eq!(looping.request_count(), 1 + 1 + MAX_REDIRECTS as usize);
 }
 
 const PROXY_USER: &str = "proxy-user@corp";

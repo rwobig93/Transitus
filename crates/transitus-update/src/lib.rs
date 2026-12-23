@@ -20,8 +20,8 @@ mod socks4;
 pub mod test_server;
 
 pub use check::{
-    AvailableUpdate, ReleaseSource, RetryPolicy, UpdateCheckError, UpdateCheckResult,
-    UpdateChecker, UpdateSettings, is_newer_stable,
+    AvailableUpdate, GitHubReleases, ReleaseSource, RetryPolicy, UpdateCheckError,
+    UpdateCheckResult, UpdateChecker, UpdateSettings, is_newer_stable,
 };
 pub use manifest::{
     MANIFEST_ASSET_NAME, MAX_MANIFEST_BYTES, Manifest, ManifestAsset, ManifestError,

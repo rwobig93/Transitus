@@ -1,11 +1,13 @@
-//! The update check: ask the release server for the latest stable release, compare it with the
-//! running version and, when it is newer, fetch the release manifest and its minisign signature
-//! and verify them against the embedded release keys.
+//! The update check: ask the release source (GitHub, then GitLab when GitHub is rate limiting,
+//! failing or unreachable) for the latest stable release, compare it with the running version
+//! and, when it is newer, fetch the release manifest and its minisign signature and verify them
+//! against the embedded release keys.
 //!
 //! A release whose signature does not verify is a check error, so the app never announces a
 //! version (or shows release notes) that was not signed. The install step verifies again on its
 //! own before downloading anything. The only request data is a plain `User-Agent` of product and
-//! version - no identifiers, no telemetry.
+//! version, plus the media type and API version headers of the GitHub release request - no
+//! identifiers, no telemetry.
 //!
 //! [`UpdateChecker::download_to`] is the package transfer the install step uses: resumable with
 //! a `Range` request, capped at the signed size, with throttled progress reports and a cancel
@@ -36,8 +38,14 @@ use crate::proxy::{ProxyAuthSource, ProxyError, ProxyPlan};
 use crate::socks4::Socks4UserId;
 use crate::verify::{MAX_SIGNATURE_BYTES, TrustedKeys, VerifiedManifest, VerifyError};
 
-/// The release permalink of the official project (GitLab resolves `latest` to the newest release).
-const OFFICIAL_LATEST_RELEASE_URL: &str =
+mod source;
+
+pub use source::{GitHubReleases, ReleaseSource};
+use source::{ReleaseEndpoint, ReleaseShape};
+
+/// The GitLab release permalink (GitLab resolves `latest` to the newest release): the fallback
+/// when GitHub is rate limiting, failing or unreachable.
+const OFFICIAL_GITLAB_LATEST_RELEASE_URL: &str =
     "https://gitlab.wobig.tech/api/v4/projects/applications%2Ftransitus/releases/permalink/latest";
 const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: u32 = 3;
@@ -80,94 +88,6 @@ impl UpdateSettings {
     }
 }
 
-/// Where to look for releases. Production code can only reach [`ReleaseSource::official`]; the
-/// plain-http constructor exists for this crate's tests alone, so no setting can downgrade it.
-/// An e2e hooks build (feature `e2e-test-hooks`) uses [`ReleaseSource::from_e2e_env`]
-/// instead and never the official source.
-#[derive(Clone, Debug)]
-pub struct ReleaseSource {
-    latest_release_url: Url,
-    allow_http: bool,
-    /// Connect without any proxy, whatever the settings say: only the loopback source of an e2e
-    /// hooks build.
-    direct: bool,
-}
-
-impl ReleaseSource {
-    #[expect(
-        clippy::expect_used,
-        reason = "OFFICIAL_LATEST_RELEASE_URL is a pinned literal covered by the check tests"
-    )]
-    pub fn official() -> Self {
-        Self {
-            latest_release_url: Url::parse(OFFICIAL_LATEST_RELEASE_URL)
-                .expect("the official release URL is valid"),
-            allow_http: false,
-            direct: false,
-        }
-    }
-
-    /// The source this build talks to: [`Self::official`], or in an e2e hooks build only the
-    /// loopback server of [`Self::from_e2e_env`] (an unreachable loopback address when the
-    /// variable is unusable - never the official server).
-    #[cfg(not(feature = "e2e-test-hooks"))]
-    pub(crate) fn for_build() -> Self {
-        Self::official()
-    }
-
-    #[cfg(feature = "e2e-test-hooks")]
-    #[expect(clippy::expect_used, reason = "UNCONFIGURED_URL is a pinned literal")]
-    pub(crate) fn for_build() -> Self {
-        Self::from_e2e_env().unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "e2e hooks build without a usable release URL: checks fail");
-            Self {
-                latest_release_url: Url::parse(crate::e2e::UNCONFIGURED_URL)
-                    .expect("the unconfigured e2e URL is valid"),
-                allow_http: true,
-                direct: true,
-            }
-        })
-    }
-
-    /// e2e hooks build only: the release server named by `TRANSITUS_E2E_UPDATE_URL`,
-    /// accepted only as plain http to `127.0.0.1` or `[::1]` and always reached without a proxy.
-    /// See [`crate::e2e`].
-    #[cfg(feature = "e2e-test-hooks")]
-    pub fn from_e2e_env() -> Result<Self, crate::e2e::E2eHookError> {
-        Self::from_e2e(&crate::e2e::E2eEnv::from_process())
-    }
-
-    #[cfg(feature = "e2e-test-hooks")]
-    pub(crate) fn from_e2e(env: &crate::e2e::E2eEnv) -> Result<Self, crate::e2e::E2eHookError> {
-        Ok(Self {
-            latest_release_url: env.release_url()?,
-            allow_http: true,
-            direct: true,
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn insecure_for_tests(latest_release_url: &str) -> Self {
-        Self {
-            latest_release_url: Url::parse(latest_release_url).expect("test URL"),
-            allow_http: true,
-            direct: false,
-        }
-    }
-
-    pub fn latest_release_url(&self) -> &Url {
-        &self.latest_release_url
-    }
-
-    /// An asset link from the release JSON is only followed when it is https (or http for test
-    /// sources) and on the same origin as the release API.
-    fn accept_asset_url(&self, link: &str) -> Option<Url> {
-        let url = Url::parse(link).ok()?;
-        let scheme_ok = url.scheme() == "https" || (self.allow_http && url.scheme() == "http");
-        (scheme_ok && url.origin() == self.latest_release_url.origin()).then_some(url)
-    }
-}
-
 /// How hard to retry when the server pushes back (429, 502, 503, 504).
 ///
 /// Unauthenticated rate limits of the self-hosted GitLab instance are unverified, so this honors
@@ -207,11 +127,13 @@ pub struct AvailableUpdate {
     pub manifest_url: Url,
     /// Where the minisign signature of `manifest_bytes` lives.
     pub signature_url: Url,
-    /// Every release asset link that passed the same-origin https check, by asset name. Links
+    /// Every release asset link that passed the source's link rule ([`GitHubReleases`] for GitHub,
+    /// the release API's origin for GitLab), by asset name. Links
     /// failing it are dropped, so an asset missing here cannot be downloaded.
     pub asset_urls: BTreeMap<String, Url>,
-    /// The release's web page (`_links.self` of the release JSON), kept only when it is https
-    /// on the release API's origin. Unsigned display data: a link for the user, nothing more.
+    /// The release's web page (`html_url`, or `_links.self` of a GitLab release), kept only when
+    /// it passes the same link rule as the assets. Unsigned display data: a link for the user,
+    /// nothing more.
     pub release_page: Option<Url>,
 }
 
@@ -221,7 +143,7 @@ impl AvailableUpdate {
         self.asset_urls.get(name)
     }
 
-    /// The release notes from the signed manifest (never the unsigned GitLab release
+    /// The release notes from the signed manifest (never the unsigned release
     /// description): plain text, cleaned and at most
     /// [`crate::MAX_RELEASE_NOTES_BYTES`]. Show them as plain text only - not markup, not links.
     pub fn release_notes(&self) -> Option<&str> {
@@ -271,6 +193,8 @@ pub enum UpdateCheckError {
     MissingAsset(&'static str),
     #[error("the `{0}` asset link is not an https link on the update server")]
     UntrustedAssetUrl(&'static str),
+    #[error("the update server redirected to a link that is not trusted")]
+    UntrustedRedirect,
     #[error(transparent)]
     InvalidManifest(#[from] ManifestError),
     /// The manifest signature did not verify against an embedded release key.
@@ -280,6 +204,18 @@ pub enum UpdateCheckError {
     ManifestVersionMismatch { release: Version, manifest: Version },
     #[error("the download ended after {received} of {expected} bytes")]
     Incomplete { received: u64, expected: u64 },
+}
+
+impl UpdateCheckError {
+    /// Whether the next release source may be asked instead: the server is rate limiting,
+    /// failing or unreachable. A refusal about the data itself (untrusted, invalid) is never
+    /// worked around by asking elsewhere.
+    fn allows_fallback(&self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited { .. } | Self::Network(_) | Self::HttpStatus(500..=599)
+        )
+    }
 }
 
 impl From<VerifyError> for UpdateCheckError {
@@ -520,6 +456,7 @@ struct SignedManifest {
     signature_url: Url,
 }
 
+/// The release JSON of GitLab.
 #[derive(Deserialize)]
 pub(crate) struct Release {
     tag_name: String,
@@ -532,12 +469,6 @@ pub(crate) struct Release {
     links: Option<serde_json::Value>,
 }
 
-impl Release {
-    fn self_link(&self) -> Option<&str> {
-        self.links.as_ref()?.get("self")?.as_str()
-    }
-}
-
 #[derive(Default, Deserialize)]
 struct ReleaseAssets {
     #[serde(default)]
@@ -548,6 +479,83 @@ struct ReleaseAssets {
 struct AssetLink {
     name: String,
     url: String,
+}
+
+/// The release JSON of GitHub (`GET /repos/{owner}/{repo}/releases/latest`).
+#[derive(Deserialize)]
+pub(crate) struct GitHubRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// What a check needs from either release JSON.
+struct ReleaseInfo {
+    tag_name: String,
+    /// `false` for a draft, a pre-release or an upcoming release.
+    published: bool,
+    assets: Vec<AssetLink>,
+    page: Option<String>,
+}
+
+impl ReleaseInfo {
+    fn parse(shape: ReleaseShape, body: &[u8]) -> Result<Self, UpdateCheckError> {
+        let invalid = |err: serde_json::Error| UpdateCheckError::InvalidRelease(err.to_string());
+        Ok(match shape {
+            ReleaseShape::GitLab => serde_json::from_slice::<Release>(body)
+                .map_err(invalid)?
+                .into(),
+            ReleaseShape::GitHub => serde_json::from_slice::<GitHubRelease>(body)
+                .map_err(invalid)?
+                .into(),
+        })
+    }
+}
+
+impl From<Release> for ReleaseInfo {
+    fn from(release: Release) -> Self {
+        let page = release
+            .links
+            .as_ref()
+            .and_then(|links| links.get("self")?.as_str())
+            .map(str::to_owned);
+        Self {
+            tag_name: release.tag_name,
+            published: !release.upcoming_release,
+            assets: release.assets.links,
+            page,
+        }
+    }
+}
+
+impl From<GitHubRelease> for ReleaseInfo {
+    fn from(release: GitHubRelease) -> Self {
+        Self {
+            tag_name: release.tag_name,
+            published: !(release.draft || release.prerelease),
+            assets: release
+                .assets
+                .into_iter()
+                .map(|asset| AssetLink {
+                    name: asset.name,
+                    url: asset.browser_download_url,
+                })
+                .collect(),
+            page: release.html_url,
+        }
+    }
 }
 
 struct Response {
@@ -628,22 +636,50 @@ impl UpdateChecker {
         }
     }
 
+    /// Asks the endpoints in order; the next one is asked only when the previous one is rate
+    /// limiting, failing or unreachable (a missing release or a bad answer ends the check).
     fn check(&self) -> Result<UpdateCheckResult, UpdateCheckError> {
         let agent = self.build_agent(REQUEST_TIMEOUT)?;
+        let endpoints = self.source.endpoints();
+        let mut result = Err(UpdateCheckError::Network("no release source".into()));
+        for (index, endpoint) in endpoints.iter().enumerate() {
+            result = self.check_endpoint(&agent, endpoint);
+            let more = index + 1 < endpoints.len();
+            match &result {
+                Err(err) if more && err.allows_fallback() => {
+                    tracing::warn!(error = %err, "release source unavailable, trying the next one");
+                }
+                _ => break,
+            }
+        }
+        result
+    }
 
+    fn check_endpoint(
+        &self,
+        agent: &ureq::Agent,
+        endpoint: &ReleaseEndpoint,
+    ) -> Result<UpdateCheckResult, UpdateCheckError> {
+        let headers: &[(&str, &str)] = match endpoint.shape() {
+            ReleaseShape::GitHub => &[
+                ("Accept", GitHubReleases::ACCEPT),
+                ("X-GitHub-Api-Version", GitHubReleases::API_VERSION),
+            ],
+            ReleaseShape::GitLab => &[],
+        };
         let response = self.get(
-            &agent,
-            self.source.latest_release_url().as_str(),
+            agent,
+            endpoint.url().as_str(),
             MAX_RELEASE_JSON_BYTES,
+            headers,
         )?;
         match response.status {
             200 => {}
             404 => return Ok(UpdateCheckResult::NoRelease),
             status => return Err(UpdateCheckError::HttpStatus(status)),
         }
-        let release: Release = serde_json::from_slice(&response.body)
-            .map_err(|err| UpdateCheckError::InvalidRelease(err.to_string()))?;
-        if release.upcoming_release {
+        let release = ReleaseInfo::parse(endpoint.shape(), &response.body)?;
+        if !release.published {
             return Ok(UpdateCheckResult::NoRelease);
         }
 
@@ -654,7 +690,7 @@ impl UpdateChecker {
             // The signing time shows whether "up to date" is only a release server that stopped
             // publishing. A server that cannot deliver the manifest does not turn the answer
             // into an error, but a manifest that fails its signature does.
-            let signed_at = match self.signed_manifest(&agent, &release, &version) {
+            let signed_at = match self.signed_manifest(agent, endpoint, &release, &version) {
                 Ok(signed) => signed.manifest.signed_at(),
                 Err(
                     err @ (UpdateCheckError::Untrusted(_)
@@ -676,17 +712,18 @@ impl UpdateChecker {
             manifest_bytes,
             manifest_url,
             signature_url,
-        } = self.signed_manifest(&agent, &release, &version)?;
+        } = self.signed_manifest(agent, endpoint, &release, &version)?;
+        let allow_http = self.source.allow_http();
         let release_page = release
-            .self_link()
-            .and_then(|link| self.source.accept_asset_url(link));
+            .page
+            .as_deref()
+            .and_then(|link| endpoint.accept_release_page(link, allow_http));
 
         let asset_urls = release
             .assets
-            .links
             .iter()
             .filter_map(|link| {
-                let url = self.source.accept_asset_url(&link.url)?;
+                let url = endpoint.accept_asset(&link.url, allow_http)?;
                 Some((link.name.clone(), url))
             })
             .collect();
@@ -708,18 +745,19 @@ impl UpdateChecker {
     fn signed_manifest(
         &self,
         agent: &ureq::Agent,
-        release: &Release,
+        endpoint: &ReleaseEndpoint,
+        release: &ReleaseInfo,
         version: &Version,
     ) -> Result<SignedManifest, UpdateCheckError> {
-        let manifest_url = self.asset_url(&release.assets, MANIFEST_ASSET_NAME)?;
-        let signature_url = self.asset_url(&release.assets, SIGNATURE_ASSET_NAME)?;
+        let manifest_url = self.asset_url(endpoint, release, MANIFEST_ASSET_NAME)?;
+        let signature_url = self.asset_url(endpoint, release, SIGNATURE_ASSET_NAME)?;
 
-        let response = self.get(agent, manifest_url.as_str(), MAX_MANIFEST_BYTES)?;
+        let response = self.get(agent, manifest_url.as_str(), MAX_MANIFEST_BYTES, &[])?;
         if response.status != 200 {
             return Err(UpdateCheckError::HttpStatus(response.status));
         }
         let manifest_bytes = response.body;
-        let signature = self.get(agent, signature_url.as_str(), MAX_SIGNATURE_BYTES)?;
+        let signature = self.get(agent, signature_url.as_str(), MAX_SIGNATURE_BYTES, &[])?;
         if signature.status != 200 {
             return Err(UpdateCheckError::HttpStatus(signature.status));
         }
@@ -741,18 +779,20 @@ impl UpdateChecker {
         })
     }
 
+    /// The link of the asset called `name`, found by exact name in the release's asset list.
     fn asset_url(
         &self,
-        assets: &ReleaseAssets,
+        endpoint: &ReleaseEndpoint,
+        release: &ReleaseInfo,
         name: &'static str,
     ) -> Result<Url, UpdateCheckError> {
-        let link = assets
-            .links
+        let link = release
+            .assets
             .iter()
             .find(|link| link.name == name)
             .ok_or(UpdateCheckError::MissingAsset(name))?;
-        self.source
-            .accept_asset_url(&link.url)
+        endpoint
+            .accept_asset(&link.url, self.source.allow_http())
             .ok_or(UpdateCheckError::UntrustedAssetUrl(name))
     }
 
@@ -764,7 +804,7 @@ impl UpdateChecker {
         max_bytes: usize,
     ) -> Result<Vec<u8>, UpdateCheckError> {
         let agent = self.build_agent(REQUEST_TIMEOUT)?;
-        let response = self.get(&agent, url.as_str(), max_bytes)?;
+        let response = self.get(&agent, url.as_str(), max_bytes, &[])?;
         match response.status {
             200 => Ok(response.body),
             status => Err(UpdateCheckError::HttpStatus(status)),
@@ -805,7 +845,7 @@ impl UpdateChecker {
             observer.stop_if_cancelled()?;
             let range = (offset > 0).then_some(offset);
             let response = self
-                .send(&agent, url.as_str(), range)
+                .send(&agent, url.as_str(), range, &[])
                 .map_err(DownloadError::interrupted)?;
             let status = response.status().as_u16();
             let content_range = response
@@ -901,15 +941,15 @@ impl UpdateChecker {
             .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .build();
         let builder = ureq::Agent::config_builder()
-            .https_only(!self.source.allow_http)
+            .https_only(!self.source.allow_http())
             .http_status_as_error(false)
-            .max_redirects(MAX_REDIRECTS)
+            .max_redirects(0)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_global(Some(timeout))
             .user_agent(format!("Transitus/{}", self.current))
             .tls_config(tls);
         let mut socks4_user_id = false;
-        let builder = if self.source.direct {
+        let builder = if self.source.direct() {
             // The loopback server of an e2e hooks build is never reached through a proxy.
             builder.proxy(None)
         } else {
@@ -923,7 +963,7 @@ impl UpdateChecker {
                     builder.proxy(Some(proxy))
                 }
                 // Only test sources are plain http; they must not depend on the machine's proxy.
-                None if self.source.allow_http => builder.proxy(None),
+                None if self.source.allow_http() => builder.proxy(None),
                 None => builder,
             }
         };
@@ -941,8 +981,9 @@ impl UpdateChecker {
         agent: &ureq::Agent,
         url: &str,
         max_body: usize,
+        headers: &[(&str, &str)],
     ) -> Result<Response, UpdateCheckError> {
-        let response = self.send(agent, url, None)?;
+        let response = self.send(agent, url, None, headers)?;
         let status = response.status().as_u16();
         let body = response
             .into_body()
@@ -956,19 +997,57 @@ impl UpdateChecker {
         Ok(Response { status, body })
     }
 
-    /// Sends a GET (from byte `range_from` on, when given), retrying on server pushback, and
-    /// returns the first other response. Transport failures are not retried: they mean the
-    /// server is unreachable, and the next scheduled check tries again.
+    /// Sends a GET (from byte `range_from` on, when given) and follows redirects by hand, so
+    /// every hop is checked by [`ReleaseSource::accept_redirect`] before it is requested.
     fn send(
         &self,
         agent: &ureq::Agent,
         url: &str,
         range_from: Option<u64>,
+        headers: &[(&str, &str)],
+    ) -> Result<ureq::http::Response<ureq::Body>, UpdateCheckError> {
+        let mut current =
+            Url::parse(url).map_err(|err| UpdateCheckError::Network(err.to_string()))?;
+        for _ in 0..=MAX_REDIRECTS {
+            let response = self.send_hop(agent, current.as_str(), range_from, headers)?;
+            if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                return Ok(response);
+            }
+            let Some(location) = response
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+            else {
+                return Ok(response);
+            };
+            let next = current
+                .join(location)
+                .map_err(|_| UpdateCheckError::UntrustedRedirect)?;
+            if !self.source.accept_redirect(&current, &next) {
+                return Err(UpdateCheckError::UntrustedRedirect);
+            }
+            current = next;
+        }
+        Err(UpdateCheckError::Network("too many redirects".into()))
+    }
+
+    /// One request, retried on server pushback; returns the first other response. Transport
+    /// failures are not retried: they mean the server is unreachable, and the next scheduled
+    /// check tries again.
+    fn send_hop(
+        &self,
+        agent: &ureq::Agent,
+        url: &str,
+        range_from: Option<u64>,
+        headers: &[(&str, &str)],
     ) -> Result<ureq::http::Response<ureq::Body>, UpdateCheckError> {
         let max_attempts = self.retry.max_attempts.max(1);
         let mut attempt = 1;
         loop {
             let mut request = agent.get(url);
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
             if let Some(from) = range_from {
                 request = request.header("Range", format!("bytes={from}-"));
             }
@@ -977,6 +1056,11 @@ impl UpdateChecker {
                 .map_err(|err| UpdateCheckError::Network(err.to_string()))?;
             let status = response.status().as_u16();
 
+            if let Some(limit) = ApiRateLimit::of(&response) {
+                return Err(UpdateCheckError::RateLimited {
+                    retry_after: limit.wait(),
+                });
+            }
             if matches!(status, 429 | 502 | 503 | 504) {
                 let retry_after = retry_after(&response);
                 let delay = retry_after.unwrap_or_else(|| {
@@ -1027,6 +1111,38 @@ fn retry_after(response: &ureq::http::Response<ureq::Body>) -> Option<Duration> 
         .parse::<u64>()
         .ok()?;
     Some(Duration::from_secs(seconds))
+}
+
+/// The GitHub API's way of saying "later": `403` or `429` with `x-ratelimit-remaining: 0`, or a
+/// `403` carrying `Retry-After` (secondary limit). Waiting is pointless within one check, so it
+/// is reported as rate limited without a retry.
+struct ApiRateLimit {
+    wait: Option<Duration>,
+}
+
+impl ApiRateLimit {
+    fn of(response: &ureq::http::Response<ureq::Body>) -> Option<Self> {
+        let status = response.status().as_u16();
+        let header = |name: &str| response.headers().get(name)?.to_str().ok().map(str::trim);
+        let exhausted = header("x-ratelimit-remaining") == Some("0");
+        let limited = match status {
+            429 => exhausted,
+            403 => exhausted || header("retry-after").is_some(),
+            _ => false,
+        };
+        limited.then(|| Self {
+            wait: retry_after(response).or_else(|| {
+                let reset = header("x-ratelimit-reset")?.parse::<u64>().ok()?;
+                (SystemTime::UNIX_EPOCH + Duration::from_secs(reset))
+                    .duration_since(SystemTime::now())
+                    .ok()
+            }),
+        })
+    }
+
+    fn wait(&self) -> Option<Duration> {
+        self.wait
+    }
 }
 
 #[cfg(test)]

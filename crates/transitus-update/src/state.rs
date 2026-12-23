@@ -117,6 +117,7 @@ impl CheckErrorClass {
             | UpdateCheckError::InvalidTag(_)
             | UpdateCheckError::MissingAsset(_)
             | UpdateCheckError::UntrustedAssetUrl(_)
+            | UpdateCheckError::UntrustedRedirect
             | UpdateCheckError::InvalidManifest(_)
             | UpdateCheckError::ManifestVersionMismatch { .. } => Self::InvalidRelease,
         }

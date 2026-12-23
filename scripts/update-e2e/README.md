@@ -2,7 +2,7 @@
 
 Audience: maintainers
 
-This test checks that the self-updater works from one real build to the next, per install type. `run.sh` (Linux, and the Windows zip in Git Bash) and `run.ps1` (Windows, adds the MSI) build an old and a new version of Transitus with the e2e update hooks, publish the new one as a locally signed release on a loopback mock GitLab server and update the old install through the real updater code
+This test checks that the self-updater works from one real build to the next, per install type. `run.sh` (Linux, and the Windows zip in Git Bash) and `run.ps1` (Windows, adds the MSI) build an old and a new version of Transitus with the e2e update hooks, publish the new one as a locally signed release on a loopback mock release server (GitHub shape first, GitLab shape as the fallback) and update the old install through the real updater code
 
 ## What a run does
 
@@ -31,6 +31,7 @@ Negative cases run on the portable archive (tarball on Linux, zip on Windows), e
 - `rogue-key`: a manifest signed by a key the client does not trust is refused before any package is downloaded
 - `older-version`: an older release is not offered (`--check-for-updates` reports `up_to_date`)
 - `drop-mid-download`: the first download is cut half way and fails, the second resumes with a `Range` request; with `no-range` the server ignores `Range` and the retry downloads the whole file again
+- `github-unavailable` (server fault, not scripted as a case): the GitHub-shaped release answers 500 and a client with `TRANSITUS_E2E_UPDATE_FALLBACK_URL` falls back to the GitLab-shaped one; the server prints both URLs (`url=` and `gitlab_url=`) on its ready line
 - failed start: `--e2e-crash-on-start` after an update; the new files stay in place (nothing is reverted without an answer), the third start prints `transitus --rollback-update` when no dialog is possible, and `--rollback-update` restores the old version
 
 Every run also checks `transitus --check-for-updates --json`: `available` (exit 10) before the update and `up_to_date` (exit 0) after

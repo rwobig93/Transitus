@@ -17,7 +17,7 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Component, Path};
 
-use crate::check::{Release, parse_content_range};
+use crate::check::{GitHubRelease, Release, parse_content_range};
 use crate::install::{extract_tar_gz, extract_zip, safe_relative_path};
 use crate::manifest::Manifest;
 
@@ -86,6 +86,7 @@ fn manifest(bytes: &[u8]) {
 
 fn release(bytes: &[u8]) {
     let _ = serde_json::from_slice::<Release>(bytes);
+    let _ = serde_json::from_slice::<GitHubRelease>(bytes);
 }
 
 fn relative_path(bytes: &[u8]) {

@@ -6,7 +6,7 @@ with -Msi a per-user MSI.
 .DESCRIPTION
 The portable zip flow is the Linux one in scripts/update-e2e/run.sh run through Git Bash with
 `--kinds zip`: it builds an OLD (default 0.90.0) and a NEW (0.91.0) e2e-hooks zip, publishes the
-NEW one on a loopback mock GitLab server signed with a key generated for the run, installs the OLD
+NEW one on a loopback mock release server (GitHub shape, GitLab shape as fallback) signed with a key generated for the run, installs the OLD
 one in a temp folder, updates it through the real updater, checks the restart, the rollback copy
 and data\, then runs the negative cases (tampered package, untrusted signing key, older release,
 a download cut half way and resumed, a new version that never starts and `--rollback-update`).
@@ -393,9 +393,11 @@ class MsiCase {
 		}
 		[Assert]::True([bool]$line, "the release server never became ready")
 		$url = [regex]::Match($line, "url=(\S+)").Groups[1].Value
+		$fallbackUrl = [regex]::Match($line, "gitlab_url=(\S+)").Groups[1].Value
 		$pubkey = [regex]::Match($line, "pubkey=(.+?) version=").Groups[1].Value
 		$this.Runner = [Runner]::new((Join-Path $this.LogDir "commands-msi.log"), @{
 				"TRANSITUS_E2E_UPDATE_URL" = $url
+				"TRANSITUS_E2E_UPDATE_FALLBACK_URL" = $fallbackUrl
 				"TRANSITUS_E2E_UPDATE_PUBKEY" = $pubkey
 				"APPDATA" = (Join-Path $this.AppData "Roaming")
 				"LOCALAPPDATA" = (Join-Path $this.AppData "Local")

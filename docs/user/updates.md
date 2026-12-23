@@ -59,7 +59,7 @@ Transitus checks once about 10 seconds after each start (when **Automatically ch
 | **Install now** | Starts the install. **Download now** for a Debian package, which only downloads |
 | **Remind me tomorrow** | Hides this version from background checks for 24 hours |
 | **Skip this version** | Hides this version from background checks until a newer one is released. **Check now** in Settings still shows it |
-| **Release page** | Opens the release page in your browser (only an https page on the release server opens) |
+| **Release page** | Opens the release page in your browser (only an https page on the project's GitHub releases or on its GitLab release server opens) |
 | **Check now** | Checks again for an update found before Transitus last closed, so it can be installed |
 | **Close** | Closes the update window and changes nothing |
 | **Open log folder** | Shows the log folder, or the installer log folder after a failed Windows Installer run |
@@ -112,7 +112,7 @@ Your sessions and settings stay where they are
 - Windows MSI: uninstall the newer version first, then run the older MSI. Windows Installer refuses to install an older version over a newer one
 - Windows portable zip, Linux tarball: close Transitus, move the contents of `.transitus-update/rollback-<version>` back into the install folder and keep `data`. The replaced files of the newer version are in `.transitus-update/failed-<version>`
 - AppImage: close Transitus and rename `<file>.previous` to `<file>`
-- Other cases: download the older release from the [releases page](https://gitlab.wobig.tech/applications/transitus/-/releases) and install it as for a first install
+- Other cases: download the older release from the [releases page](https://github.com/rwobig93/Transitus/releases) and install it as for a first install
 
 ## Check from the command line
 
@@ -132,7 +132,7 @@ Add `--json` for one JSON line with `status`, `current_version`, `latest_version
 
 For a copy Transitus cannot update itself, or when updates are turned off
 
-1. Open the releases page at <https://gitlab.wobig.tech/applications/transitus/-/releases>
+1. Open the releases page at <https://github.com/rwobig93/Transitus/releases> (the same files are on <https://gitlab.wobig.tech/applications/transitus/-/releases>)
 2. Download the package that matches how you installed Transitus (the table below)
 3. Check it against `SHA256SUMS` from the same release. The [release process](../dev/release-process.md) shows how, and how to verify the signed `release-manifest.json`
 4. Install it as described for your install type
@@ -148,7 +148,7 @@ For a copy Transitus cannot update itself, or when updates are turned off
 
 ## What Transitus checks and sends
 
-- A check asks the project's release server over https for the latest stable release and sends nothing but a `User-Agent` of `Transitus/<version>`. Pre-releases are ignored. The default interval is 24 hours
+- A check asks the project's GitHub releases over https for the latest stable release, and the GitLab release server when GitHub is rate limiting, failing or unreachable, and sends nothing but a `User-Agent` of `Transitus/<version>` (the GitHub request adds the standard `Accept` and `X-GitHub-Api-Version` headers). Pre-releases are ignored. The default interval is 24 hours
 - Before installing, Transitus verifies the release manifest's signature against keys built into it, refuses any version that is not newer than the one running, and checks the package's size and SHA-256 against the signed manifest. If anything fails, your installed version is left alone
 - Release notes come from the signed manifest and are shown as plain text
 - Updates use the same proxy as your connections; [Proxy and firewall](../admin/update-check-policy.md#proxy-and-firewall) lists what a network has to allow

@@ -341,7 +341,8 @@ impl FailureClass {
             | UpdateCheckError::InvalidRelease(_)
             | UpdateCheckError::InvalidTag(_)
             | UpdateCheckError::MissingAsset(_)
-            | UpdateCheckError::UntrustedAssetUrl(_) => Self::InvalidRelease,
+            | UpdateCheckError::UntrustedAssetUrl(_)
+            | UpdateCheckError::UntrustedRedirect => Self::InvalidRelease,
         }
     }
 

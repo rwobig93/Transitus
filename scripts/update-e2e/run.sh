@@ -4,7 +4,7 @@
 # this script and adds the optional per-user MSI case.
 #
 # Builds an OLD (default 0.90.0) and a NEW (0.91.0) e2e-hooks package of each kind, publishes the
-# NEW ones as a locally signed release on a loopback mock GitLab server
+# NEW ones as a locally signed release on a loopback mock release server (GitHub shape, GitLab shape as fallback)
 # (crates/transitus-update/src/bin/update-e2e-server.rs), installs the OLD one and updates it to
 # the NEW one through the real updater code:
 #   tarball   extract, `transitus --e2e-update install`, restart, rollback copy, data/ intact
@@ -99,6 +99,7 @@ SERVER_LOG=""
 SERVER_COUNT=0
 CASE_SLUG="main"
 E2E_URL=""
+E2E_FALLBACK_URL=""
 E2E_PUBKEY=""
 OUT=""
 RC=0
@@ -159,7 +160,8 @@ run_app() {
     OUT="$(timeout 600 env -u DISPLAY -u WAYLAND_DISPLAY \
         HOME="${WORK}/home" XDG_DATA_HOME="${WORK}/home/data" XDG_CONFIG_HOME="${WORK}/home/config" \
         APPIMAGE_EXTRACT_AND_RUN=1 \
-        TRANSITUS_E2E_UPDATE_URL="${E2E_URL}" TRANSITUS_E2E_UPDATE_PUBKEY="${E2E_PUBKEY}" \
+        TRANSITUS_E2E_UPDATE_URL="${E2E_URL}" TRANSITUS_E2E_UPDATE_FALLBACK_URL="${E2E_FALLBACK_URL}" \
+        TRANSITUS_E2E_UPDATE_PUBKEY="${E2E_PUBKEY}" \
         "$@" 2>"${err}")"
     RC=$?
     set -e
@@ -172,7 +174,7 @@ run_app() {
 
 # ---- the release server -------------------------------------------------------------------------
 
-# start_server [--fault MODE]... : serves the NEW release; sets E2E_URL, E2E_PUBKEY, SERVER_LOG.
+# start_server [--fault MODE]... : serves the NEW release; sets E2E_URL, E2E_FALLBACK_URL, E2E_PUBKEY, SERVER_LOG.
 start_server() {
     SERVER_COUNT=$((SERVER_COUNT + 1))
     # A case runs in a subshell, so the counter restarts in each: the case name keeps names unique.
@@ -192,6 +194,7 @@ start_server() {
         sleep 0.2
     done
     E2E_URL="$(sed -n 's/^ready .* url=\([^ ]*\) .*/\1/p' "${ready}")"
+    E2E_FALLBACK_URL="$(sed -n 's/^ready .* gitlab_url=\([^ ]*\) .*/\1/p' "${ready}")"
     E2E_PUBKEY="$(sed -n 's/^ready .* pubkey=\([^ ]*\) .*/\1/p' "${ready}")"
     note "release server: ${E2E_URL} (log ${SERVER_LOG})"
 }

@@ -40,7 +40,7 @@ const RUNNING: Version = Version::new(1, 3, 2);
 pub fn offer() -> UpdateStatus {
     let running = running();
     let version = Version::new(running.major, running.minor + 1, 0);
-    let page = format!("https://gitlab.wobig.tech/applications/transitus/-/releases/v{version}");
+    let page = format!("https://github.com/rwobig93/Transitus/releases/tag/v{version}");
     UpdateStatus::Available {
         info: Box::new(UpdateInfo {
             version,

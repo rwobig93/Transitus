@@ -22,7 +22,7 @@ use crate::session::test_support::policy;
 use crate::updates::exit::ExitSlot;
 use crate::window_modes::WindowModes;
 
-const RELEASE_PAGE: &str = "https://gitlab.wobig.tech/applications/transitus/-/releases/v1.2.0";
+const RELEASE_PAGE: &str = "https://github.com/rwobig93/Transitus/releases/tag/v1.2.0";
 
 /// One command the app sent the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -461,10 +461,24 @@ fn the_release_page_button_needs_a_link_on_the_release_origin() {
         None,
         Some("https://evil.example/releases"),
         Some("http://gitlab.wobig.tech/x"),
+        Some("http://github.com/rwobig93/Transitus/releases/tag/v1.2.0"),
+        Some("https://github.com/evil/Transitus/releases/tag/v1.2.0"),
     ] {
         let mut rig = Rig::new(portable());
         let _ = rig.event(available_with(None, page));
         assert!(!rig.model().labels().contains(&"Release page"), "{page:?}");
+    }
+}
+
+#[test]
+fn the_release_page_button_is_offered_for_a_release_page_of_either_source() {
+    for page in [
+        RELEASE_PAGE,
+        "https://gitlab.wobig.tech/applications/transitus/-/releases/v1.2.0",
+    ] {
+        let mut rig = Rig::new(portable());
+        let _ = rig.event(available_with(None, Some(page)));
+        assert!(rig.model().labels().contains(&"Release page"), "{page}");
     }
 }
 

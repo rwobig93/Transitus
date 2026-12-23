@@ -283,6 +283,15 @@ impl Release {
         } else {
             args.version.clone()
         };
+        // The client rejects a signed manifest whose version differs from the release tag, so an
+        // older release carries a manifest for the older version.
+        let manifest = if advertised == args.version {
+            manifest
+        } else {
+            let mut older = document.clone();
+            older["version"] = json!(advertised.to_string());
+            serde_json::to_vec(&older).map_err(|err| format!("cannot write the manifest: {err}"))?
+        };
         Ok(Self {
             dist: args.dist.clone(),
             signature: signer.sign(&manifest),

@@ -41,7 +41,7 @@ sha2 = "0.11.0"
 # The JavaScript engine - QuickJS-NG (built from source with cc) for its memory limit and
 # interrupt handler; `classes` + `macro` give the opaque vault secret value a Rust-backed class;
 # `loader` lets `.mjs` scripts import relative modules through a confined loader.
-rquickjs = { version = "0.14.0", features = ["classes", "loader", "macro"] }
+rquickjs = { version = "0.15.0", features = ["classes", "loader", "macro"] }
 
 # The socket directory owner check (`geteuid`) without unsafe code.
 [target.'cfg(unix)'.dependencies]

@@ -9,7 +9,7 @@
 //! [`serial`](crate::api::MethodInfo::serial) methods such as `ui.confirm`) waits for the
 //! calls started before it and runs alone, in queue order.
 
-use rquickjs::{Class, Context, Ctx, Runtime, Value};
+use rquickjs::{Class, Context, Ctx, Value};
 
 use super::convert::{self, JsSecret};
 use super::error;
@@ -21,7 +21,6 @@ use crate::host::{CallSet, HandleSlots, RunContext};
 pub struct EventLoop<'a> {
     context: &'a RunContext<'a>,
     js: &'a Context,
-    runtime: &'a Runtime,
     queue: &'a Queue,
     rejections: &'a Rejections,
 }
@@ -33,14 +32,12 @@ impl<'a> EventLoop<'a> {
     pub fn new(
         context: &'a RunContext<'a>,
         js: &'a Context,
-        runtime: &'a Runtime,
         queue: &'a Queue,
         rejections: &'a Rejections,
     ) -> Self {
         Self {
             context,
             js,
-            runtime,
             queue,
             rejections,
         }
@@ -115,15 +112,12 @@ impl<'a> EventLoop<'a> {
     }
 
     fn drain_jobs(&self) -> Result<(), ScriptError> {
-        while self.runtime.is_job_pending() {
-            if let Err(job) = self.runtime.execute_pending_job() {
-                return Err(job.0.with(|ctx| {
-                    let thrown = ctx.catch();
-                    error::thrown(&ctx, &thrown, self.context.budget)
-                }));
-            }
-        }
-        Ok(())
+        self.js.with(|ctx| {
+            ctx.drain_jobs().map_err(|job| {
+                let thrown = job.into_value(&ctx).unwrap_or_else(|_| ctx.catch());
+                error::thrown(&ctx, &thrown, self.context.budget)
+            })
+        })
     }
 
     fn unhandled(&self) -> Option<ScriptError> {

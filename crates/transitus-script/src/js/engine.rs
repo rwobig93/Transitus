@@ -88,8 +88,7 @@ impl ScriptEngine for JsEngine {
                 })
                 .map_err(|err| error::failure(&ctx, err, context.budget))
         });
-        let result = started
-            .and_then(|()| EventLoop::new(context, &js, &runtime, &queue, &rejections).run());
+        let result = started.and_then(|()| EventLoop::new(context, &js, &queue, &rejections).run());
         // The engine aborts on values still held from outside when the runtime is dropped.
         js.with(|ctx| {
             queue.flush_output(&ctx, |line| context.log.print(line));

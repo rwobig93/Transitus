@@ -120,6 +120,14 @@ Dry run: the command under [Run the release steps locally](#run-the-release-step
 
 Recovery: the job is safe to retry. A published release for the tag is only verified against the files (the job then succeeds without changes), and a leftover draft from a failed run is deleted and recreated. A published release whose assets differ fails the job: delete that GitHub release by hand and retry. A failure here never touches the GitLab release.
 
+### GitHub mirror
+
+GitLab pushes `main` and the protected tags to https://github.com/rwobig93/Transitus through a project push mirror (Settings > Repository > Mirroring repositories, protected branches only, divergent refs not kept). The mirror stores its own copy of the GitHub token in its URL; it does not read `WT_GITHUB_MIRROR_TOKEN`
+
+- The GitHub repository must use the SHA-1 object format, like this repository; a SHA-256 GitHub repository rejects every push with "the receiving end does not support this repository's hash algorithm"
+- Rotate the token in both places: edit the mirror URL's password, then update `WT_GITHUB_MIRROR_TOKEN` (scope `release-github`)
+- Force a sync with `glab api -X POST projects/:id/remote_mirrors/:mirror_id/sync` and read `update_status` and `last_error` from `glab api projects/:id/remote_mirrors`
+
 ### Signing keys
 
 | File | Key ID | Role |

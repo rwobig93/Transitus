@@ -90,6 +90,11 @@ tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "test-uti
 
 [workspace]
 
+# The same ironrdp-pdu as the root workspace (see the root Cargo.toml and
+# vendor/ironrdp-pdu/Cargo.toml); remove together with the root entry.
+[patch.crates-io]
+ironrdp-pdu = { path = "../vendor/ironrdp-pdu" }
+
 # --- the terminal fuzz targets: terminal targets (input formats documented in src/vt_parser.rs and src/grid_ops.rs)
 
 [[bin]]

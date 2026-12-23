@@ -1,0 +1,263 @@
+# Vendored ironrdp-pdu 0.12.0 (crates.io, MIT OR Apache-2.0, Devolutions), patched in via
+# `[patch.crates-io]` in the root Cargo.toml and in fuzz/Cargo.toml. Temporary: remove this
+# directory and both patch entries once an ironrdp-pdu release accepts a server RSA key whose
+# modulus fills 64 bytes but has its top bit clear (xrdp's fixed licensing key, see below).
+#
+# Why: 0.12.0 fixed the byte order of the licensing key it encrypts the premaster secret with
+# (`server_license_request/mod.rs` `get_public_key`), so its `n.bits() < 512` check in
+# `crypto/rsa.rs` now sees the real modulus. xrdp 0.9.x sends one hardcoded proprietary
+# certificate (`g_lic1` in libxrdp/xrdp_sec.c) whose RSA_PUBLIC_KEY declares bitlen 512 and a
+# 64-byte modulus with the top byte 0x70, a 511-bit value, so every TLS-only xrdp connect fails
+# at licensing with "RSA public key modulus is shorter than 512 bits". The connector, the session
+# and the other ironrdp crates take this copy through the patch; none needs a change.
+#
+# Changes against the published crate (everything else is the crates.io source as published;
+# src/, LICENSE-APACHE, LICENSE-MIT and README.md are verbatim apart from the file below):
+#   - src/crypto/rsa.rs `encrypt_le`: the smallest accepted modulus is one that needs 64 bytes
+#     (a whole-byte 512-bit key; MS-RDPBCGR 2.2.1.4.3.1.1.1 sizes the modulus in bytes, bitlen / 8)
+#     instead of one with its 512th bit set; `MIN_MODULUS_BITS` became `MIN_MODULUS_BYTES` (doc
+#     comment and error text follow). Keys of 504 bits or less, however many leading zero bytes
+#     carry them, and a zero modulus are still rejected
+#   - this file: this header replaces cargo's generated one
+# Cargo.lock, Cargo.toml.orig, CHANGELOG.md and .cargo_vcs_info.json of the package are omitted.
+
+[package]
+edition = "2024"
+rust-version = "1.94"
+name = "ironrdp-pdu"
+version = "0.12.0"
+authors = [
+    "Devolutions Inc. <infos@devolutions.net>",
+    "Teleport <goteleport.com>",
+]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "RDP PDU encoding and decoding"
+homepage = "https://github.com/Devolutions/IronRDP"
+readme = "README.md"
+keywords = [
+    "rdp",
+    "remote-desktop",
+    "network",
+    "client",
+    "protocol",
+]
+categories = ["network-programming"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Devolutions/IronRDP"
+resolver = "2"
+
+[features]
+alloc = [
+    "ironrdp-core/alloc",
+    "ironrdp-error/alloc",
+]
+arbitrary = [
+    "alloc",
+    "dep:arbitrary",
+    "bitflags/arbitrary",
+    "ironrdp-str/arbitrary",
+]
+default = []
+qoi = []
+qoiz = ["qoi"]
+std = [
+    "alloc",
+    "ironrdp-error/std",
+    "ironrdp-core/std",
+]
+
+[lib]
+name = "ironrdp_pdu"
+path = "src/lib.rs"
+doctest = false
+
+[dependencies.arbitrary]
+version = "1"
+features = ["derive"]
+optional = true
+
+[dependencies.bit_field]
+version = "0.10"
+
+[dependencies.bitflags]
+version = "2.11"
+
+[dependencies.byteorder]
+version = "1.5"
+
+[dependencies.der-parser]
+version = "10.0"
+
+[dependencies.hmac]
+version = "0.12"
+default-features = false
+
+[dependencies.ironrdp-core]
+version = "0.3.1"
+features = ["std"]
+
+[dependencies.ironrdp-error]
+version = "0.2.1"
+
+[dependencies.ironrdp-str]
+version = "0.2.2"
+features = ["alloc"]
+default-features = false
+
+[dependencies.md5]
+version = "0.10"
+package = "md-5"
+
+[dependencies.num-bigint]
+version = "0.4.2"
+
+[dependencies.num-derive]
+version = "0.5"
+
+[dependencies.num-integer]
+version = "0.1"
+
+[dependencies.num-traits]
+version = "0.2"
+
+[dependencies.pkcs1]
+version = "0.8"
+features = ["std"]
+
+[dependencies.sha1]
+version = "0.11"
+
+[dependencies.tap]
+version = "1.0.1"
+
+[dependencies.x509-cert]
+version = "0.3"
+features = ["std"]
+default-features = false
+
+[dependencies.zeroize]
+version = "1.8"
+features = ["derive"]
+
+[dev-dependencies.expect-test]
+version = "1"
+
+[lints.clippy]
+alloc_instead_of_core = "warn"
+allow_attributes = "warn"
+as_conversions = "warn"
+as_pointer_underscore = "warn"
+as_ptr_cast_mut = "warn"
+as_underscore = "warn"
+cast_lossless = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_ptr_alignment = "warn"
+cast_sign_loss = "warn"
+cfg_not_test = "warn"
+checked_conversions = "warn"
+clone_on_ref_ptr = "warn"
+cloned_instead_of_copied = "warn"
+collection_is_never_read = "warn"
+copy_iterator = "warn"
+dbg_macro = "warn"
+deref_by_slicing = "warn"
+disallowed_script_idents = "warn"
+doc_include_without_cfg = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+expl_impl_clone_on_copy = "warn"
+filetype_is_file = "warn"
+float_cmp = "warn"
+float_cmp_const = "warn"
+fn_to_numeric_cast_any = "warn"
+get_unwrap = "warn"
+implicit_clone = "warn"
+infinite_loop = "warn"
+inline_always = "warn"
+large_futures = "warn"
+large_include_file = "warn"
+large_stack_frames = "warn"
+large_types_passed_by_value = "warn"
+lossy_float_literal = "warn"
+map_with_unused_argument_over_ranges = "warn"
+mem_forget = "warn"
+missing_panics_doc = "warn"
+missing_safety_doc = "warn"
+mixed_read_write_in_expression = "warn"
+multiple_inherent_impl = "warn"
+multiple_unsafe_ops_per_block = "warn"
+needless_raw_strings = "warn"
+non_ascii_literal = "warn"
+non_zero_suggestions = "warn"
+or_fun_call = "warn"
+panic = "warn"
+partial_pub_fields = "warn"
+precedence_bits = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+ptr_cast_constness = "warn"
+pub_without_shorthand = "warn"
+range_plus_one = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+redundant_clone = "warn"
+redundant_type_annotations = "warn"
+renamed_function_params = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+return_self_not_must_use = "warn"
+same_name_method = "warn"
+self_named_module_files = "warn"
+semicolon_outside_block = "warn"
+separated_literal_suffix = "warn"
+similar_names = "warn"
+std_instead_of_core = "warn"
+str_to_string = "warn"
+string_add = "warn"
+string_lit_chars_any = "warn"
+string_slice = "warn"
+suspicious_xor_used_as_pow = "warn"
+todo = "warn"
+trait_duplication_in_bounds = "warn"
+transmute_ptr_to_ptr = "warn"
+try_err = "warn"
+type_repetition_in_bounds = "warn"
+undocumented_unsafe_blocks = "warn"
+unnecessary_box_returns = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_self_imports = "warn"
+unused_result_ok = "warn"
+unused_self = "warn"
+unused_trait_names = "warn"
+unwrap_used = "warn"
+useless_let_if_seq = "warn"
+wildcard_dependencies = "warn"
+wildcard_imports = "warn"
+
+[lints.rust]
+absolute_paths_not_starting_with_crate = "warn"
+ambiguous_negative_literals = "warn"
+elided_lifetimes_in_paths = "warn"
+invalid_reference_casting = "warn"
+keyword_idents = "warn"
+macro_use_extern_crate = "warn"
+missing_unsafe_on_extern = "warn"
+noop_method_call = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+single_use_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unreachable_pub = "warn"
+unsafe_attr_outside_unsafe = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+unused_crate_dependencies = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+unused_qualifications = "warn"
+unused_unsafe = "warn"

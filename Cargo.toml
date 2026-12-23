@@ -62,6 +62,10 @@ cryoglyph = { path = "vendor/cryoglyph" }
 # iced migration; see the header of each vendored Cargo.toml.
 iced_wgpu = { path = "vendor/iced_wgpu" }
 iced_winit = { path = "vendor/iced_winit" }
+# ironrdp-pdu 0.12.0 accepting xrdp's licensing key (a 64-byte modulus with 511 significant bits)
+# again. Remove with vendor/ironrdp-pdu and the fuzz/Cargo.toml entry once an ironrdp-pdu release
+# counts the modulus in whole bytes; see vendor/ironrdp-pdu/Cargo.toml.
+ironrdp-pdu = { path = "vendor/ironrdp-pdu" }
 
 # Unwinding stays enabled: catch_unwind guards (panic boundaries in the app, core, rdp and gpu recovery) rely on it.
 # The default codegen units stay: one unit nearly tripled the package jobs (Windows ~48 of its 50 minutes).

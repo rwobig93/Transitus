@@ -3130,3 +3130,65 @@ fn a_saved_credential_without_a_user_name_ends_in_a_notice() {
     assert!(rdp.has_prompt(), "a notice says why");
     assert!(rdp.entries.is_empty(), "nothing connected");
 }
+
+/// A tab that signed in with the password typed in its account dialog (or a one-time connect's
+/// typed one) and was refused.
+fn refused_typed_tab(
+    rdp: &mut RdpSessions,
+    windows: &mut WindowModes,
+    one_time: bool,
+) -> (TabId, u64) {
+    let base = local(target(RdpSecurity::Nla));
+    let tab = if one_time {
+        use crate::session::prompt::EnteredCredential;
+        use crate::session::spec::OneTimeLogin;
+        let login = OneTimeLogin {
+            credential: Some(EnteredCredential::Password {
+                username: "alice".into(),
+                password: zeroize::Zeroizing::new("typed".into()),
+            }),
+            transient: false,
+            unsaved: None,
+        };
+        connect_with(rdp, windows, base.with_one_time(login), false);
+        first_tab(windows)
+    } else {
+        connect(rdp, windows, base)
+    };
+    report_size(rdp, windows, tab);
+    report_state(rdp, windows, tab, TransportState::Failed(ErrorKind::Auth));
+    assert!(rdp.entries[&tab].auth_failed);
+    (tab, rdp.entries[&tab].generation)
+}
+
+#[test]
+fn retry_after_a_refused_typed_password_asks_with_the_user_name_and_no_password() {
+    for one_time in [false, true] {
+        let mut rdp = RdpSessions::default();
+        let mut windows = windows();
+        let (tab, generation) = refused_typed_tab(&mut rdp, &mut windows, one_time);
+
+        let effects = rdp.update(Message::Tab(tab, TabAction::Retry), &mut windows);
+        settle(&mut rdp, &mut windows, effects);
+
+        assert!(asks_for_password(&rdp), "one-time: {one_time}");
+        assert_eq!(rdp.prompts.account_username(), Some("alice"));
+        assert_eq!(
+            rdp.entries[&tab].generation, generation,
+            "nothing was sent before the dialog was answered (one-time: {one_time})"
+        );
+        let _ = rdp.update(
+            Message::Prompt(prompt::Message::Entry(
+                crate::session::prompt::EntryMessage::Password("again".into()),
+            )),
+            &mut windows,
+        );
+        let _ = rdp.update(Message::Prompt(prompt::Message::Submit), &mut windows);
+        assert_eq!(rdp.entries[&tab].generation, generation + 1);
+        assert_eq!(
+            rdp.entries[&tab].server_sign_in.current,
+            Some(print("alice", "again")),
+            "the new password went, not the refused one (one-time: {one_time})"
+        );
+    }
+}

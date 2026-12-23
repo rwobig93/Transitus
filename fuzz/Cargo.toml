@@ -41,11 +41,11 @@ transitus-import = { path = "../crates/transitus-import" }
 base64ct = { version = "1.8.3", features = ["alloc"] }
 hmac = "0.13.0"
 ironrdp-core = "0.3.1"
-ironrdp-pdu = "0.11.1"
-ironrdp-rdpdr = "0.9.1"
+ironrdp-pdu = "0.12.0"
+ironrdp-rdpdr = "0.10.0"
 # `rdp_webauthn_decode`: the request guard (`channels/webauthn/guard.rs`) needs only the MS-RDPEWA
 # codec (sans-IO; it pulls ironrdp-dvc and ironrdp-svc, not the session crates) and sha2.
-ironrdp-rdpewa = "0.3.0"
+ironrdp-rdpewa = "0.4.0"
 russh = { version = "0.66.2", default-features = false, features = [
     "cipher-3des",
     "cipher-aes-cbc",

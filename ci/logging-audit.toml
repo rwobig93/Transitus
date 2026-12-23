@@ -7,47 +7,57 @@
 # adjust CONTENT_LOGGING_TARGETS if needed, then update the versions and the date below.
 # Earlier audit dates are not recorded.
 
-audited = "2026-12-15"
+audited = "2026-12-22"
 
 [crates]
+# 2026-12-22: the 2026-12-18 train (async 0.14.0 through tokio 0.14.0, rdpdr 0.10.0, egfx 0.6.0,
+# cliprdr 0.10.0 and the rest) diffed against the previous versions: new lines carry ids, counts,
+# printer names, audio device ids and error texts; the connector logs the Client Info PDU with its
+# working directory length only, and its new Security Exchange line (`?method`, size) carries no
+# key material. `ironrdp-rdpewa` 0.4.0 logs the rpId at debug in its server module, which
+# Transitus does not use. `ironrdp-rdpdr` stays capped at INFO.
 # 2026-12-15: ironrdp-graphics 0.11.2, ironrdp-mstsgu 0.1.1, ironrdp-session 0.14.1, ironrdp-tls
 # 0.3.1, ironrdp-tokio 0.13.0, picky 7.0.0-rc.31, picky-asn1-x509 0.16.1 and picky-krb 0.13.3 diffed
 # against the previous versions: no logging macros added or changed. ironrdp-async 0.13.0 adds one
 # trace span that skips all its arguments.
-ironrdp-async = "0.13.0"
+ironrdp-async = "0.14.0"
 ironrdp-bulk = "0.2.0"
-ironrdp-cliprdr = "0.9.1"
+ironrdp-cliprdr = "0.10.0"
 # 2026-12-15: 0.13.0 adds debug lines for Auto-Detect Requests, RDSTLS PDUs (password and GUID
 # redacted to lengths in ironrdp-pdu) and licensing PDUs (secrets withheld in ironrdp-pdu); its
 # `Credentials` and `SmartCardIdentity` `Debug` no longer print passwords, PINs or keys.
-ironrdp-connector = "0.13.0"
+ironrdp-connector = "0.14.0"
 ironrdp-core = "0.3.1"
-ironrdp-displaycontrol = "0.11.0"
-ironrdp-dvc = "0.10.1"
+ironrdp-displaycontrol = "0.12.0"
+ironrdp-dvc = "0.11.0"
 # 2026-11-04 (Windows only): debug and trace lines carry channel names, ids, sizes and COM errors;
 # no request or answer bytes. CONTENT_LOGGING_TARGETS caps it at INFO.
-ironrdp-dvc-com-plugin = "0.3.1"
-ironrdp-egfx = "0.5.1"
+ironrdp-dvc-com-plugin = "0.4.0"
+ironrdp-egfx = "0.6.0"
 ironrdp-error = "0.2.1"
-ironrdp-graphics = "0.11.2"
-ironrdp-mstsgu = "0.1.1"
-ironrdp-pdu = "0.11.1"
-ironrdp-rdpdr = "0.9.1"
-ironrdp-rdpei = "0.3.1"
+ironrdp-graphics = "0.12.0"
+ironrdp-mstsgu = "0.1.2"
+ironrdp-pdu = "0.12.0"
+ironrdp-rdpdr = "0.10.0"
+ironrdp-rdpei = "0.4.0"
 # 2026-11-04: debug and warn lines carry command ids, channel ids and static error text only; its
 # `pdu` module (the only part transitus-rdp uses) does not log.
-ironrdp-rdpewa = "0.3.0"
+ironrdp-rdpewa = "0.4.0"
 # 2026-11-04 (Windows only): INFO lines name the rpId before every ceremony (backend.rs:300, :364);
 # WARN lines carry static error texts and HRESULTs. SITE_LOGGING_TARGETS caps it at WARN.
-ironrdp-rdpewa-native = "0.3.0"
-ironrdp-rdpsnd = "0.11.1"
+ironrdp-rdpewa-native = "0.4.0"
+# 2026-12-22: new in the lock (Standard RDP Security, off in Transitus); no logging macros.
+ironrdp-rdpsec = "0.1.0"
+ironrdp-rdpsnd = "0.12.0"
 # 2026-11-09: debug, info, warn and error lines carry audio formats, volume, latency, local output
 # device ids and error texts; no wave data. Only its playback path is built (no `capture` feature).
-ironrdp-rdpsnd-native = "0.9.0"
-ironrdp-session = "0.14.1"
-ironrdp-svc = "0.10.1"
-ironrdp-tls = "0.3.1"
-ironrdp-tokio = "0.13.0"
+ironrdp-rdpsnd-native = "0.10.0"
+ironrdp-session = "0.15.0"
+# 2026-12-22: new in the lock (string types); no logging macros.
+ironrdp-str = "0.2.2"
+ironrdp-svc = "0.11.0"
+ironrdp-tls = "0.3.2"
+ironrdp-tokio = "0.14.0"
 picky = "7.0.0-rc.31"
 # 2026-11-07: 0.10.2 and 0.5.7 diffed against the previous versions; no logging macros added or changed.
 picky-asn1 = "0.10.2"

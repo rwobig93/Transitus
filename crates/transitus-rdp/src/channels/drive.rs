@@ -694,7 +694,7 @@ impl DriveBackend {
                     volume_creation_time: 0,
                     volume_serial_number: 0x7452_4450,
                     supports_objects: Boolean::False,
-                    volume_label: self.share.name.clone(),
+                    volume_label: self.share.name.as_str().into(),
                 },
             ))
         } else if level == FileSystemInformationClassLevel::FILE_FS_SIZE_INFORMATION {
@@ -729,7 +729,7 @@ impl DriveBackend {
                 FileFsAttributeInformation {
                     file_system_attributes: attributes,
                     max_component_name_len: 255,
-                    file_system_name: "NTFS".to_owned(),
+                    file_system_name: "NTFS".into(),
                 },
             ))
         } else if level == FileSystemInformationClassLevel::FILE_FS_DEVICE_INFORMATION {

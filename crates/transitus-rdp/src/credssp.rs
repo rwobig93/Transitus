@@ -2,7 +2,7 @@
 //! be told apart by phase: only a close while CredSSP runs means the account was refused (see
 //! [`crate::error::RdpError::from_credssp`]).
 //!
-//! `run_credssp` is `perform_credssp_step` of `ironrdp-async` 0.13.0 (`src/connector.rs`), which
+//! `run_credssp` is `perform_credssp_step` of `ironrdp-async` 0.14.0 (`src/connector.rs`), which
 //! is private and part of `connect_finalize`; the exchange itself is the public
 //! `perform_credssp_with_context`. Compare it with that file whenever `ironrdp-tokio` or
 //! `ironrdp-async` is bumped.

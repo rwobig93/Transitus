@@ -371,6 +371,8 @@ impl RdpConfig {
             performance_flags: PerformanceFlags::default(),
             license_cache: None,
             timezone_info: TimezoneInfo::default(),
+            dynamic_time_zone: None,
+            redirect_multiple_audio_devices: false,
             // Bulk compression stays off: a server compresses the Synchronize, Control and Font Map
             // PDUs of a Deactivate-Reactivate sequence, which the connector cannot decompress.
             compression_type: None,

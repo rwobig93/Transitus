@@ -266,6 +266,8 @@ impl PipelineCapabilities {
             CapabilitySet::V10_7 { flags } => {
                 ("10.7", !flags.contains(CapabilitiesV107Flags::AVC_DISABLED))
             }
+            CapabilitySet::V12_1 { .. } => ("12.1", true),
+            CapabilitySet::V12_2 { .. } => ("12.2", true),
         }
     }
 }
@@ -375,11 +377,15 @@ mod tests {
             panic!("one capabilities advertise, got {}", messages.len());
         };
         let bytes = encode_vec(message.as_ref()).expect("encode");
-        let GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu(sets)) =
+        let GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu(sets, extended)) =
             GfxPdu::decode(&mut ReadCursor::new(&bytes)).expect("decode")
         else {
             panic!("a capabilities advertise");
         };
+        assert!(
+            extended.is_empty(),
+            "no extended capability sets are advertised"
+        );
         sets.iter()
             .map(|set| set.parsed().expect("parsed").expect("a known version"))
             .collect()

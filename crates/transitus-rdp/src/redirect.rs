@@ -10,6 +10,7 @@ use std::fmt;
 use ironrdp_pdu::gcc::{ClientClusterData, RedirectionFlags, RedirectionVersion};
 use ironrdp_pdu::nego::MAX_ROUTING_TOKEN_LENGTH;
 use ironrdp_pdu::rdp::server_redirection::{ServerRedirectionFlags, ServerRedirectionPdu};
+use ironrdp_str::prefixed::CbU32StringNullIncluded;
 
 use crate::config::endpoint_of;
 use crate::error::RdpError;
@@ -63,24 +64,15 @@ impl RedirectHop {
             .map(Self::token)
             .transpose()?
             .flatten();
-        let target = [
-            pdu.target_fqdn.as_deref(),
-            pdu.target_net_address.as_deref(),
-        ]
-        .into_iter()
-        .chain(
-            pdu.target_net_addresses
-                .iter()
-                .flatten()
-                .map(String::as_str)
-                .map(Some),
-        )
-        .flatten()
-        .map(trim_nul)
-        .find(|host| !host.is_empty());
+        let target = [pdu.target_fqdn.as_ref(), pdu.target_net_address.as_ref()]
+            .into_iter()
+            .chain(pdu.target_net_addresses.iter().flatten().map(Some))
+            .flatten()
+            .map(text)
+            .find(|host| !host.is_empty());
         // A token alone sends the client back to the farm address it came from.
         let host = match (target, &routing_token) {
-            (Some(host), _) => host.to_owned(),
+            (Some(host), _) => host,
             (None, Some(_)) => current_host.to_owned(),
             (None, None) => {
                 return Err(RdpError::Protocol(
@@ -105,8 +97,8 @@ impl RedirectHop {
             port: current_port,
             routing_token,
             session_id: pdu.session_id,
-            username: pdu.username.as_deref().map(trim_nul).map(str::to_owned),
-            domain: pdu.domain.as_deref().map(trim_nul).map(str::to_owned),
+            username: pdu.username.as_ref().map(text),
+            domain: pdu.domain.as_ref().map(text),
             password_cookie,
         })
     }
@@ -148,6 +140,10 @@ impl RedirectHop {
             redirected_session_id,
         }
     }
+}
+
+fn text(value: &CbU32StringNullIncluded) -> String {
+    trim_nul(&value.to_native_lossy()).to_owned()
 }
 
 fn trim_nul(text: &str) -> &str {

@@ -37,10 +37,10 @@ pub(crate) const LOG_FILE_EXTENSION: &str = "log";
 ///   (`kerberos/client/generators.rs:871`).
 /// - `ironrdp_session::x224`: logs the whole Save Session Info PDU, whose auto-reconnect cookie
 ///   (`random_bits`) is a session secret (`x224/mod.rs:503`, debug).
-/// - `tungstenite`, `tokio_tungstenite`: the RD Gateway WebSocket (`ironrdp-mstsgu` 0.1.1,
+/// - `tungstenite`, `tokio_tungstenite`: the RD Gateway WebSocket (`ironrdp-mstsgu` 0.1.2,
 ///   tungstenite 0.29.0) traces every frame with its payload in hex (`protocol/frame/mod.rs:228`,
 ///   `:257`, trace): the gateway's NTLM extended-auth tokens and the tunnelled RDP bytes.
-/// - `ironrdp_dvc_com_plugin`: webauthn.dll as the WebAuthn channel plugin (0.3.0). Its debug and
+/// - `ironrdp_dvc_com_plugin`: webauthn.dll as the WebAuthn channel plugin (0.4.0). Its debug and
 ///   trace lines carry channel names, ids, sizes and COM errors only, no request or answer bytes;
 ///   capped anyway because it bridges the WebAuthn channel's content.
 ///
@@ -61,7 +61,7 @@ const CONTENT_LOGGING_TARGETS: &[&str] = &[
 /// Targets whose INFO events name the website a WebAuthn ceremony signs in to, capped at WARN:
 /// Transitus logs the rpId at DEBUG at most.
 ///
-/// - `ironrdp_rdpewa_native`: the public webauthn.dll API backend (0.3.0) logs `rp_id` at INFO
+/// - `ironrdp_rdpewa_native`: the public webauthn.dll API backend (0.4.0) logs `rp_id` at INFO
 ///   before every MakeCredential and GetAssertion (`backend.rs:300`, `:364`); its WARN lines
 ///   carry static error texts and HRESULTs only.
 const SITE_LOGGING_TARGETS: &[&str] = &["ironrdp_rdpewa_native"];

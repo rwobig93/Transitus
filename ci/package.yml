@@ -41,9 +41,9 @@
 # `update_hooks_release_guard` test (marker scan plus `--check-for-updates` exists in a release
 # build), so both package jobs run it, with the same version stamp as the package build so
 # cargo reuses the release build instead of compiling it again. Each job first runs
-# `release-guard --secrets-only`, which fails when MINISIGN_SECRET_KEY_B64, MINISIGN_KEY_PASSWORD
-# or RELEASE_TOKEN is in its environment: on a protected tag that means a variable lacks its
-# environment scope (docs/dev/ci-security.md). Failing before the package build keeps the secret
+# `release-guard --secrets-only`, which fails when MINISIGN_SECRET_KEY_B64, MINISIGN_KEY_PASSWORD,
+# RELEASE_TOKEN or WT_GITHUB_MIRROR_TOKEN is in its environment: on a protected tag that means a
+# variable lacks its environment scope (docs/dev/ci-security.md). Failing before the package build keeps the secret
 # away from the build scripts and proc-macros of the workspace dependencies; only xtask's own
 # dependencies have compiled by then.
 #

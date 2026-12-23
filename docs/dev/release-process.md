@@ -11,7 +11,7 @@ This page describes how releases are cut, signed and published, how to set the p
 3. `tag-release` reads that answer:
    - `<version> (no release)` - logs `no releasable commits since v<version> ... - not tagging` and exits 0 without contacting the remote
    - `<version>` - pushes one annotated tag `v<version>` on the pipeline's commit using `RELEASE_TOKEN`
-4. The tag push starts a tag pipeline: `package:windows:release` and `package:linux:release` (the same scripts the MR ran, on the same runners), then `merge-sha256sums`, `release-notes`, `sign-manifest` and `publish-release`
+4. The tag push starts a tag pipeline: `package:windows:release` and `package:linux:release` (the same scripts the MR ran, on the same runners), then `merge-sha256sums`, `release-notes`, `sign-manifest`, `publish-release` and `publish-github`
 
 Which commits are releasable, and how each bumps the version, is defined in [`xtask/src/commands/version.rs`](../../xtask/src/commands/version.rs)
 
@@ -34,7 +34,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `smoke:msi:release`, `smoke:deb:release`, `smoke:appimage:release`, `smoke:tarball:release` | - | - | protected `v*` | - |
 | `vnc-image:*`, `rdp-image:xrdp` | when its Dockerfile changes | - | - | - |
 | `plan-release`, `tag-release` | - | yes | - | - |
-| `release-notes`, `release-sbom`, `merge-sha256sums`, `sign-manifest`, `publish-release` | - | - | protected `vX.Y.Z` only | - |
+| `release-notes`, `release-sbom`, `merge-sha256sums`, `sign-manifest`, `publish-release`, `publish-github` | - | - | protected `vX.Y.Z` only | - |
 | `fuzz:scheduled` | - | - | - | unless `SCHEDULE_KIND` is `advisories` |
 
 - **Why `main` runs no checks** - a check that can fail on `main` blocks nothing it could still prevent, it only reports a broken release path after the fact. Advisories are the clearest case: `cargo deny check advisories` gives a different answer tomorrow for the same tree, so it runs on every MR and on the schedules, never on `main` or tags
@@ -76,6 +76,7 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 | `release-sbom` | tag | none | [`generate-sbom.sh`](../../scripts/release/generate-sbom.sh): CycloneDX JSON SBOM of `transitus-app` (every platform, no build or dev dependencies) from the pinned cargo-cyclonedx -> `transitus-X.Y.Z.cdx.json` in the dist directory, so `merge-sha256sums` hashes and signs it with the packages |
 | `sign-manifest` | tag | `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` | [`sign-manifest.sh`](../../scripts/release/sign-manifest.sh) -> `release-manifest.json.minisig`. Refuses a manifest without `release_notes` before it touches a secret |
 | `publish-release` | tag | `CI_JOB_TOKEN` only | [`publish-release.sh`](../../scripts/release/publish-release.sh): verify, upload, `glab release create` |
+| `publish-github` | tag | `WT_GITHUB_MIRROR_TOKEN` | [`publish-github.sh`](../../scripts/release/publish-github.sh): the same integrity gates, then a GitHub release of `rwobig93/Transitus` through the REST API (see [GitHub release](#github-release)) |
 
 The other release jobs only run on protected refs: `main` push pipelines, and tags matching `^v[0-9]+\.[0-9]+\.[0-9]+$` with `CI_COMMIT_REF_PROTECTED == "true"`
 
@@ -105,6 +106,19 @@ Every package contains the `LICENSE` and a `THIRD-PARTY-NOTICES` file generated 
 The Flatpak is not a release asset: `scripts/flatpak/build.sh` builds it locally, and `scripts/flatpak/add-release.sh` adds the AppStream `<releases>` entry (the build version and the HEAD commit date, or a development release for `0.0.0-dev`) to the metainfo it installs, so the committed metainfo carries no per-release entry
 
 To verify a download by hand, see [Verify a release](#verify-a-release)
+
+### GitHub release
+
+`publish-github` runs after `publish-release` and publishes the same assets, the three integrity files included, as a release of the public mirror `rwobig93/Transitus`. It uses the GitHub REST API through `curl` and the pinned Python of the CI image for JSON, so the image needs neither `gh` nor `jq`. [`publish-github.sh`](../../scripts/release/publish-github.sh):
+
+- runs the same gates as `publish-release.sh` before any request (shared in [`lib.sh`](../../scripts/release/lib.sh))
+- waits up to 10 minutes for the mirror to carry the tag and requires it to name `CI_COMMIT_SHA`
+- creates a draft release with the release notes as its description, uploads every asset, checks the draft's names, sizes and digests against the local files, then publishes it, so `latest` never shows a half-populated release
+- reads `WT_GITHUB_MIRROR_TOKEN` (scope `release-github`) into a private curl config file that is removed on exit; the token is never an argument, printed or traced
+
+Dry run: the command under [Run the release steps locally](#run-the-release-steps-locally) prints the planned calls and makes no request.
+
+Recovery: the job is safe to retry. A published release for the tag is only verified against the files (the job then succeeds without changes), and a leftover draft from a failed run is deleted and recreated. A published release whose assets differ fails the job: delete that GitHub release by hand and retry. A failure here never touches the GitLab release.
 
 ### Signing keys
 
@@ -139,7 +153,7 @@ Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11, 
 | 6 | Protected branch | `main` | Completed 2026-09-28 |
 | 7 | Runners | The `general` and `windows` runners may run jobs on protected refs | Completed 2026-09-28 |
 | 8 | `CI_JOB_TOKEN` allowlist | Enabled, limited to this project | Completed 2026-09-28 |
-| 9 | Environment scopes | `RELEASE_TOKEN` scope `release-tagging`; `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` scope `release-signing` | Applied by the owner before release |
+| 9 | Environment scopes | `RELEASE_TOKEN` scope `release-tagging`; `WT_GITHUB_MIRROR_TOKEN` scope `release-github`; `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` scope `release-signing` | Applied by the owner before release |
 | 10 | CI image | `ci/linux/Dockerfile` rebuilt with minisign and glab, pushed, and its digest set as `CI_LINUX_IMAGE` in `.gitlab-ci.yml` ([build-image.md](../../ci/linux/build-image.md)) | Completed - v0.1.0 to v0.3.0 were signed and published with it |
 | 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | Applied by the owner before release |
 | 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Applied by the owner before release |
@@ -196,6 +210,12 @@ Check the publish plan without uploading (needs the signed manifest and release 
 
 ```bash
 RELEASE_DRY_RUN=1 CI_COMMIT_TAG=v0.1.0 CI_API_V4_URL=https://gitlab.wobig.tech/api/v4 CI_PROJECT_ID=0 CI_PROJECT_PATH=applications/transitus bash scripts/release/publish-release.sh
+```
+
+Check the GitHub plan the same way (no token, no request; needs `minisign` and the same inputs):
+
+```bash
+RELEASE_DRY_RUN=1 CI_COMMIT_TAG=v0.1.0 CI_COMMIT_SHA=0000000000000000000000000000000000000000 bash scripts/release/publish-github.sh
 ```
 
 To exercise `sign-manifest.sh`, generate a throwaway password-protected key with `minisign -G -p throwaway.pub -s throwaway.key`, then run the script with `MINISIGN_SECRET_KEY_B64="$(base64 -w0 throwaway.key)"`, `MINISIGN_KEY_PASSWORD` and `MINISIGN_PUBLIC_KEY=throwaway.pub` set. Never use the real secret key outside CI
@@ -265,7 +285,7 @@ Steps, with B the bad version and G the last known-good one:
 
 1. **Classify** - a defect (data loss, crash, broken feature) or a suspected compromise of the pipeline or the signing key. A compromise also needs the suspected-compromise step below
 2. **Pick G** - confirm the release vG and the Generic Package Registry package `transitus` version G both exist, and verify G again ([Verify a release](#verify-a-release), signature and hashes) before pointing anyone at it
-3. **Contain** - delete the release vB (`glab release delete vB`), then check that `curl -i https://gitlab.wobig.tech/api/v4/projects/applications%2Ftransitus/releases/permalink/latest` no longer returns vB. Deleting a release keeps the tag and the registry files; delete those only if the files themselves are harmful. Never publish a different build under the same version, and do not re-run `publish-release` for vB: `--no-update` makes it fail by design
+3. **Contain** - delete the release vB (`glab release delete vB`) and its GitHub release on `rwobig93/Transitus` (Releases page or `DELETE /repos/rwobig93/Transitus/releases/<id>`), then check that `curl -i https://gitlab.wobig.tech/api/v4/projects/applications%2Ftransitus/releases/permalink/latest` no longer returns vB. Deleting a release keeps the tag and the registry files; delete those only if the files themselves are harmful. Never publish a different build under the same version, and do not re-run `publish-release` for vB: `--no-update` makes it fail by design
 4. **Roll forward** (preferred) - fix `main` with a `fix:` or `revert:` commit. Both bump the patch version while the major version is 0, so `tag-release` creates the next patch release. Verify it like any release. Being strictly newer, it reaches updater and manual users alike
 5. **Reinstall G by hand** when users cannot wait for the fix. Back up first: `%LOCALAPPDATA%\Transitus` on Windows, the XDG data and config directories on Linux, the `data` folder of a portable copy
 
@@ -295,6 +315,10 @@ Steps, with B the bad version and G the last known-good one:
 | A package job fails with `413 Request Entity Too Large` while uploading artifacts | The job's artifact archive is above the maximum artifacts size (100 MB by default; `package:linux` uploads about 170 MB) | Check setting 13 of the one-time setup, then shrink the packages (see [build.md](build.md)) |
 | `glab release create` returns 404 | `GITLAB_TOKEN` was set to `CI_JOB_TOKEN` | Leave `GITLAB_TOKEN` unset; the script uses `GLAB_ENABLE_CI_AUTOLOGIN=true` |
 | Re-running `publish-release` fails at `glab release create` | The release already exists (`--no-update`) | Nothing to do if the release page is complete; otherwise delete the release and re-run |
+| `publish-github: error: tag ... did not reach rwobig93/Transitus within 600s` | The mirror has not pushed the tag | Fix the mirror, then retry the job |
+| `publish-github: error: tag ... names <sha>, not <sha>` | The mirror holds a different commit under the tag | Stop: do not publish; investigate the mirror before any retry |
+| `publish-github: error: GitHub answered HTTP 401/403` | `WT_GITHUB_MIRROR_TOKEN` expired, revoked or lacks contents write on the mirror | Rotate the token and update the variable (scope `release-github`) |
+| `publish-github: error: required variable WT_GITHUB_MIRROR_TOKEN is missing or empty` | Variable missing, unprotected or not scoped to `release-github` | Check the variable scope |
 
 ## Sources
 

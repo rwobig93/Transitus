@@ -41,3 +41,61 @@ release_require_cmd() {
 release_is_version() {
     [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 }
+
+# JSON string escaping as serde_json writes it for cleaned notes, which hold no control
+# characters other than tab and newline: backslash, quote, tab, newline.
+release_json_escape() {
+    local s="$1" bs='\' q='"'
+    s="${s//"$bs"/"$bs$bs"}"
+    s="${s//"$q"/"$bs$q"}"
+    s="${s//$'\t'/"${bs}t"}"
+    s="${s//$'\n'/"${bs}n"}"
+    printf '%s' "$s"
+}
+
+# Integrity gates shared by every publish script. Usage:
+#   release_verify_inputs <version> <dist_dir> <sums> <manifest> <notes> <public_key>
+# Every asset in dist_dir matches the canonical SHA256SUMS, the manifest carries a valid
+# signature from the committed release key and is for <version>, and the signed
+# `release_notes` (the manifest's last line, as xtask writes it) are notes exactly, or its
+# first 16 KiB followed by a `...` line. Notes that needed cleaning (CR, control characters)
+# fail here: compare, do not guess.
+release_verify_inputs() {
+    local version="$1" dist_dir="$2" sums="$3" manifest="$4" notes="$5" public_key="$6"
+    local f signed_notes published_notes cut_notes
+    for f in "$sums" "$manifest" "${manifest}.minisig" "$notes"; do
+        [ -s "$f" ] || release_fail "missing or empty input '${f}'"
+    done
+
+    (cd "$dist_dir" && sha256sum --check --strict --quiet "${OLDPWD}/${sums}") ||
+        release_fail "an asset in ${dist_dir} does not match ${sums}"
+    grep -q "^[0-9a-f]\{64\}  transitus-${version}\.cdx\.json\$" "$sums" ||
+        release_fail "${sums} does not list the SBOM transitus-${version}.cdx.json"
+    minisign -V -p "$public_key" -m "$manifest" >/dev/null ||
+        release_fail "${manifest}.minisig does not verify against ${public_key}"
+    grep -q "\"version\": \"${version}\"" "$manifest" ||
+        release_fail "${manifest} is not for version ${version}"
+
+    signed_notes="$(sed -n 's/^  "release_notes": "\(.*\)"$/\1/p' "$manifest")"
+    [ -n "$signed_notes" ] || release_fail "${manifest} carries no release_notes"
+    published_notes="$(release_json_escape "$(cat "$notes")")"
+    if [ "$signed_notes" != "$published_notes" ]; then
+        cut_notes="${signed_notes%\\n...}"
+        if [ "$cut_notes" = "$signed_notes" ] || [[ "$published_notes" != "$cut_notes"* ]]; then
+            release_fail "the release_notes in ${manifest} differ from ${notes}"
+        fi
+        release_log "the signed release notes are the first part of ${notes} (cut at 16 KiB)"
+    fi
+}
+
+# Prints the asset paths to publish, one per line: every asset named in SHA256SUMS (under
+# dist_dir), then the sums, the manifest and its signature. Usage:
+#   release_upload_list <dist_dir> <sums> <manifest>
+release_upload_list() {
+    local dist_dir="$1" sums="$2" manifest="$3" name
+    while read -r _hash name; do
+        [[ "$name" =~ ^[A-Za-z0-9._+-]+$ ]] || release_fail "unexpected asset name in ${sums}: '${name}'"
+        printf '%s\n' "${dist_dir}/${name}"
+    done <"$sums"
+    printf '%s\n' "$sums" "$manifest" "${manifest}.minisig"
+}

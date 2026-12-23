@@ -51,55 +51,12 @@ release_is_version "$version" || release_fail "'${CI_COMMIT_TAG}' is not a vMAJO
 
 sums="${release_dir}/SHA256SUMS"
 manifest="${release_dir}/release-manifest.json"
-signature="${manifest}.minisig"
 notes="${release_dir}/release-notes.md"
-for f in "$sums" "$manifest" "$signature" "$notes"; do
-    [ -s "$f" ] || release_fail "missing or empty input '${f}'"
-done
 
-# Integrity gates: every asset matches the canonical SHA256SUMS, and the manifest carries a
-# valid signature from the committed release key.
-(cd "$dist_dir" && sha256sum --check --strict --quiet "${OLDPWD}/${sums}") ||
-    release_fail "an asset in ${dist_dir} does not match ${sums}"
-grep -q "^[0-9a-f]\{64\}  transitus-${version}\.cdx\.json\$" "$sums" ||
-    release_fail "${sums} does not list the SBOM transitus-${version}.cdx.json"
-minisign -V -p "$public_key" -m "$manifest" >/dev/null ||
-    release_fail "${signature} does not verify against ${public_key}"
-grep -q "\"version\": \"${version}\"" "$manifest" ||
-    release_fail "${manifest} is not for version ${version}"
+# Integrity gates (scripts/release/lib.sh): assets, manifest signature, version, release notes.
+release_verify_inputs "$version" "$dist_dir" "$sums" "$manifest" "$notes" "$public_key"
 
-# JSON string escaping as serde_json writes it for cleaned notes, which hold no control
-# characters other than tab and newline: backslash, quote, tab, newline.
-json_escape() {
-    local s="$1" bs='\' q='"'
-    s="${s//"$bs"/"$bs$bs"}"
-    s="${s//"$q"/"$bs$q"}"
-    s="${s//$'\t'/"${bs}t"}"
-    s="${s//$'\n'/"${bs}n"}"
-    printf '%s' "$s"
-}
-
-# Release-notes gate: the signed `release_notes` (the manifest's last line, as xtask writes
-# it) must be release-notes.md exactly, or its first 16 KiB followed by a `...` line. Notes
-# that needed cleaning (CR, control characters) fail here: compare, do not guess.
-signed_notes="$(sed -n 's/^  "release_notes": "\(.*\)"$/\1/p' "$manifest")"
-[ -n "$signed_notes" ] || release_fail "${manifest} carries no release_notes"
-published_notes="$(json_escape "$(cat "$notes")")"
-if [ "$signed_notes" != "$published_notes" ]; then
-    cut_notes="${signed_notes%\\n...}"
-    if [ "$cut_notes" = "$signed_notes" ] || [[ "$published_notes" != "$cut_notes"* ]]; then
-        release_fail "the release_notes in ${manifest} differ from ${notes}"
-    fi
-    release_log "the signed release notes are the first part of ${notes} (cut at 16 KiB)"
-fi
-
-# Upload list: every asset named in SHA256SUMS, then the integrity files themselves.
-uploads=()
-while read -r _hash name; do
-    [[ "$name" =~ ^[A-Za-z0-9._+-]+$ ]] || release_fail "unexpected asset name in ${sums}: '${name}'"
-    uploads+=("${dist_dir}/${name}")
-done <"$sums"
-uploads+=("$sums" "$manifest" "$signature")
+mapfile -t uploads < <(release_upload_list "$dist_dir" "$sums" "$manifest")
 
 registry="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/${package_name}/${version}"
 

@@ -6,16 +6,18 @@ use anyhow::{Result, bail};
 use std::ffi::OsStr;
 
 /// The release secrets that GitLab must hand only to the job of their environment
-/// (`ci/release.yml`): the signing pair to `sign-manifest`, the tag push token to `tag-release`.
+/// (`ci/release.yml`): the signing pair to `sign-manifest`, the tag push token to `tag-release`, the
+/// GitHub mirror token to `publish-github`.
 /// Any other job that sees one of them, a package job compiling third-party build scripts above
 /// all, means the variable's environment scope is missing.
 pub struct SecretScopeCheck;
 
 impl SecretScopeCheck {
-    const SECRETS: [&'static str; 3] = [
+    const SECRETS: [&'static str; 4] = [
         "MINISIGN_SECRET_KEY_B64",
         "MINISIGN_KEY_PASSWORD",
         "RELEASE_TOKEN",
+        "WT_GITHUB_MIRROR_TOKEN",
     ];
 
     /// The names of the release secrets present in `env`, in [`Self::SECRETS`] order. A secret
@@ -129,6 +131,7 @@ mod tests {
             ("CI_JOB_TOKEN", "job-token"),
             ("MINISIGN_PUBLIC_KEY", "public"),
             ("RELEASE_TOKEN_NOTE", "not the token"),
+            ("WT_GITHUB_MIRROR_TOKEN_NOTE", "not the token"),
         ];
         assert!(SecretScopeCheck::violations(env).is_empty());
     }
@@ -137,6 +140,7 @@ mod tests {
     fn every_release_secret_in_the_environment_is_a_violation() {
         let env = [
             ("RELEASE_TOKEN", "glpat-x"),
+            ("WT_GITHUB_MIRROR_TOKEN", "ghp_x"),
             ("PATH", "/usr/bin"),
             ("MINISIGN_KEY_PASSWORD", "hunter2"),
             ("MINISIGN_SECRET_KEY_B64", "a2V5"),
@@ -146,13 +150,18 @@ mod tests {
             [
                 "MINISIGN_SECRET_KEY_B64",
                 "MINISIGN_KEY_PASSWORD",
-                "RELEASE_TOKEN"
+                "RELEASE_TOKEN",
+                "WT_GITHUB_MIRROR_TOKEN"
             ]
         );
     }
 
     #[test]
     fn an_empty_secret_still_counts_as_present() {
+        assert_eq!(
+            SecretScopeCheck::violations([("WT_GITHUB_MIRROR_TOKEN", "")]),
+            ["WT_GITHUB_MIRROR_TOKEN"]
+        );
         assert_eq!(
             SecretScopeCheck::violations([("MINISIGN_KEY_PASSWORD", "")]),
             ["MINISIGN_KEY_PASSWORD"]

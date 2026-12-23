@@ -19,6 +19,8 @@
 #                     without release notes
 #   publish-release   Generic Package Registry upload (CI_JOB_TOKEN) + glab release create; the
 #                     manifest notes must equal release-notes.md (the release page description)
+#   publish-github    GitHub release of the public mirror (REST API, WT_GITHUB_MIRROR_TOKEN) with the
+#                     same verified assets; waits for the mirror to carry the tag
 #
 # Secret scoping. Protected variables reach *every* job on a protected ref, including the
 # package jobs that compile third-party crates. So each secret is additionally limited to
@@ -26,7 +28,8 @@
 # (`action: prepare` grants environment-scoped variables without recording a deployment):
 #   RELEASE_TOKEN                                  -> environment `release-tagging`
 #   MINISIGN_SECRET_KEY_B64, MINISIGN_KEY_PASSWORD -> environment `release-signing`
-# Those two jobs also run no cargo/xtask build at all: the version and the manifest are
+#   WT_GITHUB_MIRROR_TOKEN                         -> environment `release-github`
+# These jobs also run no cargo/xtask build at all: the version and the manifest are
 # computed by the secret-free plan-release and merge-sha256sums jobs, and the secret-holding
 # jobs only run the git/minisign shell steps in scripts/release/.
 #
@@ -219,3 +222,35 @@ publish-release:
       artifacts: false
   script:
     - bash scripts/release/publish-release.sh
+
+# Publishes the same verified assets as a GitHub release of the public mirror. It waits for the
+# mirror to carry the tag, so it runs after the GitLab release; a failure here leaves the GitLab
+# release intact and the job can be retried (scripts/release/publish-github.sh).
+publish-github:
+  extends:
+    - .release_secret_job
+    - .rules_release_tag
+  needs:
+    - job: publish-release
+      artifacts: false
+    - job: "package:windows:release"
+      artifacts: true
+    - job: "package:linux:release"
+      artifacts: true
+    - job: merge-sha256sums
+      artifacts: true
+    - job: release-sbom
+      artifacts: true
+    - job: sign-manifest
+      artifacts: true
+    - job: release-notes
+      artifacts: true
+  environment:
+    name: release-github
+    action: prepare
+  script:
+    - bash scripts/release/publish-github.sh
+  # The script's EXIT trap removes its curl config; this removes the same mktemp pattern again
+  # if the script shell was killed before its trap could run.
+  after_script:
+    - rm -rf /tmp/transitus-github.*

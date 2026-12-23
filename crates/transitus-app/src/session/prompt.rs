@@ -41,6 +41,7 @@
 //! changed certificate), Escape rejects, and trusting takes Tab to a trust button and a press.
 
 mod certificate;
+mod credential_entry;
 mod key_history;
 mod origin;
 mod sign_in;
@@ -62,19 +63,18 @@ use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPromptRequest, HostKeyPromptResponse, HostKeyPrompter,
 };
 use transitus_ssh::prompt::{
-    AuthPrompter, PromptKind, PromptRequest, PromptResponse, TrustedX11Request,
+    AuthPrompter, KeyFileAnswer, PromptKind, PromptRequest, PromptResponse, TrustedX11Request,
 };
 use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 use zeroize::Zeroizing;
 
 pub use self::certificate::CertificateRequest;
+use self::credential_entry::{CredentialEntry, EnteredCredential, EntryMessage};
 pub use self::key_history::KeyFileHistory;
 use self::origin::PromptOrigin;
 pub use self::origin::{TabPrompter, TabVerifier};
 pub use self::sign_in::NotedVerifier;
 use self::sign_in::SignInNote;
-use self::sign_in_method::SignInDraft;
-pub use self::sign_in_method::SignInMethod;
 use super::spec::ConnectSpec;
 use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
@@ -291,7 +291,7 @@ enum Pending {
         /// Typed answers (passwords, PINs); wiped when the prompt ends.
         answers: Vec<Zeroizing<String>>,
         /// The method choice and key file of a sign-in prompt.
-        sign_in: Option<Box<SignInDraft>>,
+        sign_in: Option<Box<CredentialEntry>>,
         reply: Reply<PromptResponse>,
     },
     HostKey {
@@ -416,12 +416,8 @@ impl Drop for Pending {
 pub enum Message {
     /// Text of input `index` changed (may be a secret: never printed, see `Debug`).
     Input(usize, String),
-    /// The method picked on a sign-in prompt.
-    SignInMethod(SignInMethod),
-    /// The key file path typed, or picked from the ones used before, on a sign-in prompt.
-    KeyPath(String),
-    /// The key file passphrase typed on a sign-in prompt (a secret, see `Debug`).
-    KeyPassphrase(String),
+    /// An edit of the entry of a sign-in prompt (may hold a secret: never printed, see `Debug`).
+    Entry(EntryMessage),
     /// Show the file dialog for the key file of sign-in prompt `PromptId`; the app answers
     /// with [`Message::KeyPicked`].
     BrowseKey(PromptId),
@@ -446,9 +442,7 @@ impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Input(index, _) => write!(f, "Input({index}, <redacted>)"),
-            Self::SignInMethod(method) => write!(f, "SignInMethod({method:?})"),
-            Self::KeyPath(_) => f.write_str("KeyPath(..)"),
-            Self::KeyPassphrase(_) => f.write_str("KeyPassphrase(<redacted>)"),
+            Self::Entry(edit) => write!(f, "Entry({edit:?})"),
             Self::BrowseKey(id) => write!(f, "BrowseKey({id})"),
             Self::KeyPicked(id, path) => write!(f, "KeyPicked({id}, {})", path.is_some()),
             Self::Submit => f.write_str("Submit"),
@@ -540,9 +534,9 @@ impl PromptQueue {
         self.items.iter().find_map(|(_, item)| match item {
             Pending::Auth {
                 id: asked,
-                sign_in: Some(draft),
+                sign_in: Some(entry),
                 ..
-            } if *asked == id => Some(draft.file_request()),
+            } if *asked == id => Some(entry.file_request()),
             _ => None,
         })
     }
@@ -555,12 +549,12 @@ impl PromptQueue {
         for (_, item) in &mut self.items {
             if let Pending::Auth {
                 id: asked,
-                sign_in: Some(draft),
+                sign_in: Some(entry),
                 ..
             } = item
                 && *asked == id
             {
-                draft.picked(&path);
+                entry.picked(&path);
             }
         }
     }
@@ -598,7 +592,7 @@ impl PromptQueue {
                     .iter()
                     .map(|_| Zeroizing::new(String::new()))
                     .collect();
-                let sign_in = SignInDraft::of(&request, &self.key_history);
+                let sign_in = sign_in_method::entry_of(&request, &self.key_history);
                 self.push(Pending::Auth {
                     id,
                     request,
@@ -754,50 +748,42 @@ impl PromptQueue {
         let (done, outcome) = match (front, message) {
             (
                 Pending::Auth {
-                    sign_in: Some(draft),
+                    sign_in: Some(entry),
                     ..
                 },
-                Message::SignInMethod(method),
+                Message::Entry(edit),
             ) => {
-                draft.choose(method);
+                entry.update(edit);
                 (false, Outcome::Nothing)
             }
             (
                 Pending::Auth {
-                    sign_in: Some(draft),
-                    ..
-                },
-                Message::KeyPath(path),
-            ) => {
-                draft.set_key_path(path);
-                (false, Outcome::Nothing)
-            }
-            (
-                Pending::Auth {
-                    sign_in: Some(draft),
-                    ..
-                },
-                Message::KeyPassphrase(passphrase),
-            ) => {
-                draft.set_passphrase(passphrase);
-                (false, Outcome::Nothing)
-            }
-            (
-                Pending::Auth {
-                    sign_in: Some(draft),
+                    sign_in: Some(entry),
                     reply,
                     ..
                 },
                 Message::Submit,
-            ) if draft.method == SignInMethod::KeyFile => match draft.key_file_answer() {
-                Some(answer) => {
+            ) => match entry.take() {
+                Some(EnteredCredential::KeyFile {
+                    path,
+                    mut passphrase,
+                    ..
+                }) => {
                     // Recorded when submitted: whether the server takes the key is only known
                     // to the connection.
-                    self.key_history.record(&answer.path.to_string_lossy());
-                    reply.send(PromptResponse::KeyFile(answer));
+                    self.key_history.record(&path.to_string_lossy());
+                    let passphrase = (!passphrase.is_empty())
+                        .then(|| Secret::new(std::mem::take(&mut *passphrase)));
+                    reply.send(PromptResponse::KeyFile(KeyFileAnswer { path, passphrase }));
                     (true, Outcome::Nothing)
                 }
-                None => (false, Outcome::Nothing),
+                Some(EnteredCredential::Password { mut password, .. }) => {
+                    let password = Secret::new(std::mem::take(&mut *password));
+                    reply.send(PromptResponse::Answers(vec![password]));
+                    (true, Outcome::Nothing)
+                }
+                // The prompt offers no saved credential, and an invalid entry waits.
+                Some(EnteredCredential::Saved(_)) | None => (false, Outcome::Nothing),
             },
             (Pending::Auth { answers, .. }, Message::Input(index, value)) => {
                 if let Some(answer) = answers.get_mut(index) {
@@ -921,15 +907,9 @@ impl PromptQueue {
             Pending::Auth {
                 id,
                 request,
-                answers,
-                sign_in: Some(draft),
+                sign_in: Some(entry),
                 ..
-            } => sign_in_method::view(
-                *id,
-                request,
-                draft,
-                answers.first().map_or("", |answer| answer.as_str()),
-            ),
+            } => sign_in_method::view(*id, request, entry),
             Pending::Auth {
                 request, answers, ..
             } => auth_view(request, answers),

@@ -628,6 +628,12 @@ pub const PROMPT_KEY_FILE_NO_HISTORY: &str = "No key files used before";
 pub const PROMPT_KEY_BROWSE: &str = "Browse...";
 pub const PROMPT_KEY_PICK_TITLE: &str = "Choose a private key file";
 pub const PROMPT_KEY_PASSPHRASE_LABEL: &str = "Passphrase, if the key has one";
+pub const PROMPT_SIGN_IN_SAVED: &str = "Saved credential";
+pub const PROMPT_USERNAME_LABEL: &str = "Username";
+pub const PROMPT_SAVED_LABEL: &str = "Saved credential";
+pub const PROMPT_SAVED_NONE: &str = "The vault has no credential this protocol can use";
+pub const PROMPT_SAVED_LOCKED: &str = "The vault is locked";
+pub const PROMPT_SAVED_UNLOCK: &str = "Unlock...";
 
 pub fn prompt_more_waiting(count: usize) -> String {
     format!("{count} more waiting")

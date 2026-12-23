@@ -1,5 +1,6 @@
 use transitus_ssh::prompt::PromptField;
 
+use super::credential_entry::EntryMethod;
 use super::*;
 use crate::session::test_support::bounded;
 
@@ -1238,7 +1239,7 @@ async fn a_password_typed_at_the_sign_in_prompt_is_its_answer() {
     let (asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
     drop(queue.view().expect("dialog shown"));
 
-    queue.update(Message::Input(0, "hunter2".into()));
+    queue.update(Message::Entry(EntryMessage::Password("hunter2".into())));
     queue.update(Message::Submit);
 
     let PromptResponse::Answers(answers) = bounded(asking).await.expect("task") else {
@@ -1254,10 +1255,14 @@ async fn a_key_file_chosen_at_the_sign_in_prompt_is_its_answer_and_is_remembered
     let mut queue = PromptQueue::default();
     let (asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
 
-    queue.update(Message::SignInMethod(SignInMethod::KeyFile));
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::KeyFile)));
     drop(queue.view().expect("key file fields shown"));
-    queue.update(Message::KeyPath(" /keys/id_work ".into()));
-    queue.update(Message::KeyPassphrase("open sesame".into()));
+    queue.update(Message::Entry(EntryMessage::KeyPath(
+        " /keys/id_work ".into(),
+    )));
+    queue.update(Message::Entry(EntryMessage::Passphrase(
+        "open sesame".into(),
+    )));
     queue.update(Message::Submit);
 
     let PromptResponse::KeyFile(answer) = bounded(asking).await.expect("task") else {
@@ -1281,11 +1286,13 @@ async fn the_key_file_choice_waits_for_a_path_and_sends_no_empty_passphrase() {
     let (asking, _) = ask_sign_in(&mut queue, sign_in_request(false, true)).await;
 
     // Only a key is taken: the key file fields are shown from the start.
-    queue.update(Message::KeyPath("   ".into()));
+    queue.update(Message::Entry(EntryMessage::KeyPath("   ".into())));
     queue.update(Message::Submit);
     assert_eq!(queue.len(), 1, "nothing to sign in with yet");
 
-    queue.update(Message::KeyPath("/keys/id_plain".into()));
+    queue.update(Message::Entry(EntryMessage::KeyPath(
+        "/keys/id_plain".into(),
+    )));
     queue.update(Message::Submit);
     let PromptResponse::KeyFile(answer) = bounded(asking).await.expect("task") else {
         panic!("expected the key file");
@@ -1333,7 +1340,7 @@ async fn the_key_file_used_last_is_filled_in_and_missing_ones_are_not_offered() 
     queue.set_key_history(history);
     let (asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
 
-    queue.update(Message::SignInMethod(SignInMethod::KeyFile));
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::KeyFile)));
     queue.update(Message::Submit);
 
     let PromptResponse::KeyFile(answer) = bounded(asking).await.expect("task") else {
@@ -1350,8 +1357,8 @@ async fn the_key_file_used_last_is_filled_in_and_missing_ones_are_not_offered() 
 fn sign_in_messages_never_print_what_was_typed() {
     let printed = format!(
         "{:?} {:?}",
-        Message::KeyPassphrase("open sesame".into()),
-        Message::KeyPath("/home/alice/.ssh/id_work".into())
+        Message::Entry(EntryMessage::Passphrase("open sesame".into())),
+        Message::Entry(EntryMessage::KeyPath("/home/alice/.ssh/id_work".into()))
     );
     assert!(
         !printed.contains("sesame") && !printed.contains("alice"),

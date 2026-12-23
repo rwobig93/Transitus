@@ -1064,15 +1064,17 @@ impl TelnetServer {
                     let _ = tcp.write_all(&[255, 251, 1, 255, 251, 3]).await;
                     let _ = tcp.write_all(b"router login: ").await;
                     let mut buf = [0u8; 1024];
+                    let mut negotiation = NegotiationFilter::default();
                     loop {
                         tokio::select! {
                             () = until_killed(&mut killed) => return,
                             read = tcp.read(&mut buf) => match read {
                                 Ok(0) | Err(_) => return,
                                 Ok(n) => {
-                                    // Echo user data; negotiation replies (IAC ...) are dropped.
-                                    let data: Vec<u8> =
-                                        buf[..n].iter().copied().filter(|b| *b < 240).collect();
+                                    // Echo user data; the client's negotiation (IAC ...) is
+                                    // dropped whole, so none of its option bytes reach the
+                                    // screen behind the prompt.
+                                    let data = negotiation.user_data(&buf[..n]);
                                     if tcp.write_all(&data).await.is_err() {
                                         return;
                                     }
@@ -1088,6 +1090,54 @@ impl TelnetServer {
 
     pub fn kill(&self) {
         self.kill.send_replace(true);
+    }
+}
+
+/// Removes Telnet commands from what a client sends, across reads: `IAC cmd`, `IAC WILL/WONT/DO/DONT
+/// option` and `IAC SB ... IAC SE`.
+#[derive(Default)]
+struct NegotiationFilter {
+    state: FilterState,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum FilterState {
+    #[default]
+    Data,
+    Iac,
+    Option,
+    Subnegotiation,
+    SubnegotiationIac,
+}
+
+impl NegotiationFilter {
+    const IAC: u8 = 255;
+    const SB: u8 = 250;
+    const SE: u8 = 240;
+
+    fn user_data(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for &byte in bytes {
+            self.state = match (self.state, byte) {
+                (FilterState::Data, Self::IAC) => FilterState::Iac,
+                (FilterState::Data, _) => {
+                    data.push(byte);
+                    FilterState::Data
+                }
+                (FilterState::Iac, Self::IAC) => {
+                    data.push(byte);
+                    FilterState::Data
+                }
+                (FilterState::Iac, Self::SB) => FilterState::Subnegotiation,
+                (FilterState::Iac, 251..=254) => FilterState::Option,
+                (FilterState::Iac | FilterState::Option, _) => FilterState::Data,
+                (FilterState::Subnegotiation, Self::IAC) => FilterState::SubnegotiationIac,
+                (FilterState::Subnegotiation, _) => FilterState::Subnegotiation,
+                (FilterState::SubnegotiationIac, Self::SE) => FilterState::Data,
+                (FilterState::SubnegotiationIac, _) => FilterState::Subnegotiation,
+            };
+        }
+        data
     }
 }
 

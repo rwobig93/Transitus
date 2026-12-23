@@ -332,8 +332,7 @@ impl App {
         // whose credential's source is locked waits for that source's dialog next.
         let mut tasks = vec![task.map(Message::VaultUnlock)];
         for deferred in resumed {
-            let ids = self.deferred_sessions(deferred);
-            match self.defer_for_sources(ids, deferred) {
+            match self.defer_for_sources_of(deferred) {
                 Some(waiting) => tasks.push(waiting),
                 None => tasks.push(self.resume(deferred)),
             }

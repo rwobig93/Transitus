@@ -69,7 +69,8 @@ use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 use zeroize::Zeroizing;
 
 pub use self::certificate::CertificateRequest;
-use self::credential_entry::{CredentialEntry, EnteredCredential, EntryMessage};
+pub use self::credential_entry::EnteredCredential;
+use self::credential_entry::{CredentialEntry, EntryMessage};
 pub use self::key_history::KeyFileHistory;
 use self::origin::PromptOrigin;
 pub use self::origin::{TabPrompter, TabVerifier};

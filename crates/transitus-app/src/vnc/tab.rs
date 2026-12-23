@@ -400,16 +400,33 @@ impl VncTab {
     }
 
     /// Carries the tab under `key` from now on, with `follow` to read its saved session by.
-    /// The live connection is kept.
+    /// The live connection is kept; a one-time connect is one no longer.
     pub fn rebind(&mut self, key: VncKey, follow: Option<Follow>) {
         let recipe = Arc::make_mut(&mut self.recipe);
         recipe.target.key = key;
+        recipe.target.one_time = None;
         recipe.follow = follow;
     }
 
     /// The key the tab carries.
     pub fn key(&self) -> &VncKey {
         &self.recipe.target.key
+    }
+
+    /// Whether the tab is a one-time connect's, which keeps its target on a reconnect.
+    pub fn is_one_time(&self) -> bool {
+        self.recipe.target.one_time.is_some()
+    }
+
+    /// The session Save as new session prefills: a one-time connect's, else the one the quick
+    /// key names; `None` for a saved session's tab.
+    pub fn adhoc_session(&self) -> Option<transitus_core::model::Session> {
+        self.recipe
+            .target
+            .one_time
+            .as_ref()
+            .and_then(crate::session::spec::OneTimeLogin::to_saved_session)
+            .or_else(|| self.key().to_saved_session())
     }
 
     /// Follows the action bar flag and the tab title a profile change gave the session; tells

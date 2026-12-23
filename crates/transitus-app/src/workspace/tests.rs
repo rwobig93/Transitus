@@ -1894,6 +1894,42 @@ fn rebinding_a_tab_moves_its_number_title_and_saved_key_and_keeps_its_content() 
 }
 
 #[test]
+fn a_one_time_tab_is_left_out_of_the_layout_until_it_is_saved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut workspace = empty();
+    workspace.load_persisted(dir.path());
+    workspace.open_content("router", Some("session-1".into()), placeholder());
+    workspace.open_content("switch", Some("session-2".into()), placeholder());
+    let once = workspace.open_transient_content("router", Some("session-1".into()), placeholder());
+    let mut plain = empty();
+    plain.open_content("router", Some("session-1".into()), placeholder());
+    plain.open_content("switch", Some("session-2".into()), placeholder());
+    assert_eq!(
+        format!("{:?}", SavedLayout::capture(&workspace.tiling)),
+        format!("{:?}", SavedLayout::capture(&plain.tiling)),
+        "the focused one-time tab is left out, the tab before it saved as the active one"
+    );
+    let saved = std::fs::read_to_string(dir.path().join("workspace-layout.toml"))
+        .expect("the layout was saved");
+    assert_eq!(saved.matches("session-1").count(), 1, "{saved}");
+    let restored = |dir: &Path| {
+        let mut relaunched = Workspace::new(policy());
+        relaunched.load_persisted(dir);
+        send(&mut relaunched, Message::RestoreAccepted);
+        relaunched.tabs().count()
+    };
+    assert_eq!(restored(dir.path()), 2, "a restore drops the one-time tab");
+
+    assert!(workspace.rebind_tab_session(once, "session-3".into(), "saved"));
+    workspace.persist_now();
+    assert_eq!(
+        restored(dir.path()),
+        3,
+        "Save as new session keeps the tab from now on"
+    );
+}
+
+#[test]
 fn persist_now_writes_an_unchanged_layout_but_not_while_an_offer_is_open() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut workspace = arranged(dir.path());

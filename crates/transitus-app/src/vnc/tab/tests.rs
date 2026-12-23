@@ -39,6 +39,7 @@ fn tab_with_policy(
             action_bar: true,
             connect: transitus_core::model::ConnectAttemptsSettings::VNC,
             inherited_login: None,
+            one_time: None,
         },
         vault: None,
         sources: crate::session_lock::ExternalSources::default(),

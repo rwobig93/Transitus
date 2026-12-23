@@ -109,7 +109,9 @@ use iced::widget::{self, button, container, mouse_area, scrollable, space, stack
 use iced::{
     Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
-use transitus_core::model::{FolderId, ProtocolProfileId, Session, SessionAccent, SessionId};
+use transitus_core::model::{
+    FolderId, ProfileProtocol, ProtocolProfileId, Session, SessionAccent, SessionId,
+};
 use transitus_core::settings::UserSettings;
 use transitus_script::api::Event;
 
@@ -127,6 +129,7 @@ use super::state::{FolderMode, HISTORY_SPLIT_DEFAULT, PanelLayout};
 use super::{BlurCause, PanelHost, PanelId, Slot};
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::dialogs::session_editor::SessionInfo;
+use crate::session::prompt::EnteredCredential;
 use crate::style;
 use crate::widgets::accent_dot::accent_dot;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
@@ -209,6 +212,32 @@ pub enum Action {
     },
     /// Connect to a host typed into the connect bar, without a saved session.
     QuickConnect(QuickConnect),
+    /// Connect saved session `session` once with `protocol` and, when given, `credential`
+    /// instead of its own, changing and remembering nothing (`spec::one_time`).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "sent by the one-time connect dialog once it exists"
+        )
+    )]
+    OneTimeConnect {
+        session: SessionId,
+        protocol: ProfileProtocol,
+        credential: Option<EnteredCredential>,
+    },
+    /// Connect a quick connect signing in with `credential`, kept in memory for the tab's life.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "sent by the sign-in choice of a quick connect once it exists"
+        )
+    )]
+    QuickConnectWith {
+        quick: QuickConnect,
+        credential: EnteredCredential,
+    },
     /// Entities created, updated or deleted in the store, from the panel's own edits and from
     /// changes by the editor or other processes. The app reports them to the automation API.
     StoreChanged(Vec<Event>),

@@ -271,6 +271,77 @@ fn a_quick_rdp_tab_reconnects_without_the_unlock_dialog() {
     assert!(app.rdp.has_prompt());
 }
 
+fn one_time_rdp(app: &mut App, session: SessionId, credential: Option<CredentialRef>) {
+    let _ = app.unlock_or_session_tree_action(session_tree::Action::OneTimeConnect {
+        session,
+        protocol: transitus_core::model::ProfileProtocol::Rdp,
+        credential: credential.map(crate::session::prompt::EnteredCredential::Saved),
+    });
+}
+
+#[test]
+fn a_one_time_rdp_connect_with_a_vault_credential_asks_to_unlock_first_and_signs_in_with_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, credential) = app_with_locked_vault(&dir);
+    // The session's own credential is not in the vault: only the chosen one answers.
+    let session = rdp_session(dir.path(), CredentialRef::random());
+
+    one_time_rdp(&mut app, session, Some(credential));
+    assert!(app.session_lock.is_dialog_open(), "the unlock dialog first");
+    assert!(!app.rdp.has_prompt(), "no account dialog behind it");
+    unlock(&mut app);
+    assert!(!app.session_lock.is_dialog_open());
+    assert!(
+        !app.rdp.has_prompt(),
+        "the chosen credential answers what the dialog would ask"
+    );
+
+    one_time_rdp(&mut app, session, None);
+    assert!(
+        app.rdp.has_prompt(),
+        "without a choice the session's own credential signs in, and the vault lacks it"
+    );
+}
+
+#[test]
+fn a_one_time_rdp_connect_skipping_the_unlock_asks_for_the_password() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, credential) = app_with_locked_vault(&dir);
+    let session = rdp_session(dir.path(), credential);
+
+    one_time_rdp(&mut app, session, None);
+    assert!(
+        app.session_lock.is_dialog_open(),
+        "the session's own vault credential unlocks first too"
+    );
+    skip(&mut app);
+    assert!(app.rdp.has_prompt(), "Skip asks for the password as before");
+}
+
+#[test]
+fn a_one_time_rdp_connect_with_a_typed_password_needs_neither_the_vault_nor_the_dialog() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, credential) = app_with_locked_vault(&dir);
+    let session = rdp_session(dir.path(), credential);
+
+    let _ = app.unlock_or_session_tree_action(session_tree::Action::OneTimeConnect {
+        session,
+        protocol: transitus_core::model::ProfileProtocol::Rdp,
+        credential: Some(crate::session::prompt::EnteredCredential::Password {
+            username: "root".into(),
+            password: zeroize::Zeroizing::new("typed".into()),
+        }),
+    });
+    assert!(
+        !app.session_lock.is_dialog_open(),
+        "the typed password replaces the vault's"
+    );
+    assert!(
+        !app.rdp.has_prompt(),
+        "it answers what the dialog would ask"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restored_vnc_tab_and_its_reconnect_ask_to_unlock_first() {
     let dir = tempfile::tempdir().expect("tempdir");

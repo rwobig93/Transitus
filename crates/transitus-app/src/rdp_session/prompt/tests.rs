@@ -26,6 +26,7 @@ fn target() -> RdpTarget {
         bar_position: Default::default(),
         inherited_login: None,
         gateway: None,
+        one_time: None,
     }
 }
 

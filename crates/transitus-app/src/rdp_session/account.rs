@@ -202,9 +202,14 @@ impl RdpSessions {
         passwords: VaultPasswords,
     ) -> Effects {
         let key = target.key.to_string();
-        let credential_username = passwords.server_username().or_else(|| {
-            CredentialUsername::read(self.vault.get().as_deref(), target.credential).found()
-        });
+        let typed = target.typed_account();
+        let credential_username = typed
+            .and_then(|(username, _)| username)
+            .map(str::to_owned)
+            .or_else(|| passwords.server_username())
+            .or_else(|| {
+                CredentialUsername::read(self.vault.get().as_deref(), target.credential).found()
+            });
         let retype = self.with_refusals(
             tab,
             retype,
@@ -213,7 +218,9 @@ impl RdpSessions {
             &passwords,
         );
         let force_password = retype.password;
-        let needs_password = !card_sign_in && (force_password || !passwords.has_server_password());
+        // A one-time connect's typed password answers like the vault's would.
+        let has_password = passwords.has_server_password() || typed.is_some();
+        let needs_password = !card_sign_in && (force_password || !has_password);
         let monitors =
             MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
         let gateway = self.gateway_ask(&target, card_sign_in, retype.gateway, &passwords);

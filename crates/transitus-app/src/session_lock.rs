@@ -665,6 +665,8 @@ pub enum Deferred {
     VncReconnect(TabId),
     /// Connect the RDP and VNC tabs of a layout restored into a window.
     Restore(window::Id),
+    /// Connect the one-time connect the app holds under this number.
+    OneTime(u64),
 }
 
 /// Owns the vault handle and its unlock dialog. The handle is shared with the session
@@ -1447,6 +1449,32 @@ impl SessionLock {
                 .chain(gateway)
                 .find_map(|credential| self.sources.awaits_unlock(&vault, credential))
         })?;
+        self.hold_for_source(source, deferred)
+    }
+
+    /// Holds back `deferred`, a one-time connect that signs in with vault credential
+    /// `credential`, when it links to a locked source that unlocks by asking, and opens the
+    /// source unlock dialog, as [`SessionLock::defer_sources`] does for a saved session.
+    pub fn defer_credential_source(
+        &mut self,
+        credential: CredentialRef,
+        deferred: Deferred,
+    ) -> Option<Task<source_unlock::Message>> {
+        if self.state != VaultState::Unlocked {
+            return None;
+        }
+        let vault = self.vault.get()?;
+        let source = self
+            .sources
+            .awaits_unlock(&vault.lock_recover(), credential)?;
+        self.hold_for_source(source, deferred)
+    }
+
+    fn hold_for_source(
+        &mut self,
+        source: SourceId,
+        deferred: Deferred,
+    ) -> Option<Task<source_unlock::Message>> {
         if self.source_dialog.is_open() && self.source_dialog.source() != Some(source) {
             return None;
         }
@@ -1503,6 +1531,20 @@ impl SessionLock {
         if !waits {
             return None;
         }
+        self.hold_for_unlock(deferred)
+    }
+
+    /// Holds back `deferred`, a one-time connect to an RDP or VNC server that signs in with a
+    /// vault credential, while the vault is locked, and opens the unlock dialog as
+    /// [`SessionLock::defer`] does for a saved session; `None` goes on now.
+    pub fn defer_credential(&mut self, deferred: Deferred) -> Option<Task<vault_unlock::Message>> {
+        if self.state != VaultState::Locked || self.method == UnlockMethod::Unavailable {
+            return None;
+        }
+        self.hold_for_unlock(deferred)
+    }
+
+    fn hold_for_unlock(&mut self, deferred: Deferred) -> Option<Task<vault_unlock::Message>> {
         if !self.deferred.contains(&deferred) {
             self.deferred.push(deferred);
         }

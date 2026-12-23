@@ -46,7 +46,8 @@ use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::remote_profiles::{ProfileInputs, QuickProfile, RemoteTarget, ResolvedSession};
 use crate::session::ChainSource;
 use crate::session::spec::{
-    CredentialUsername, SavedResolver, endpoint, local_username, quick_chain, session_chain,
+    CredentialUsername, OneTimeLogin, SavedResolver, endpoint, local_username, quick_chain,
+    session_chain,
 };
 use crate::session_lock::{ExternalSources, Reader, is_source_blocked};
 use crate::strings;
@@ -80,6 +81,9 @@ pub struct VncTarget {
     /// The per-attempt timeout and the total attempts of a connect; the attempts also bound the
     /// reconnects after a lost connection.
     pub connect: ConnectAttemptsSettings,
+    /// A one-time connect: the credential it signs in with and what its tab keeps for its life
+    /// (`spec::one_time`); never stored.
+    pub one_time: Option<OneTimeLogin>,
 }
 
 /// The security types a VNC session's display settings let it negotiate.
@@ -187,7 +191,32 @@ impl VncTarget {
                 .action_bar
                 .unwrap_or_else(|| RemoteDesktopUiSettings::builtin().action_bar),
             connect: config.connect_settings(),
+            one_time: None,
         }))
+    }
+
+    /// This target for a one-time connect: it signs in with `login`'s credential instead of
+    /// the session's, as the user name typed with it.
+    pub fn with_one_time(mut self, login: OneTimeLogin) -> Self {
+        if login.credential.is_some() {
+            self.credential = login.saved_credential();
+            self.inherited_login = None;
+            if let Some(name) = login.typed_username() {
+                self.settings.username = Some(name.to_owned());
+            }
+        }
+        self.one_time = Some(login);
+        self
+    }
+
+    /// The password typed for a one-time connect.
+    pub fn typed_password(&self) -> Option<&Zeroizing<String>> {
+        self.one_time.as_ref()?.typed_password()
+    }
+
+    /// Whether the tab is never saved with the layout: a one-time connect of a saved session.
+    pub fn is_transient(&self) -> bool {
+        self.one_time.as_ref().is_some_and(|login| login.transient)
     }
 
     /// This target with `inherited` (what of its login a profile gave) decided: used when every
@@ -276,6 +305,7 @@ impl VncTarget {
             inherited_login: None,
             action_bar: defaults.action_bar(),
             connect: defaults.connect(),
+            one_time: None,
         }
         .inheriting(inherited)))
     }

@@ -168,7 +168,9 @@ impl RdpSessions {
                 gateway,
                 monitors,
             } => {
-                self.remember_monitors(&request.target.key, monitors.choice());
+                if request.target.one_time.is_none() {
+                    self.remember_monitors(&request.target.key, monitors.choice());
+                }
                 let monitors = monitors.setup();
                 self.open(*request, username, password, gateway, monitors, windows)
             }

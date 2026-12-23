@@ -1,4 +1,6 @@
+use super::auth::EnteredSignIn;
 use super::*;
+use crate::session::prompt::EnteredCredential;
 
 /// Settings every SSH hop and the destination share.
 #[derive(Clone)]
@@ -20,6 +22,13 @@ pub(super) struct SshShared {
 }
 
 impl SshShared {
+    /// These settings answering the destination's sign-in question with `typed`, the password
+    /// or key file typed for a one-time connect.
+    pub(super) fn entering(mut self, ssh: &SshTarget, typed: Option<&EnteredCredential>) -> Self {
+        self.prompter = EnteredSignIn::wrap(self.prompter, &ssh.host, typed);
+        self
+    }
+
     /// These settings with the host key question of `ssh`'s destination and of each jump host
     /// naming the login it inherits from a profile, if any.
     pub(super) fn noting(mut self, ssh: &SshTarget) -> Self {

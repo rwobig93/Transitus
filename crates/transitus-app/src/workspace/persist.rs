@@ -8,9 +8,10 @@
 //! plus a notice for the caller to report.
 //!
 //! The file holds no secrets and no terminal content: only titles and opaque session
-//! keys. It is untrusted input (hand edited, or from another version), so [`sanitized`]
-//! bounds the tree depth, tile count and tab count (a file must not be able to open thousands
-//! of terminals), clamps ratios and strips control characters from every string.
+//! keys; a one-time connect's tab is left out ([`Tab::is_transient`]). It is untrusted input
+//! (hand edited, or from another version), so [`sanitized`] bounds the tree depth, tile count
+//! and tab count (a file must not be able to open thousands of terminals), clamps ratios and
+//! strips control characters from every string.
 //!
 //! [`sanitized`]: SavedLayout::sanitized
 
@@ -43,6 +44,21 @@ pub const MAX_DEPTH: usize = 16;
 pub const MAX_TILES: usize = 32;
 /// Most tabs accepted from a file, across all tiles.
 pub const MAX_TABS: usize = 128;
+
+/// The index the active tab of `tabs` has among the tabs saved (transient tabs are left out); a
+/// transient active tab gives way to the saved tab before it, else the first.
+fn saved_active(tabs: &[Tab], active: usize) -> usize {
+    let before = tabs
+        .iter()
+        .take(active)
+        .filter(|tab| !tab.is_transient())
+        .count();
+    match tabs.get(active) {
+        Some(tab) if tab.is_transient() => before.saturating_sub(1),
+        _ => before,
+    }
+}
+
 const MAX_KIND_CHARS: usize = 32;
 const MAX_SESSION_CHARS: usize = 256;
 /// Most split monitors accepted for one tab (the remote desktop screen limit).
@@ -176,10 +192,11 @@ impl SavedLayout {
                     tiling
                         .tile(*pane)
                         .map(|tile| SavedTile {
-                            active: tile.active_index(),
+                            active: saved_active(tile.tabs(), tile.active_index()),
                             tabs: tile
                                 .tabs()
                                 .iter()
+                                .filter(|tab| !tab.is_transient())
                                 .map(|tab| SavedTab {
                                     title: tab.title().to_owned(),
                                     kind: tab.kind().to_owned(),

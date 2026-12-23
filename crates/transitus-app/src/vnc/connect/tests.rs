@@ -297,6 +297,7 @@ fn recipe_with_credential(saved: Option<&str>) -> (Recipe, tempfile::TempDir) {
             action_bar: true,
             connect: ConnectAttemptsSettings::VNC,
             inherited_login: None,
+            one_time: None,
         },
         vault: Some(Arc::new(Mutex::new(vault))),
         sources: crate::session_lock::ExternalSources::default(),

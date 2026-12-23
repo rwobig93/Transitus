@@ -84,8 +84,15 @@ use crate::credential_origin::{
 };
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::RdpKey;
+use crate::session::prompt::EnteredCredential;
 use crate::vnc::VncKey;
 use crate::widgets::terminal::{InputConfig, LEGACY_WORD_DELIMITERS};
+
+mod one_time;
+pub use self::one_time::{
+    ConnectOverride, OneTimeConnect, OneTimeLogin, OneTimeOrigin, OneTimePlan, OneTimeQueue,
+    PlanTarget,
+};
 
 /// SSH settings of a connection.
 #[derive(Clone, Debug, PartialEq)]
@@ -332,6 +339,9 @@ pub struct ConnectSpec {
     /// An SFTP, SCP or FTP session: the target opens a file-manager tab (`files`), never a
     /// terminal.
     pub files: Option<FileProtocol>,
+    /// A one-time connect: the credential it signs in with and what its tab keeps for its life
+    /// (see [`OneTimeLogin`]); never stored.
+    pub one_time: Option<OneTimeLogin>,
 }
 
 /// Why a session cannot be connected.
@@ -349,10 +359,12 @@ pub enum SpecError {
 
 impl ConnectSpec {
     /// Makes this the spec of saved session `id` named `title`: it is still the spec the tab
-    /// connected with, but reconnects read the stored session.
+    /// connected with, but reconnects read the stored session, and a one-time connect is one no
+    /// longer.
     pub fn rebind(&mut self, id: SessionId, title: &str) {
         self.key = SessionKey::Saved(id);
         title.clone_into(&mut self.title);
+        self.one_time = None;
     }
 
     /// The protocol whose default profile this session inherits from.
@@ -445,6 +457,7 @@ impl ConnectSpec {
             username_typed: false,
             folder: None,
             files,
+            one_time: None,
         })
     }
 
@@ -507,6 +520,7 @@ impl ConnectSpec {
             username_typed: false,
             folder: None,
             files,
+            one_time: None,
         })
     }
 
@@ -671,6 +685,54 @@ impl ConnectSpec {
     pub fn unattended(mut self) -> Self {
         self.unattended = true;
         self
+    }
+
+    /// Makes this a one-time connect that signs in with `login`'s credential instead of the
+    /// session's, and its user name when one was typed: an SSH target with the vault credential
+    /// chosen, or with none so the typed one answers the sign-in question
+    /// ([`Self::typed_sign_in`]); an FTP target likewise. A Telnet login happens in the
+    /// terminal, so its target reads no credential.
+    pub fn with_one_time(mut self, login: OneTimeLogin) -> Self {
+        if login.credential.is_some() {
+            let saved = login.saved_credential();
+            match &mut self.target {
+                Target::Ssh(ssh) => {
+                    ssh.credential = saved;
+                    ssh.inherited_login = None;
+                }
+                Target::Ftp(ftp) => {
+                    ftp.config.credential =
+                        Some(saved.map_or(CredentialChoice::None, CredentialChoice::Use));
+                    ftp.inherited_login = None;
+                }
+                Target::Telnet { .. } | Target::Serial(_) | Target::LocalShell => {}
+            }
+            if let Some(name) = login.typed_username()
+                && matches!(self.target, Target::Ssh(_) | Target::Ftp(_))
+            {
+                self = self.with_username(name);
+            }
+        }
+        self.one_time = Some(login);
+        self
+    }
+
+    /// The password or key file typed for this one-time connect.
+    pub fn typed_sign_in(&self) -> Option<&EnteredCredential> {
+        self.one_time
+            .as_ref()
+            .filter(|login| login.is_typed())
+            .and_then(|login| login.credential.as_ref())
+    }
+
+    /// Whether this is a one-time connect, which nothing remembers (see [`OneTimeLogin`]).
+    pub fn is_one_time(&self) -> bool {
+        self.one_time.is_some()
+    }
+
+    /// Whether the tab is never saved with the layout: a one-time connect of a saved session.
+    pub fn is_transient(&self) -> bool {
+        self.one_time.as_ref().is_some_and(|login| login.transient)
     }
 
     /// [`Self::with_username`] for a name the user typed at the prompt.

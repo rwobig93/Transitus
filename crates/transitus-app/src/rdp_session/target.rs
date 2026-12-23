@@ -13,13 +13,14 @@ use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_proto::transport::TransportError;
 use transitus_rdp::{Connection, Dialer, sync_stream};
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
+use zeroize::Zeroizing;
 
 use super::gateway::{GatewayLeg, GatewayTarget};
 use crate::credential_origin::{InheritedCredentialPolicy, InheritedUse, Transport};
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::remote_profiles::{QuickProfile, RemoteTarget, ResolvedSession};
 use crate::session::ChainSource;
-use crate::session::spec::{local_username, quick_chain, remote_key, session_chain};
+use crate::session::spec::{OneTimeLogin, local_username, quick_chain, remote_key, session_chain};
 use crate::strings;
 use crate::workspace::TabId;
 
@@ -68,6 +69,9 @@ pub struct RdpTarget {
     /// The RD Gateway the server is reached through ([`gateway`](super::gateway)); never
     /// together with `chain`.
     pub gateway: Option<GatewayTarget>,
+    /// A one-time connect: the credential it signs in with and what its tab keeps for its life
+    /// (`spec::one_time`); never stored.
+    pub one_time: Option<OneTimeLogin>,
 }
 
 impl RdpTarget {
@@ -125,7 +129,30 @@ impl RdpTarget {
             bar_position: settings.action_bar_position,
             inherited_login: None,
             gateway,
+            one_time: None,
         }))
+    }
+
+    /// This target for a one-time connect: it signs in with `login`'s credential instead of
+    /// the session's (a typed one through [`Self::typed_account`]).
+    pub fn with_one_time(mut self, login: OneTimeLogin) -> Self {
+        if login.credential.is_some() {
+            self.credential = login.saved_credential();
+            self.inherited_login = None;
+        }
+        self.one_time = Some(login);
+        self
+    }
+
+    /// The user name (`None` when none was typed) and password typed for a one-time connect.
+    pub(super) fn typed_account(&self) -> Option<(Option<&str>, &Zeroizing<String>)> {
+        let login = self.one_time.as_ref()?;
+        Some((login.typed_username(), login.typed_password()?))
+    }
+
+    /// Whether the tab is never saved with the layout: a one-time connect of a saved session.
+    pub(super) fn is_transient(&self) -> bool {
+        self.one_time.as_ref().is_some_and(|login| login.transient)
     }
 
     /// The question line about the inherited credential this target signs in with.
@@ -175,6 +202,7 @@ impl RdpTarget {
             bar_position: settings.action_bar_position,
             inherited_login: None,
             gateway: None,
+            one_time: None,
         }))
     }
 

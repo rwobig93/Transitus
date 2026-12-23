@@ -77,7 +77,14 @@ impl RdpSessions {
             // The card signs in at the server's screen; no password is looked up or sent.
             Secret::new(String::new())
         } else {
-            match password.or_else(|| passwords.server_password()) {
+            let typed = || {
+                let (_, password) = target.typed_account()?;
+                Some(Secret::new(password.as_str().to_owned()))
+            };
+            match password
+                .or_else(|| passwords.server_password())
+                .or_else(typed)
+            {
                 Some(password) => password,
                 None => {
                     // The vault locked between the dialog and now: ask again.
@@ -94,19 +101,23 @@ impl RdpSessions {
         ) else {
             return self.ask_account(Ok(target), tab, false);
         };
-        if let Some(gateway) = &gateway {
-            self.gateway_usernames
-                .insert(key.clone(), gateway.account().to_owned());
+        // Nothing of a one-time connect is remembered.
+        if target.one_time.is_none() {
+            if let Some(gateway) = &gateway {
+                self.gateway_usernames
+                    .insert(key.clone(), gateway.account().to_owned());
+            }
+            self.usernames.insert(key.clone(), username.clone());
         }
-        self.usernames.insert(key.clone(), username.clone());
         let mut window_task = Task::none();
         let tab = match tab.filter(|tab| display(windows, *tab).is_some()) {
             Some(tab) => tab,
             None => {
-                let (placement, task) = windows.open_session(
+                let (placement, task) = windows.open_session_as(
                     target.title.clone(),
                     Some(key),
                     Content::RemoteDisplay(Box::new(RemoteDisplay::blank())),
+                    target.is_transient(),
                 );
                 window_task = task;
                 placement.tab

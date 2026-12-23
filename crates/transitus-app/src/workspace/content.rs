@@ -436,6 +436,8 @@ pub struct Tab {
     hold_suspended: bool,
     /// The tab's number among the open tabs of its session.
     slot: Option<IndexSlot>,
+    /// A one-time connect's tab: never saved with the layout, so a restore drops it.
+    transient: bool,
     _live: LiveGuard,
 }
 
@@ -470,6 +472,7 @@ impl Tab {
             hold: None,
             hold_suspended: false,
             slot,
+            transient: false,
             _live: tracker.guard(),
         }
     }
@@ -581,12 +584,14 @@ impl Tab {
     }
 
     /// Binds the tab to another session key and title without touching its content, and
-    /// takes its number among the tabs of that key from `tracker`.
+    /// takes its number among the tabs of that key from `tracker`; the tab is saved with the
+    /// layout from now on.
     pub fn rebind(&mut self, tracker: &LiveTracker, session: String, title: &str) {
         self.slot = tracker
             .index
             .claim(Some(&session), self.content.kind() == KIND_FILES);
         self.session = Some(session);
+        self.transient = false;
         self.title = sanitize_text(title, MAX_TITLE_CHARS);
         self.relabel();
     }
@@ -685,6 +690,15 @@ impl Tab {
     /// The session key this tab is bound to (opaque to the workspace), if any.
     pub fn session(&self) -> Option<&str> {
         self.session.as_deref()
+    }
+
+    /// Whether the tab is left out of the saved layout (a one-time connect's tab).
+    pub fn is_transient(&self) -> bool {
+        self.transient
+    }
+
+    pub(super) fn set_transient(&mut self) {
+        self.transient = true;
     }
 
     /// Which of several open tabs of its session this is; `None` while it is the only one.

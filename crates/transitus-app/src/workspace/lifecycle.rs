@@ -22,8 +22,24 @@ impl Workspace {
         session: Option<String>,
         content: Content,
     ) -> TabId {
+        self.open_tab(Tab::new(&self.tracker, title, session, content))
+    }
+
+    /// [`Self::open_content`] for a one-time connect: the tab is never saved with the layout.
+    pub fn open_transient_content(
+        &mut self,
+        title: impl Into<String>,
+        session: Option<String>,
+        content: Content,
+    ) -> TabId {
+        let mut tab = Tab::new(&self.tracker, title, session, content);
+        tab.set_transient();
+        self.open_tab(tab)
+    }
+
+    fn open_tab(&mut self, tab: Tab) -> TabId {
         let pane = self.tiling.focus();
-        let id = self.add_tab(pane, Tab::new(&self.tracker, title, session, content));
+        let id = self.add_tab(pane, tab);
         self.persist();
         id
     }

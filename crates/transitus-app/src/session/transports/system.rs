@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::prompt::EnteredCredential;
 
 /// Where serial ports come from.
 #[derive(Clone)]
@@ -163,6 +164,7 @@ impl SystemConnector {
         keepalive: Option<ProfileChoice<KeepaliveProfileId>>,
         cols: u16,
         rows: u16,
+        typed: Option<&EnteredCredential>,
     ) -> Result<Launch, String> {
         let username = ssh
             .username
@@ -181,7 +183,8 @@ impl SystemConnector {
         let attempts = ConnectAttempts::from(&ssh.connect);
         let shared = self
             .shared(&username, profiles, Some(tab), ssh.connect.per_attempt())
-            .noting(ssh);
+            .noting(ssh)
+            .entering(ssh, typed);
         let registry = self.env.auth.registry(
             &ssh.auth_method,
             ssh.credential,
@@ -274,6 +277,7 @@ impl SystemConnector {
         ssh: &SshTarget,
         keepalive: Option<ProfileChoice<KeepaliveProfileId>>,
         protocol: ProfileProtocol,
+        typed: Option<&EnteredCredential>,
     ) -> Result<SshDialer, String> {
         let username = ssh
             .username
@@ -285,7 +289,8 @@ impl SystemConnector {
         profiles.algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?;
         let shared = self
             .shared(&username, profiles, None, ssh.connect.per_attempt())
-            .noting(ssh);
+            .noting(ssh)
+            .entering(ssh, typed);
         let registry = self.env.auth.registry(
             &ssh.auth_method,
             ssh.credential,
@@ -475,6 +480,7 @@ impl Connector for SystemConnector {
                 ssh,
                 spec.terminal.keepalive_profile,
                 spec.profile_protocol(),
+                spec.typed_sign_in(),
             ),
             Target::Ftp(_) | Target::Telnet { .. } | Target::Serial(_) | Target::LocalShell => {
                 Err(crate::strings::SESSION_NOT_AVAILABLE.to_owned())
@@ -494,7 +500,9 @@ impl Connector for SystemConnector {
         }
         let keepalive = spec.terminal.keepalive_profile;
         match &spec.target {
-            Target::Ssh(ssh) => self.launch_ssh(tab, ssh, keepalive, cols, rows),
+            Target::Ssh(ssh) => {
+                self.launch_ssh(tab, ssh, keepalive, cols, rows, spec.typed_sign_in())
+            }
             Target::Telnet {
                 config,
                 chain,

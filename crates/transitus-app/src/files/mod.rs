@@ -414,6 +414,7 @@ impl FileSessions {
             recipe,
             tab,
         } = request;
+        let transient = origin.spec().is_transient();
         let fresh = || {
             Content::Files(Box::new(
                 FilesTab::new(
@@ -436,7 +437,8 @@ impl FileSessions {
         let (tab, window_task) = match reused {
             Some(tab) => (tab, Task::none()),
             None => {
-                let (placement, task) = windows.open_session(title, Some(key), fresh());
+                let (placement, task) =
+                    windows.open_session_as(title, Some(key), fresh(), transient);
                 (placement.tab, task)
             }
         };

@@ -7,7 +7,8 @@
 //!   credential's (a locked vault asks to be unlocked, unless the connect is unattended). A
 //!   named user without a password is asked for one before connecting; a refused sign-in asks
 //!   for the user name and password again, up to [`MAX_SIGN_INS`] attempts. What was typed
-//!   serves that connect only, so a reconnect asks again, and is never written to the vault.
+//!   serves that connect only, so a reconnect asks again, and is never written to the vault;
+//!   the credential of a one-time connect (`spec::one_time`) serves every connect of its tab.
 //! - FTPS certificates: the OS trust store and the pins in `<data>/ftp/certificates`, one
 //!   [`CertificateTrust`] for the app (so "Trust for this session" lasts until Transitus
 //!   closes); any other certificate is asked about in the prompt dialogs
@@ -54,7 +55,7 @@ use crate::session::Sessions;
 use crate::session::connect::ConnectError;
 use crate::session::failure_cause::FailureCause;
 use crate::session::prompt::{CertificateRequest, PromptHub};
-use crate::session::spec::{ConnectSpec, Target, local_username};
+use crate::session::spec::{ConnectSpec, OneTimeLogin, Target, local_username};
 use crate::session::status_bar::clean_remote_text;
 use crate::session_lock::{ExternalSources, Reader, UnlockHub};
 use crate::strings;
@@ -161,6 +162,8 @@ struct Inner {
     sign_in: Option<String>,
     /// Shown at each connect: an inherited login was withheld or is sent unencrypted.
     notice: Option<String>,
+    /// The password typed for a one-time connect, which every sign-in of the tab uses first.
+    typed: Option<Secret<String>>,
 }
 
 impl FtpFiles {
@@ -198,6 +201,11 @@ impl FtpFiles {
                 sources: sessions.external_sources(),
                 sign_in: InheritedUse::note_of(target.inherited_login.as_ref()),
                 notice: InheritedUse::notice_of(target.inherited_login.as_ref()),
+                typed: spec
+                    .one_time
+                    .as_ref()
+                    .and_then(OneTimeLogin::typed_password)
+                    .map(|password| Secret::new(password.as_str().to_owned())),
             }),
         })
     }
@@ -267,7 +275,11 @@ impl Inner {
         let stored = self.stored().await;
         let mut login = Login {
             user: None,
-            password: stored.password.as_ref().map(copy_secret),
+            password: self
+                .typed
+                .as_ref()
+                .or(stored.password.as_ref())
+                .map(copy_secret),
         };
         if login.password.is_none() {
             let user = self.user(&login, &stored);

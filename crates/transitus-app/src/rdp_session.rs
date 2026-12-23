@@ -80,7 +80,8 @@ use std::time::Duration;
 use iced::{Element, Task};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::model::{
-    ProfileProtocol, RdpChannelGate, RdpChannelSettings, RdpMonitorChoice, RdpSettings, SessionId,
+    ProfileProtocol, RdpChannelGate, RdpChannelSettings, RdpMonitorChoice, RdpSettings, Session,
+    SessionId,
 };
 use transitus_core::settings::{
     EffectiveSettings, LockedFields, ProxyMode, SiteAllowlist, Tightened,
@@ -114,7 +115,7 @@ use crate::remote_attempts::FirstConnect;
 use crate::remote_profiles::{ProfileInputs, QuickProfile};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, SessionConnection};
-use crate::session::spec::{SavedResolver, SavedSession};
+use crate::session::spec::{OneTimeLogin, OneTimePlan, PlanTarget, SavedResolver, SavedSession};
 use crate::session::status_bar::BarAction;
 use crate::session_lock::VaultSlot;
 use crate::strings;
@@ -540,6 +541,17 @@ impl RdpSessions {
         }
     }
 
+    /// The session Save as new session prefills for RDP tab `tab`: a one-time connect's, else
+    /// the one its quick key names; `None` for a saved session's tab.
+    pub fn adhoc_session(&self, tab: TabId) -> Option<Session> {
+        let target = &self.entries.get(&tab)?.target;
+        target
+            .one_time
+            .as_ref()
+            .and_then(OneTimeLogin::to_saved_session)
+            .or_else(|| target.key.to_saved_session())
+    }
+
     /// The key of RDP tab `tab`.
     pub fn key(&self, tab: TabId) -> Option<&RdpKey> {
         self.entries.get(&tab).map(|entry| &entry.target.key)
@@ -561,6 +573,35 @@ impl RdpSessions {
         self.remember_policy(effective, locked);
         let target = self.saved_target(id, &effective.proxy, locked.proxy)?;
         Some(self.ask_account(target, None, false))
+    }
+
+    /// Connects a one-time connect resolved to `plan` when it opens RDP; `None` otherwise. The
+    /// saved session is connected as stored, another protocol's session like a quick connect
+    /// (`spec::one_time`).
+    pub fn connect_one_time(
+        &mut self,
+        plan: &OneTimePlan,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Option<Effects> {
+        if plan.protocol() != ProfileProtocol::Rdp {
+            return None;
+        }
+        self.remember_policy(effective, locked);
+        let target = match &plan.target {
+            PlanTarget::Session(session) => {
+                self.saved_target(session.id, &effective.proxy, locked.proxy)
+            }
+            PlanTarget::Quick { request, .. } => {
+                self.quick_target(request, request.port_typed, &effective.proxy)
+            }
+        }?;
+        let login = plan.login.clone();
+        Some(self.ask_account(
+            target.map(|target| target.with_one_time(login)),
+            None,
+            false,
+        ))
     }
 
     /// Keeps the settings a connect reads, as of this connect.
@@ -612,9 +653,13 @@ impl RdpSessions {
 
     /// The hook that reads the saved session of `tab` again before each automatic reconnect of
     /// the session starting now (its channels planned from `channels`), and points the tab at
-    /// where that reconnect goes; `None` for a quick tab, which keeps its target.
+    /// where that reconnect goes; `None` for a quick or one-time tab, which keeps its target.
     fn saved_retry(&mut self, tab: TabId, channels: RdpChannelSettings) -> Option<SavedRetry> {
         let entry = self.entries.get_mut(&tab)?;
+        // A one-time connect keeps the target it connected with.
+        if entry.target.one_time.is_some() {
+            return None;
+        }
         let saved =
             SavedResolver::for_key(self.data_dir.as_deref(), &entry.target.key.to_string())?;
         entry.retargeted = Slot::default();
@@ -849,6 +894,7 @@ impl RdpSessions {
         };
         let old = entry.target.key.to_string();
         entry.target.key = RdpKey::Saved(id);
+        entry.target.one_time = None;
         let new = entry.target.key.to_string();
         for names in [&mut self.usernames, &mut self.gateway_usernames] {
             if let Some(name) = names.remove(&old) {
@@ -865,14 +911,16 @@ impl RdpSessions {
 
     /// Asks for the account of tab `tab` (`retype`: what to ask for even when the vault has it)
     /// and connects it to the target it has now: a tab of a saved session reads the session
-    /// again, so edits made since the tab opened apply; a quick tab keeps its target, and so
-    /// does a tab whose session was deleted, with a notice.
+    /// again, so edits made since the tab opened apply; a quick or one-time tab keeps its
+    /// target, and so does a tab whose session was deleted, with a notice.
     fn ask_again(&mut self, tab: TabId, retype: Retype) -> Effects {
         let Some(entry) = self.entries.get(&tab) else {
             return Effects::none();
         };
         let target = entry.target.clone();
-        if let RdpKey::Saved(id) = target.key {
+        if let RdpKey::Saved(id) = target.key
+            && target.one_time.is_none()
+        {
             match self.saved_target(id, &self.proxy, self.locked_proxy) {
                 Some(saved) => return self.ask_account_retyping(saved, Some(tab), retype),
                 // Without a data directory there is no store to have lost the session from.

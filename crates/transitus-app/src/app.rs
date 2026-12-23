@@ -74,7 +74,7 @@ use iced::theme::Mode;
 use iced::widget::{mouse_area, row, space, stack};
 use iced::{Element, Length, Subscription, Task, system, window};
 use transitus_core::logging::{GraphicsSignals, LogHandle};
-use transitus_core::model::{Session, SessionId};
+use transitus_core::model::{CredentialRef, ProfileProtocol, Session, SessionId};
 use transitus_core::paths::AppPaths;
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::seed::ExampleSeed;
@@ -135,7 +135,10 @@ use crate::remote_profiles::ProfileInputs;
 use crate::render_health::{HealthEvent, RecoverySnapshot, RelaunchReason, RenderHealth};
 use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
-use crate::session::spec::{SessionKey, saved_session_id};
+use crate::session::spec::{
+    ConnectOverride, OneTimeConnect, OneTimeLogin, OneTimeOrigin, OneTimePlan, OneTimeQueue,
+    SessionKey, saved_session_id,
+};
 use crate::session::status_bar::{self, BarAction};
 use crate::session::{self, Sessions};
 use crate::session_details_window::{self, SessionDetailsWindows};
@@ -414,6 +417,8 @@ pub struct App {
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
+    /// One-time connects waiting for an unlock dialog.
+    one_time: OneTimeQueue,
     /// The native dialog the settings window's Browse button opens.
     file_picker: Arc<dyn FilePicker>,
     /// Opens and routes the per-session SFTP panels (registered in `panels` as sessions
@@ -985,21 +990,26 @@ impl App {
     }
 
     /// The session that would save the ad-hoc session of tab `tab`, to prefill the editor;
-    /// `None` for a saved tab, a local shell and a tab without a session.
+    /// `None` for a saved tab, a local shell and a tab without a session. A one-time connect's
+    /// tab saves what it connected, without a typed secret.
     fn adhoc_session(&self, tab: TabId) -> Option<Session> {
         if let Some(spec) = self.sessions.spec(tab).or_else(|| self.files.spec(tab)) {
+            if let Some(session) = spec
+                .one_time
+                .as_ref()
+                .and_then(OneTimeLogin::to_saved_session)
+            {
+                return Some(session);
+            }
             return match &spec.key {
                 SessionKey::Quick(request) => request.to_saved_session(),
                 SessionKey::Saved(_) => None,
             };
         }
-        if let Some(key) = self.rdp.key(tab) {
-            return key.to_saved_session();
+        if self.rdp.key(tab).is_some() {
+            return self.rdp.adhoc_session(tab);
         }
-        self.find_tab(tab)?
-            .chrome_as::<VncTab>()?
-            .key()
-            .to_saved_session()
+        self.find_tab(tab)?.chrome_as::<VncTab>()?.adhoc_session()
     }
 
     /// Makes the ad-hoc tab `tab` the tab of the session `id`, saved as `name`, without
@@ -1210,6 +1220,17 @@ impl App {
                     .collect()
             }
             Deferred::Restore(window) => self.restored_sessions(window),
+            // One signing in as its saved session does reads that session's credential.
+            Deferred::OneTime(number) => match self.one_time.get(number) {
+                Some(OneTimeConnect {
+                    origin: OneTimeOrigin::Saved(id),
+                    with:
+                        ConnectOverride {
+                            credential: None, ..
+                        },
+                }) => vec![*id],
+                _ => Vec::new(),
+            },
         }
     }
 
@@ -1223,6 +1244,7 @@ impl App {
             Deferred::RdpRetry(tab) => {
                 self.rdp_update(rdp_session::Message::Tab(tab, RdpTabAction::Retry))
             }
+            Deferred::OneTime(number) => self.resume_one_time(number),
             Deferred::VncReconnect(tab) => self.vnc_reconnect(tab),
             Deferred::Restore(window) => {
                 let vnc = self.vnc_restore(window);
@@ -2275,6 +2297,26 @@ impl App {
                 let focus = self.focus_new_session(before);
                 Task::batch([focus, self.session_effects(effects)])
             }
+            session_tree::Action::OneTimeConnect {
+                session,
+                protocol,
+                credential,
+            } => self.one_time_connect(OneTimeConnect {
+                origin: OneTimeOrigin::Saved(session),
+                with: ConnectOverride {
+                    protocol: Some(protocol),
+                    credential,
+                },
+            }),
+            session_tree::Action::QuickConnectWith { quick, credential } => {
+                self.one_time_connect(OneTimeConnect {
+                    origin: OneTimeOrigin::Quick(quick),
+                    with: ConnectOverride {
+                        protocol: None,
+                        credential: Some(credential),
+                    },
+                })
+            }
             session_tree::Action::Edit(id) => self.open_session_properties(id),
             session_tree::Action::ChooseFolder(request) => self.open_folder_picker(request),
             session_tree::Action::BulkEdit(sessions) => self.open_bulk_properties(&sessions, 0),
@@ -2317,6 +2359,105 @@ impl App {
                 Task::batch(tasks).map(Message::Windows)
             }
         }
+    }
+
+    /// Connects `request` once with what it overrides (`spec::one_time`): it goes in no session
+    /// history and changes nothing stored. An RDP or VNC connect signing in with a vault
+    /// credential (the chosen one, or its saved session's) first asks to unlock the vault or the
+    /// credential's source, as a saved session's connect does, and goes on once the dialog
+    /// closes.
+    fn one_time_connect(&mut self, request: OneTimeConnect) -> Task<Message> {
+        let plan = match self.sessions.one_time_plan(
+            &request,
+            self.settings.effective(),
+            self.settings.locked(),
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.sessions.notify(strings::spec_error(&error));
+                return Task::none();
+            }
+        };
+        if matches!(plan.protocol(), ProfileProtocol::Rdp | ProfileProtocol::Vnc) {
+            let own = request.with.credential.is_none();
+            let number = self.one_time.hold(request);
+            let deferred = Deferred::OneTime(number);
+            let waiting = match (self.one_time_credential(number), plan.saved_id()) {
+                (Some(_), _) => self
+                    .session_lock
+                    .defer_credential(deferred)
+                    .map(|task| task.map(Message::VaultUnlock))
+                    .or_else(|| self.defer_for_sources_of(deferred)),
+                (None, Some(id)) if own => self.defer_ids(vec![id], deferred),
+                _ => None,
+            };
+            if let Some(task) = waiting {
+                return task;
+            }
+            self.one_time.take(number);
+        }
+        self.one_time_now(plan)
+    }
+
+    /// The vault credential the one-time connect held under `number` signs in with.
+    fn one_time_credential(&self, number: u64) -> Option<CredentialRef> {
+        self.one_time.get(number)?.with.saved_credential()
+    }
+
+    /// Holds `deferred` for the unlock dialog of a locked credential source it needs: the
+    /// chosen credential's of a one-time connect, else its saved sessions'.
+    fn defer_for_sources_of(&mut self, deferred: Deferred) -> Option<Task<Message>> {
+        if let Deferred::OneTime(number) = deferred
+            && let Some(credential) = self.one_time_credential(number)
+        {
+            return self
+                .session_lock
+                .defer_credential_source(credential, deferred)
+                .map(|task| task.map(Message::SourceUnlock));
+        }
+        let ids = self.deferred_sessions(deferred);
+        self.defer_for_sources(ids, deferred)
+    }
+
+    /// The one-time connect held under `number` goes on after its unlock dialog.
+    fn resume_one_time(&mut self, number: u64) -> Task<Message> {
+        let Some(request) = self.one_time.take(number) else {
+            return Task::none();
+        };
+        match self.sessions.one_time_plan(
+            &request,
+            self.settings.effective(),
+            self.settings.locked(),
+        ) {
+            Ok(plan) => self.one_time_now(plan),
+            Err(error) => {
+                self.sessions.notify(strings::spec_error(&error));
+                Task::none()
+            }
+        }
+    }
+
+    /// Opens the tab of one-time connect `plan` in the integration of its protocol.
+    fn one_time_now(&mut self, plan: OneTimePlan) -> Task<Message> {
+        let (effective, locked) = (self.settings.effective(), self.settings.locked());
+        if let Some(effects) = self.rdp.connect_one_time(&plan, effective, locked) {
+            return self.rdp_opened(effects);
+        }
+        let sessions = &self.sessions;
+        let chains = |username: &str, tab| sessions.chain_connector(username, tab);
+        let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
+        if let Some(opened) = self.vnc.connect_one_time(&plan, &env, &mut self.windows) {
+            return self.vnc_opened(opened);
+        }
+        let before = self.sessions.tabs().count();
+        let effects = self.sessions.connect_one_time(
+            plan,
+            self.settings.effective(),
+            self.settings.locked(),
+            &mut self.windows,
+        );
+        let focus = self.focus_new_session(before);
+        Task::batch([focus, self.session_effects(effects)])
     }
 
     /// The Scripts panel, once it is registered.
@@ -2584,6 +2725,11 @@ impl App {
             }
             _ => return None,
         };
+        Some(self.vnc_opened(opened))
+    }
+
+    /// Runs what opening a VNC tab asked for.
+    fn vnc_opened(&mut self, opened: crate::vnc::Effects) -> Task<Message> {
         // A notice means the tab could not be opened. Like a new terminal tab: the keyboard leaves
         // the session tree for the new tab.
         let new_tab = opened.notices.is_empty();
@@ -2593,7 +2739,7 @@ impl App {
         } else {
             Task::none()
         };
-        Some(Task::batch([tabs, focus, self.after_windows_changed()]))
+        Task::batch([tabs, focus, self.after_windows_changed()])
     }
 
     /// What connecting a VNC tab reads from the rest of the app.

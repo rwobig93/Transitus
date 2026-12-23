@@ -59,6 +59,12 @@ impl VncTab {
             self.spawn_connection(Password::Typed(typed));
             return;
         }
+        // A one-time connect signs in with its typed password on every connect of the tab.
+        if let Some(password) = self.recipe.target.typed_password() {
+            let password = Zeroizing::new(password.as_bytes().to_vec());
+            self.spawn_connection(Password::Typed(&password));
+            return;
+        }
         match self.recipe.stored_read() {
             StoredRead::Now(stored) => self.connect_stored(&stored),
             StoredRead::Fetch(read) => {

@@ -533,7 +533,7 @@ async fn a_file_sessions_dialer_never_forwards_the_agent_x11_or_ports() {
     };
 
     let dialer = connector(false, AlgorithmPolicy::default())
-        .ssh_dialer(&target, None, ProfileProtocol::Ssh)
+        .ssh_dialer(&target, None, ProfileProtocol::Ssh, None)
         .unwrap_or_else(|err| panic!("{err}"));
 
     assert!(!dialer.config.agent_forwarding);
@@ -668,12 +668,12 @@ async fn the_destinations_delegation_flag_reaches_the_registry() {
             ..direct_target(delegate)
         };
         let _launch = connector
-            .launch_ssh(TabId::test(1), &target, None, 80, 24)
+            .launch_ssh(TabId::test(1), &target, None, 80, 24, None)
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(DelegationLog::take(), [delegate]);
     }
     let _launch = connector
-        .launch_ssh(TabId::test(1), &direct_target(true), None, 80, 24)
+        .launch_ssh(TabId::test(1), &direct_target(true), None, 80, 24, None)
         .unwrap_or_else(|err| panic!("{err}"));
     assert!(
         DelegationLog::take().is_empty(),
@@ -1145,7 +1145,7 @@ async fn dial_credentialless(
         ..direct_target(false)
     };
     let dialer = connector
-        .ssh_dialer(&target, None, ProfileProtocol::Sftp)
+        .ssh_dialer(&target, None, ProfileProtocol::Sftp, None)
         .unwrap_or_else(|err| panic!("{err}"));
     super::super::test_support::bounded(dialer.dial()).await
 }
@@ -1241,6 +1241,73 @@ impl AuthPrompter for CountingPrompter {
     }
 }
 
+#[tokio::test]
+async fn a_typed_one_time_credential_answers_only_the_destinations_sign_in_question() {
+    use transitus_ssh::prompt::{PromptKind, PromptRequest, PromptResponse};
+
+    use crate::session::prompt::EnteredCredential;
+
+    let request = |kind: PromptKind, host: &str| PromptRequest {
+        kind,
+        host: host.into(),
+        username: "root".into(),
+        name: "Sign in".into(),
+        instructions: String::new(),
+        fields: Vec::new(),
+        attempt: 1,
+    };
+    let sign_in = PromptKind::SignIn {
+        password: true,
+        key_file: true,
+    };
+    let inner = Arc::new(CountingPrompter::default());
+    let typed = EnteredCredential::Password {
+        username: "root".into(),
+        password: zeroize::Zeroizing::new("typed".into()),
+    };
+    let prompter = super::auth::EnteredSignIn::wrap(inner.clone(), "core.lan", Some(&typed));
+
+    match prompter.prompt(&request(sign_in.clone(), "core.lan")).await {
+        PromptResponse::Answers(answers) => {
+            assert_eq!(answers.len(), 1);
+            assert_eq!(answers[0].expose_secret(), "typed");
+        }
+        other => panic!("the typed password answers, got {other:?}"),
+    }
+    assert_eq!(inner.0.load(Ordering::SeqCst), 0);
+    let _ = prompter.prompt(&request(sign_in.clone(), "jump.lan")).await;
+    let _ = prompter
+        .prompt(&request(PromptKind::Password, "core.lan"))
+        .await;
+    assert_eq!(
+        inner.0.load(Ordering::SeqCst),
+        2,
+        "a jump host's sign-in and the server's own questions are asked as before"
+    );
+
+    let key_file = EnteredCredential::KeyFile {
+        username: "root".into(),
+        path: "id_ed25519".into(),
+        passphrase: zeroize::Zeroizing::new(String::new()),
+    };
+    let prompter = super::auth::EnteredSignIn::wrap(inner.clone(), "core.lan", Some(&key_file));
+    match prompter.prompt(&request(sign_in.clone(), "core.lan")).await {
+        PromptResponse::KeyFile(answer) => {
+            assert_eq!(answer.path, std::path::Path::new("id_ed25519"));
+            assert!(answer.passphrase.is_none(), "an empty passphrase is none");
+        }
+        other => panic!("the typed key file answers, got {other:?}"),
+    }
+    let saved = EnteredCredential::Saved(transitus_core::model::CredentialRef::random());
+    let prompter = super::auth::EnteredSignIn::wrap(inner.clone(), "core.lan", Some(&saved));
+    let _ = prompter.prompt(&request(sign_in, "core.lan")).await;
+    assert_eq!(
+        inner.0.load(Ordering::SeqCst),
+        3,
+        "a vault credential answers nothing"
+    );
+}
+
 /// Dials `target` on `server` through a connector over `vault`; the prompter must stay
 /// silent.
 async fn dial_without_prompts(
@@ -1254,7 +1321,7 @@ async fn dial_without_prompts(
     connector.env.prompter = prompter.clone();
     connector.env.auth.vault = VaultSlot::filled(vault);
     let dialer = connector
-        .ssh_dialer(target, None, ProfileProtocol::Ssh)
+        .ssh_dialer(target, None, ProfileProtocol::Ssh, None)
         .unwrap_or_else(|err| panic!("{err}"));
     let client = super::super::test_support::bounded(dialer.dial())
         .await
@@ -1274,7 +1341,7 @@ async fn a_file_dial_whose_sign_in_fails_is_not_tried_again() {
         ..direct_target(false)
     };
     let dialer = connector
-        .ssh_dialer(&target, None, ProfileProtocol::Sftp)
+        .ssh_dialer(&target, None, ProfileProtocol::Sftp, None)
         .unwrap_or_else(|err| panic!("{err}"));
 
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1378,7 +1445,7 @@ async fn dial_answering(
     connector.env.prompter = Arc::new(hub);
     connector.env.auth.vault = VaultSlot::filled(vault);
     let dialer = connector
-        .ssh_dialer(target, None, ProfileProtocol::Ssh)
+        .ssh_dialer(target, None, ProfileProtocol::Ssh, None)
         .unwrap_or_else(|err| panic!("{err}"));
     let signed_in_before = auths(server);
     let dialing = tokio::spawn(dialer.dial());

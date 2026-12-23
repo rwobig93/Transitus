@@ -637,6 +637,7 @@ fn v1_rdp_files_connect_with_the_values_they_store() {
             bar_position: Default::default(),
             inherited_login: None,
             gateway: None,
+            one_time: None,
         };
     let cases = [
         (
@@ -776,6 +777,7 @@ fn v1_vnc_files_connect_with_the_values_they_store() {
         action_bar: true,
         connect: transitus_core::model::ConnectAttemptsSettings::VNC,
         inherited_login: None,
+        one_time: None,
     };
     let mut cases = vec![
         (

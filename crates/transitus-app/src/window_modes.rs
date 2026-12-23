@@ -19,7 +19,7 @@
 //!
 //! # Opening sessions
 //!
-//! [`WindowModes::open_session`] puts a session where the mode wants it: a tab in the main
+//! [`WindowModes::open_session_as`] puts a session where the mode wants it: a tab in the main
 //! window (Central) or a new window (Session list), unless [`WindowModes::set_open_target`]
 //! names a window (a tile's connect prompt), which then takes it. Tabs keep their [`TabId`] when they move
 //! between windows, so find them with [`WindowModes::find_tab`] or
@@ -200,7 +200,7 @@ pub enum ModeDecision {
     Refused,
 }
 
-/// Where [`WindowModes::open_session`] put a session.
+/// Where [`WindowModes::open_session_as`] put a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionPlacement {
     pub window: window::Id,
@@ -725,14 +725,33 @@ impl WindowModes {
         self.open_target = window;
     }
 
-    /// Opens a session in the open target's window, else where the mode wants it (see the
-    /// module docs).
+    /// [`Self::open_session_as`] a tab saved with the layout.
+    #[cfg(any(test, feature = "screenshots"))]
     pub fn open_session(
         &mut self,
         title: impl Into<String>,
         session: Option<String>,
         content: Content,
     ) -> (SessionPlacement, Task<Message>) {
+        self.open_session_as(title, session, content, false)
+    }
+
+    /// Opens a session in the open target's window, else where the mode wants it (see the
+    /// module docs). A `transient` tab (a one-time connect's) is never saved with the layout.
+    pub fn open_session_as(
+        &mut self,
+        title: impl Into<String>,
+        session: Option<String>,
+        content: Content,
+        transient: bool,
+    ) -> (SessionPlacement, Task<Message>) {
+        let open = move |workspace: &mut Workspace| {
+            if transient {
+                workspace.open_transient_content(title, session, content)
+            } else {
+                workspace.open_content(title, session, content)
+            }
+        };
         let target = self
             .open_target
             .filter(|window| self.workspace(*window).is_some())
@@ -740,11 +759,10 @@ impl WindowModes {
         if let Some(window) = target
             && let Some(workspace) = self.workspace_mut(window)
         {
-            let tab = workspace.open_content(title, session, content);
+            let tab = open(workspace);
             return (SessionPlacement { window, tab }, Task::none());
         }
-        let (window, tab, task) =
-            self.open_workspace_window(|workspace| workspace.open_content(title, session, content));
+        let (window, tab, task) = self.open_workspace_window(open);
         (SessionPlacement { window, tab }, task)
     }
 

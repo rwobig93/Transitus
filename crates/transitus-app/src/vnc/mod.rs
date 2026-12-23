@@ -22,7 +22,7 @@
 //! # Lifecycle
 //!
 //! Connect (session tree, quick connect) -> [`VncSessions::connect_saved`] or
-//! [`VncSessions::connect_quick`] opens a tab through `WindowModes::open_session` -> the tab
+//! [`VncSessions::connect_quick`] opens a tab through `WindowModes::open_session_as` -> the tab
 //! starts an `RfbConnection` (reconnects with backoff after a transient loss; a saved session's
 //! tab reads the session again before each, [`Message::Retargeted`]) -> its events come
 //! back as [`Message`]s -> the tab closes (any path) and is dropped, which aborts the
@@ -93,7 +93,7 @@ use crate::rdp_session::START_FALLBACK;
 use crate::remote_profiles::{ProfileInputs, QuickProfile};
 pub use crate::remote_prompt::Reply;
 use crate::session::ChainSource;
-use crate::session::spec::{SavedResolver, remote_key};
+use crate::session::spec::{OneTimePlan, PlanTarget, SavedResolver, remote_key};
 use crate::session_lock::ExternalSources;
 use crate::strings;
 use crate::widgets::remote_display;
@@ -276,6 +276,32 @@ impl VncSessions {
         Some(self.open(target, env, windows))
     }
 
+    /// Opens a one-time connect resolved to `plan` in a new tab when it opens VNC; `None`
+    /// otherwise. The saved session is connected as stored, another protocol's session like a
+    /// quick connect (`spec::one_time`).
+    pub fn connect_one_time(
+        &mut self,
+        plan: &OneTimePlan,
+        env: &ConnectEnv<'_>,
+        windows: &mut WindowModes,
+    ) -> Option<Effects> {
+        if plan.protocol() != ProfileProtocol::Vnc {
+            return None;
+        }
+        let target = match &plan.target {
+            PlanTarget::Session(session) => Self::saved_target(session.id, env),
+            PlanTarget::Quick { request, .. } => {
+                Self::quick_target(request, request.port_typed, env)
+            }
+        }?;
+        let login = plan.login.clone();
+        Some(self.open(
+            target.map(|target| target.with_one_time(login)),
+            env,
+            windows,
+        ))
+    }
+
     /// The target of a quick connect over the default profile as it is now.
     fn quick_target(
         request: &QuickConnect,
@@ -312,9 +338,11 @@ impl VncSessions {
         };
         let (title, key) = (target.title.clone(), target.key.to_string());
         let rule = target.title_rule(env.vault.as_deref());
+        let transient = target.is_transient();
         let (mut vnc, display) = self.new_tab(target, env, None);
         let content = Content::RemoteDisplay(Box::new(display));
-        let (placement, window_task) = windows.open_session(title, Some(key), content);
+        let (placement, window_task) =
+            windows.open_session_as(title, Some(key), content, transient);
         // The tab exists only now: its jump chain asks its prompts for it.
         vnc.bind_chains(|recipe| Self::chains(recipe, env, placement.tab));
         windows.set_tab_title_rule(placement.tab, rule);
@@ -349,7 +377,12 @@ impl VncSessions {
             forbid_changed_identity_update: env.forbid_changed_identity_update,
             chains: None,
             policy: self.policy,
-            follow: Self::follow(&target.key, env),
+            // A one-time connect keeps the target it connected with.
+            follow: target
+                .one_time
+                .is_none()
+                .then(|| Self::follow(&target.key, env))
+                .flatten(),
             target,
         };
         if let Some(tab) = tab {
@@ -424,17 +457,21 @@ impl VncSessions {
     }
 
     /// Connects VNC tab `tab` again. A tab of a saved session reads the session again first, so
-    /// edits made since the tab opened apply; a quick tab keeps its target, and so does a tab
-    /// whose session was deleted. Returns what to tell the user: that, or why the saved
-    /// session cannot be connected (the tab then stays as it is).
+    /// edits made since the tab opened apply; a quick or one-time tab keeps its target, and so
+    /// does a tab whose session was deleted. Returns what to tell the user: that, or why the
+    /// saved session cannot be connected (the tab then stays as it is).
     pub fn reconnect(
         &mut self,
         tab: TabId,
         env: &ConnectEnv<'_>,
         windows: &mut WindowModes,
     ) -> Option<String> {
+        let one_time = windows
+            .tab(tab)
+            .and_then(|tab| tab.chrome_as::<VncTab>())
+            .is_some_and(VncTab::is_one_time);
         let saved = match windows.session_key(tab) {
-            Some(VncKey::Saved(id)) => Some(id),
+            Some(VncKey::Saved(id)) if !one_time => Some(id),
             _ => None,
         };
         let mut notice = None;

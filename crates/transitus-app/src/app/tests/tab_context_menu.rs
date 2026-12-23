@@ -395,6 +395,97 @@ async fn only_the_users_connects_of_saved_sessions_go_into_the_session_history()
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_one_time_connect_changes_and_remembers_nothing_of_the_session() {
+    use crate::session::prompt::EnteredCredential;
+    use transitus_core::model::ProfileProtocol;
+
+    const SECRET: &str = "typed-once-secret";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_links(&dir);
+    let saved = telnet_session(&dir);
+    fn tree(app: &mut App) -> &mut SessionTree {
+        app.panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+            .expect("the tree")
+    }
+    tree(&mut app).open_loaded(dir.path());
+    let stored = || {
+        let path = std::fs::read_dir(dir.path().join("sessions"))
+            .expect("the session store")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.to_string_lossy().contains(&saved.0.to_string()))
+            .expect("the session file");
+        std::fs::read(path).expect("read")
+    };
+    let before_file = stored();
+    let typed = || EnteredCredential::Password {
+        username: "root".into(),
+        password: zeroize::Zeroizing::new(SECRET.into()),
+    };
+
+    let before: Vec<_> = app.sessions.tabs().collect();
+    let _ = app.unlock_or_session_tree_action(session_tree::Action::OneTimeConnect {
+        session: saved,
+        protocol: ProfileProtocol::Telnet,
+        credential: Some(typed()),
+    });
+    let opened: Vec<_> = app
+        .sessions
+        .tabs()
+        .filter(|tab| !before.contains(tab))
+        .collect();
+    assert_eq!(opened.len(), 1, "the one-time connect opens a tab");
+    let tab = opened[0];
+    connected(&mut app, tab).await;
+
+    let spec = app.sessions.spec(tab).expect("spec");
+    assert!(spec.is_one_time() && spec.is_transient());
+    assert_eq!(
+        spec.key,
+        SessionKey::Saved(saved),
+        "the tree marks the session open"
+    );
+    let shown = app.find_tab(tab).expect("the tab");
+    assert!(shown.is_transient(), "the layout never saves the tab");
+    for text in [shown.session().unwrap_or_default(), shown.title()] {
+        assert!(!text.contains(SECRET), "{text}");
+    }
+    assert!(
+        tree(&mut app).history_entries().is_empty(),
+        "no session history"
+    );
+    assert_eq!(stored(), before_file, "the saved session file is untouched");
+    let unsaved = app
+        .adhoc_session(tab)
+        .expect("Save as new session offers the session");
+    assert_ne!(unsaved.id, saved, "a new session, not the stored one");
+    assert!(!format!("{unsaved:?}").contains(SECRET));
+
+    let before: Vec<_> = app.sessions.tabs().collect();
+    let _ = app.unlock_or_session_tree_action(session_tree::Action::QuickConnectWith {
+        quick: session_tree::QuickConnect {
+            protocol: session_tree::QuickProtocol::Telnet,
+            username: None,
+            host: "switch".into(),
+            port: 23,
+            port_typed: true,
+        },
+        credential: typed(),
+    });
+    let quick = app
+        .sessions
+        .tabs()
+        .find(|tab| !before.contains(tab))
+        .expect("the quick connect opens a tab");
+    assert!(
+        !app.find_tab(quick).expect("the tab").is_transient(),
+        "a quick tab is restored like any other, without the credential"
+    );
+    assert!(tree(&mut app).history_entries().is_empty());
+}
+
 #[test]
 fn the_history_follows_the_size_setting_and_clears_at_exit_only_when_asked() {
     let dir = tempfile::tempdir().expect("tempdir");

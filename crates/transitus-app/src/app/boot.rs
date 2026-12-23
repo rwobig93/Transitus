@@ -405,6 +405,7 @@ impl App {
             session_detail_windows: SessionDetailsWindows::default(),
             live_forward_windows: LiveForwardWindows::default(),
             folder_picker: None,
+            one_time: OneTimeQueue::default(),
             file_picker: NativePicker::shared(),
             sftp: SftpHost::default(),
             session_sftp: SessionSftp::default(),

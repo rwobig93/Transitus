@@ -22,7 +22,10 @@ use super::forwards::ForwardEvent;
 use super::highlight::HighlightProfiles;
 use super::key_mappings::KeyMappings;
 use super::pump::{InputQueue, Pump, PumpEvent};
-use super::spec::{ConnectSpec, CredentialUsername, SavedSession, SessionKey, SpecError, TabLook};
+use super::spec::{
+    ConnectSpec, CredentialUsername, FileProtocol, OneTimeConnect, OneTimePlan, PlanTarget,
+    SavedSession, SessionKey, SpecError, TabLook,
+};
 use super::status_bar::{SessionStatus, Warning};
 use super::{
     Effects, Entry, FileOpen, Live, LogSettings, Message, Resolution, Sessions, clamp_u16,
@@ -79,6 +82,67 @@ impl Sessions {
         }
     }
 
+    /// Connects a one-time connect resolved to `plan` in a new tab (see `spec::one_time`); RDP
+    /// and VNC have their own.
+    pub fn connect_one_time(
+        &mut self,
+        plan: OneTimePlan,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) -> Effects {
+        match self.one_time_spec(plan, effective, locked) {
+            Ok(spec) => self.connect_spec(spec, None, effective, locked, windows),
+            Err(error) => self.refuse(&error),
+        }
+    }
+
+    /// What one-time connect `request` opens, over the protocol profiles as stored now.
+    pub fn one_time_plan(
+        &self,
+        request: &OneTimeConnect,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Result<OneTimePlan, SpecError> {
+        request.plan(
+            self.data_dir.as_deref(),
+            &self.protocol_profiles(effective, locked),
+        )
+    }
+
+    pub(super) fn one_time_spec(
+        &self,
+        plan: OneTimePlan,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Result<ConnectSpec, SpecError> {
+        let profiles = self.protocol_profiles(effective, locked);
+        let spec = match &plan.target {
+            PlanTarget::Session(session) => {
+                let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
+                // The jump hosts resolve through the store, which holds the session's own.
+                let SavedSession { store, .. } = SavedSession::read(dir, session.id)?;
+                let mut spec = ConnectSpec::from_session(
+                    session,
+                    &profiles,
+                    &store,
+                    &effective.proxy,
+                    locked.proxy,
+                )?;
+                spec.folder = spec::folder_for_title(dir, &profiles.materialise(session));
+                spec
+            }
+            PlanTarget::Quick { request, scp } => {
+                let mut spec = ConnectSpec::quick(request, &profiles, &effective.proxy)?;
+                if *scp {
+                    spec.files = Some(FileProtocol::Scp);
+                }
+                spec
+            }
+        };
+        Ok(spec.with_one_time(plan.login))
+    }
+
     /// The protocol profiles as stored now, which every spec resolves its session over.
     fn protocol_profiles(
         &self,
@@ -93,6 +157,14 @@ impl Sessions {
     /// applies, which the vault cannot say before its first unlock: the connect asks to unlock
     /// it once first (unless the connect is unattended or nobody can answer).
     pub(super) fn waits_for_tag_credentials(&self, spec: &ConnectSpec) -> bool {
+        // A credential chosen for a one-time connect is the one it signs in with.
+        if spec
+            .one_time
+            .as_ref()
+            .is_some_and(|login| login.credential.is_some())
+        {
+            return false;
+        }
         let (SessionKey::Saved(id), Some(dir)) = (&spec.key, self.data_dir.as_deref()) else {
             return false;
         };
@@ -219,11 +291,12 @@ impl Sessions {
     /// is unattended or nobody can answer), else one typed this run, else the
     /// prompt. A name typed at the prompt is kept for the next connect of the session key; a name
     /// the spec brings (the stored session's) is used once and drops the kept one, so the store
-    /// decides.
+    /// decides. A one-time connect neither keeps nor drops a name.
     pub(super) fn resolve_username(&mut self, spec: ConnectSpec, asked_unlock: bool) -> Resolution {
         let key = spec.key.to_string();
         if !spec.needs_username() {
             match spec.username() {
+                _ if spec.is_one_time() => {}
                 Some(name) if spec.username_typed => {
                     self.usernames.insert(key, name.to_owned());
                 }
@@ -402,9 +475,10 @@ impl Sessions {
             };
             let spec = &mut entry.spec;
             let protocol = spec.profile_protocol();
-            let look = spec
-                .key
-                .look(self.data_dir.as_deref(), &profiles)
+            // A one-time connect keeps the look it connected with.
+            let look = (!spec.is_one_time())
+                .then(|| spec.key.look(self.data_dir.as_deref(), &profiles))
+                .flatten()
                 .map(|mut look| {
                     KeyMappings::new(self.data_dir.as_deref()).apply(
                         &mut look.input,
@@ -483,10 +557,11 @@ impl Sessions {
     fn open(&mut self, spec: ConnectSpec, windows: &mut WindowModes) -> Effects {
         let input = InputQueue::default();
         let terminal = self.terminal_for(&input, &spec);
-        let (placement, window_task) = windows.open_session(
+        let (placement, window_task) = windows.open_session_as(
             spec.title.clone(),
             Some(spec.key.to_string()),
             Content::Terminal(Box::new(terminal)),
+            spec.is_transient(),
         );
         let effects = self.register(placement.tab, spec, input, windows);
         Effects {
@@ -558,7 +633,8 @@ impl Sessions {
     }
 
     fn start_log(&self, spec: &ConnectSpec, status: &mut SessionStatus) -> Option<SessionLogger> {
-        if !self.log.wanted(spec.terminal.logging) {
+        // Nothing of a one-time connect is kept, its output neither.
+        if spec.is_one_time() || !self.log.wanted(spec.terminal.logging) {
             return None;
         }
         let directory = self.log.directory.clone()?;
@@ -835,6 +911,7 @@ impl Sessions {
     /// The spec a reconnect of a tab that connected with `current` uses: a saved session as the
     /// store holds it now, `current` itself for a deleted session (after a notice), and for a
     /// quick tab `current` with the terminal settings the protocol's default profile gives now.
+    /// A one-time connect keeps `current` as it is, with the protocol and credential chosen.
     /// It never asks for a username again: the name `current` connected with stands in for the
     /// prompt. `None` when the session cannot be connected any more, after a notice says why.
     pub fn spec_again(
@@ -843,6 +920,9 @@ impl Sessions {
         effective: &EffectiveSettings,
         locked: &LockedFields,
     ) -> Option<ConnectSpec> {
+        if current.is_one_time() {
+            return Some(current.clone());
+        }
         let SessionKey::Saved(id) = current.key else {
             let mut spec = current.clone();
             let profiles = self.protocol_profiles(effective, locked);

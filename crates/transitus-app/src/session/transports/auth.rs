@@ -1,4 +1,10 @@
 use super::*;
+use transitus_core::logging::Secret;
+use transitus_ssh::prompt::{
+    KeyFileAnswer, PromptKind, PromptRequest, PromptResponse, TrustedX11Request,
+};
+
+use crate::session::prompt::EnteredCredential;
 
 /// Which credential sources a registry may use. Everything is on in the app; tests switch off
 /// what depends on the machine (agent, `~/.ssh`, Kerberos, cards, security keys).
@@ -453,4 +459,70 @@ pub(super) fn existing_files<'a>(
         .iter()
         .filter_map(move |name| dir.map(|dir| dir.join(name)))
         .filter(|path| path.is_file())
+}
+
+/// Answers the destination's sign-in question with the password or key file typed for a
+/// one-time connect, so it signs in that way without asking; the questions of jump hosts (another
+/// host) and every other question go to `inner`. Each authentication of the connect, a retry or
+/// a reconnect included, is answered the same way.
+pub(super) struct EnteredSignIn {
+    inner: Arc<dyn AuthPrompter>,
+    host: String,
+    credential: EnteredCredential,
+}
+
+impl EnteredSignIn {
+    /// `inner` answering `host`'s sign-in question with `credential`; `inner` alone when the
+    /// credential was not typed.
+    pub(super) fn wrap(
+        inner: Arc<dyn AuthPrompter>,
+        host: &str,
+        credential: Option<&EnteredCredential>,
+    ) -> Arc<dyn AuthPrompter> {
+        match credential {
+            Some(
+                credential @ (EnteredCredential::Password { .. }
+                | EnteredCredential::KeyFile { .. }),
+            ) => Arc::new(Self {
+                inner,
+                host: host.to_owned(),
+                credential: credential.clone(),
+            }),
+            Some(EnteredCredential::Saved(_)) | None => inner,
+        }
+    }
+
+    fn answer(&self) -> Option<PromptResponse> {
+        match &self.credential {
+            EnteredCredential::Password { password, .. } => {
+                Some(PromptResponse::Answers(vec![Secret::new(
+                    password.as_str().to_owned(),
+                )]))
+            }
+            EnteredCredential::KeyFile {
+                path, passphrase, ..
+            } => Some(PromptResponse::KeyFile(KeyFileAnswer {
+                path: path.clone(),
+                passphrase: (!passphrase.is_empty())
+                    .then(|| Secret::new(passphrase.as_str().to_owned())),
+            })),
+            EnteredCredential::Saved(_) => None,
+        }
+    }
+}
+
+impl AuthPrompter for EnteredSignIn {
+    fn prompt<'a>(&'a self, request: &'a PromptRequest) -> BoxFuture<'a, PromptResponse> {
+        if matches!(request.kind, PromptKind::SignIn { .. })
+            && request.host == self.host
+            && let Some(answer) = self.answer()
+        {
+            return Box::pin(async move { answer });
+        }
+        self.inner.prompt(request)
+    }
+
+    fn confirm_trusted_x11<'a>(&'a self, request: &'a TrustedX11Request) -> BoxFuture<'a, bool> {
+        self.inner.confirm_trusted_x11(request)
+    }
 }

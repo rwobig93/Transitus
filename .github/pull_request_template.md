@@ -1,0 +1,1 @@
+Pull requests are not accepted on this mirror. Code is developed on GitLab: open a merge request at https://gitlab.wobig.tech/applications/transitus and read [CONTRIBUTING.md](../CONTRIBUTING.md) first. Report bugs and request features as issues here

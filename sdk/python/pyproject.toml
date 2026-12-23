@@ -28,8 +28,8 @@ dependencies = []
 [project.urls]
 Homepage = "https://gitlab.wobig.tech/applications/transitus"
 Documentation = "https://gitlab.wobig.tech/applications/transitus/-/blob/main/docs/user/scripting-api.md"
-Issues = "https://gitlab.wobig.tech/applications/transitus/-/issues"
-Changelog = "https://gitlab.wobig.tech/applications/transitus/-/releases"
+Issues = "https://github.com/rwobig93/Transitus/issues"
+Changelog = "https://github.com/rwobig93/Transitus/releases"
 
 [tool.setuptools.packages.find]
 include = ["transitus*"]

@@ -14,7 +14,7 @@
   </description>
   <launchable type="desktop-id">tech.wobig.Transitus.desktop</launchable>
   <url type="homepage">https://gitlab.wobig.tech/applications/transitus</url>
-  <url type="bugtracker">https://gitlab.wobig.tech/applications/transitus/-/issues</url>
+  <url type="bugtracker">https://github.com/rwobig93/Transitus/issues</url>
   <provides>
     <binary>transitus</binary>
     <binary>transitus-cli</binary>

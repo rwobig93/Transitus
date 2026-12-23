@@ -6,7 +6,7 @@ This page takes you from the first start to a connected terminal, a file transfe
 
 ## Before you start
 
-- Transitus is installed. Packages for Windows and Linux are on the [releases page](https://gitlab.wobig.tech/applications/transitus/-/releases); the file names and install steps are in [Deploy Transitus](../admin/deployment.md#windows-msi). If your administrator installed it, skip to step 1
+- Transitus is installed. Packages for Windows and Linux are on the [releases page](https://github.com/rwobig93/Transitus/releases); the file names and install steps are in [Deploy Transitus](../admin/deployment.md#windows-msi). If your administrator installed it, skip to step 1
 - For steps 3 to 6 you need a server you may sign in to: an SSH host for steps 3 to 5, an RDP or VNC host for step 6
 
 ## 1. Start Transitus and open a local shell

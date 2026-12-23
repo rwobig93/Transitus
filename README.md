@@ -21,7 +21,7 @@ See the [screenshots](docs/user/screenshots.md) for the app running
 
 ## Install
 
-Download a package for your system from the [releases page](https://gitlab.wobig.tech/applications/transitus/-/releases). Packages are for x86_64 Windows and x86_64 Linux (a distribution with glibc 2.39 or newer, such as Ubuntu 24.04)
+Download a package for your system from the [releases page](https://github.com/rwobig93/Transitus/releases). Packages are for x86_64 Windows and x86_64 Linux (a distribution with glibc 2.39 or newer, such as Ubuntu 24.04)
 
 | System | Package | Install |
 | --- | --- | --- |
@@ -60,11 +60,11 @@ The complete list is the [documentation index](docs/README.md)
 
 ## Changelog
 
-Release notes for every version are on the [releases page](https://gitlab.wobig.tech/applications/transitus/-/releases). They are generated from the commit messages when a version is tagged, and a breaking change carries its upgrade steps. The repository has no `CHANGELOG.md`
+Release notes for every version are on the [releases page](https://github.com/rwobig93/Transitus/releases), also published on GitLab. They are generated from the commit messages when a version is tagged, and a breaking change carries its upgrade steps. The repository has no `CHANGELOG.md`
 
 ## Contributing and community
 
-Read [Contributing](CONTRIBUTING.md) before you open a merge request, and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report a vulnerability by email as described in the [Security policy](SECURITY.md)
+Code development, merge requests and pipelines are on [GitLab](https://gitlab.wobig.tech/applications/transitus). Bug reports and feature requests go to [GitHub issues](https://github.com/rwobig93/Transitus/issues), and releases are published on [GitHub](https://github.com/rwobig93/Transitus/releases) and GitLab. Read [Contributing](CONTRIBUTING.md) before you open a merge request, and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report a vulnerability by email as described in the [Security policy](SECURITY.md)
 
 ## License
 

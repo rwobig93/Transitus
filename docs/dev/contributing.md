@@ -4,6 +4,8 @@ Audience: developers
 
 The rules that CI enforces on every commit, and the one command that runs the same checks locally, are here. The commit message format and the git hook have their own page in the repository root, [CONTRIBUTING.md](../../CONTRIBUTING.md), which holds them and is not repeated here
 
+Code, merge requests and pipelines are on GitLab. File bugs and feature requests as [GitHub issues](https://github.com/rwobig93/Transitus/issues), never as a merge request
+
 ## Quickstart: your first merge request
 
 1. Build the project and run the checks once, so you know the tree is green: see [Build, test and package](build.md)

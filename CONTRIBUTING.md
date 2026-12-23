@@ -61,4 +61,4 @@ The checks to run before a push, the code conventions and the documentation rule
 
 ## Community
 
-Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report a vulnerability by email as described in the [Security policy](SECURITY.md), never in a public issue. Bug reports, feature requests and merge requests start from the templates in [`.gitlab/`](.gitlab/)
+Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report a vulnerability by email as described in the [Security policy](SECURITY.md), never in a public issue. Code, merge requests and pipelines are on [GitLab](https://gitlab.wobig.tech/applications/transitus), and merge requests start from the template in [`.gitlab/merge_request_templates/`](.gitlab/merge_request_templates/). Bug reports and feature requests go to [GitHub issues](https://github.com/rwobig93/Transitus/issues) and start from its issue forms

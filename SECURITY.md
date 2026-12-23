@@ -36,7 +36,7 @@ In scope:
 - The Transitus client application, `transitus-cli`, the local automation API and the scripting runtimes
 - The update path: manifest and package signature verification and the installers
 - The credential vault, exported files and imported files
-- The packages published on the [releases page](https://gitlab.wobig.tech/applications/transitus/-/releases)
+- The packages published on the [releases page](https://github.com/rwobig93/Transitus/releases)
 
 Out of scope:
 

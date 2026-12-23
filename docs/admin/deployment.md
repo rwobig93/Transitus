@@ -2,7 +2,7 @@
 
 Audience: administrators
 
-Transitus ships as an MSI and a portable zip for Windows, and as a `.deb`, an AppImage and a portable tarball for Linux. Every release is published at <https://gitlab.wobig.tech/applications/transitus/-/releases>. Policy is independent of the install type: the same registry key or policy directory applies to all of them ([policy-reference.md](policy-reference.md))
+Transitus ships as an MSI and a portable zip for Windows, and as a `.deb`, an AppImage and a portable tarball for Linux. Every release is published at <https://github.com/rwobig93/Transitus/releases>. Policy is independent of the install type: the same registry key or policy directory applies to all of them ([policy-reference.md](policy-reference.md))
 
 ## Choose and verify a package
 

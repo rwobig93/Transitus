@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/rwobig93/Transitus/blob/main/SECURITY.md
+    about: Report vulnerabilities by email as described in the security policy, never in a public issue
+  - name: Contribute code
+    url: https://gitlab.wobig.tech/applications/transitus
+    about: Code development, merge requests and pipelines are on GitLab, see CONTRIBUTING.md

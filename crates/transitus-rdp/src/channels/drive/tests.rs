@@ -1572,6 +1572,21 @@ fn flush_and_security_requests_are_refused() {
 }
 
 #[test]
+fn the_drive_name_is_capped_in_utf16_units_without_splitting_a_pair() {
+    let bmp = "ö".repeat(40);
+    assert_eq!(drive_name(Path::new(&format!("/x/{bmp}"))), "ö".repeat(32));
+    let exact = "a".repeat(32);
+    assert_eq!(drive_name(Path::new(&format!("/x/{exact}"))), exact);
+
+    // 31 units plus one astral char (2 units) would be 33: the pair is dropped whole.
+    let name = drive_name(Path::new(&format!("/x/{}😀tail", "a".repeat(31))));
+    assert_eq!(name, "a".repeat(31));
+    let name = drive_name(Path::new(&format!("/x/{}", "😀".repeat(20))));
+    assert_eq!(name, "😀".repeat(16));
+    assert_eq!(name.encode_utf16().count(), 32);
+}
+
+#[test]
 fn the_drive_is_named_after_the_folder() {
     let dir = tempfile::tempdir().expect("tempdir");
     let folder = dir.path().join("Projekte Größe");

@@ -88,7 +88,7 @@ use self::volume::{
 pub const MAX_READ: u32 = 1024 * 1024;
 /// The most files and folders the server may have open at once.
 pub const MAX_OPEN: usize = 1024;
-/// Longest drive name shown on the server.
+/// Longest drive name shown on the server, in UTF-16 units.
 const MAX_NAME: usize = 32;
 
 // NTSTATUS values ironrdp-rdpdr has no constant for (MS-ERREF 2.3.1).
@@ -205,15 +205,19 @@ fn forbidden(c: char) -> bool {
 }
 
 /// The folder's name as the drive name, without [`forbidden`] characters, at most
-/// [`MAX_NAME`] long.
+/// [`MAX_NAME`] UTF-16 units long.
 fn drive_name(root: &Path) -> String {
+    let mut units = 0;
     let name: String = root
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
         .chars()
         .filter(|c| !forbidden(*c))
-        .take(MAX_NAME)
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_NAME
+        })
         .collect();
     if name.trim().is_empty() {
         "Transitus".to_owned()

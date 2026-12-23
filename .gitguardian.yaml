@@ -1,0 +1,31 @@
+# ggshield settings for this repository. Every credential these entries skip is a test
+# fixture: a dummy password, token or key that tests feed to fake servers and fake vaults.
+# Never list a real secret here - rotate it instead.
+# The GitGuardian dashboard does not read this file; mirror these choices there as
+# filepath exclusions or by marking incidents as test credentials.
+version: 2
+
+secret:
+  # A leading "/" anchors a pattern at the repository root; a trailing "/" covers the whole folder
+  ignored_paths:
+    - /builtin-scripts/tests/
+    - /builtin-scripts/lib/transitus_sysadmin/testing.py
+    - /examples/python/tests/
+    - /sdk/python/tests/
+    - /crates/*/tests/
+    - /crates/*/src/**/tests/
+    - /crates/*/src/**/tests.rs
+    - /crates/*/src/**/test_support.rs
+    - /crates/transitus-script/examples/rpc_fixture.rs
+
+  # Dummy values that also sit in #[cfg(test)] modules of library files, in the Docker test
+  # servers under ci/ and in the e2e scripts, where a path rule would hide real code
+  ignored_matches:
+    - name: dummy password in proxy, VNC and headless tests
+      match: s3cret
+    - name: dummy password in vault, RDP and Docker test-server fixtures
+      match: hunter2
+    - name: dummy passphrase in vault and export tests
+      match: correct horse battery staple
+    - name: Bitwarden CLI documentation example session key in bw output parser tests
+      match: 5PBYGU+5yt3RHcCjoeJKx/wByU34vokGRZjXpSH7Ylo8w==

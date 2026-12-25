@@ -477,6 +477,11 @@ fn a_script_cannot_overwrite_itself_a_neighbour_or_a_module() {
 }
 
 #[test]
+fn a_profile_drive_share_needs_the_same_grant_as_a_session() {
+    LUA.assert_a_profile_drive_share_needs_the_same_grant();
+}
+
+#[test]
 fn an_rdp_drive_share_needs_a_matching_filesystem_grant() {
     LUA.assert_a_drive_share_needs_a_filesystem_grant();
 }

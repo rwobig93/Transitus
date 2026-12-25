@@ -3,10 +3,12 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
-use transitus_core::model::{CredentialRef, ProtocolConfig, RdpShare, ScriptSecretName};
+use transitus_core::model::{
+    CredentialRef, ProtocolConfig, RdpDriveShare, RdpShare, ScriptSecretName,
+};
 
 use super::registry::EngineRegistry;
-use crate::api::{ApiError, CallOrigin, ErrorKind, Request, SecretGrant};
+use crate::api::{ApiError, CallOrigin, ErrorKind, Profile, Request, SecretGrant};
 use crate::rpc::Scope;
 
 /// The line that opens a capability manifest, after the language's comment prefix.
@@ -55,9 +57,12 @@ const PYTHON_EXTENSIONS: [&str; 5] = ["py", "pyw", "pyc", "pyd", "so"];
 /// - Default none, like Python: an API call is reach (`sessions.create` plus `sessions.connect`
 ///   of a Telnet session is a TCP client; `tabs.send_text` types into the user's SSH tabs), so
 ///   it must be declared like `network` or `filesystem` is.
-/// - An RDP drive share a script saves (`sessions.create`/`sessions.update`) must be an
-///   absolute folder inside the run's `filesystem` grant, since it hands that folder to a
-///   server; this holds on top of `sessions:write` and of the admin `SessionPolicy` lock.
+/// - An RDP drive share a script saves (`sessions.create`/`sessions.update` and
+///   `profiles.create`/`profiles.update` of an RDP profile) must be an absolute folder inside
+///   the run's `filesystem` grant, since it hands that folder to a server; this holds on top of
+///   `sessions:write`, `profiles:write` and of the admin `SessionPolicy` lock. A share the
+///   server may write must also neither lie in nor contain a folder whose scripts the run
+///   cannot write.
 /// - `sessions.connect` is not matched against `network`: saved sessions are endpoints the
 ///   user (or a script holding `sessions:write`) chose, and a folder-wide run must reach them.
 ///   So `sessions:write` with `tabs:write` amounts to network reach through saved sessions
@@ -395,10 +400,8 @@ impl Capabilities {
                 request.method()
             )));
         }
-        if let Some(ProtocolConfig::Rdp(rdp)) = saved_protocol(request)
-            && let Some(RdpShare::On(drive)) = &rdp.channels.drive
-        {
-            self.check_drive_share(&drive.path)?;
+        if let Some(drive) = saved_drive(request) {
+            self.check_drive_share(drive)?;
         }
         match request {
             Request::WriteExport(export) => {
@@ -412,10 +415,13 @@ impl Capabilities {
         Ok(())
     }
 
-    /// Fails unless the script may share `folder` with an RDP server: it must be an absolute
+    /// Fails unless the script may share `drive` with an RDP server: it must be an absolute
     /// path (the RDP client resolves a relative one against its own working folder, not the
-    /// script's) to an existing folder inside the run's filesystem grant.
-    pub fn check_drive_share(&self, folder: &Path) -> Result<(), ApiError> {
+    /// script's) to an existing folder inside the run's filesystem grant. Unless it is read
+    /// only, it may not lie in or contain a protected folder, where the server could write the
+    /// scripts [`Capabilities::writable_path`] keeps from the script itself.
+    pub fn check_drive_share(&self, drive: &RdpDriveShare) -> Result<(), ApiError> {
+        let folder = drive.path.as_path();
         let shown = folder.display().to_string();
         if self.filesystem.is_empty() {
             return Err(ApiError::denied(
@@ -433,11 +439,23 @@ impl Capabilities {
                 "the RDP drive share `{shown}` cannot be used: {err}"
             ))
         })?;
-        if self.inside_filesystem(&canonical) {
-            Ok(())
-        } else {
-            Err(outside(&shown))
+        if !self.inside_filesystem(&canonical) {
+            return Err(outside(&shown));
         }
+        // A subfolder counts too: the library lists them, and overwriting an allowed script
+        // keeps its consent.
+        let reaches_scripts = self.is_protected(&canonical)
+            || self
+                .protected
+                .iter()
+                .any(|root| root.starts_with(&canonical));
+        if !drive.read_only && reaches_scripts {
+            return Err(ApiError::denied(format!(
+                "the RDP drive share `{shown}` would let the server write into the script \
+                 folders; share it read-only or use a folder outside them"
+            )));
+        }
+        Ok(())
     }
 
     /// Fails unless `program` is one the script may run.
@@ -474,14 +492,17 @@ impl Capabilities {
     }
 }
 
-/// The protocol settings `request` saves, if it saves a session. Exhaustive on purpose, like
-/// [`Scope::required_for`]: a new method does not compile until it is placed here, so one that
-/// stores a session cannot skip [`Capabilities::check_request`]'s drive share check.
-fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
+/// The RDP drive share `request` saves, in a session or in an RDP profile. Exhaustive on
+/// purpose, like [`Scope::required_for`]: a new method or profile kind does not compile until it
+/// is placed here, so one that stores a share cannot skip [`Capabilities::check_request`]'s drive
+/// share check.
+fn saved_drive(request: &Request) -> Option<&RdpDriveShare> {
     use Request as R;
     match request {
-        R::CreateSession(params) => Some(&params.protocol),
-        R::UpdateSession(params) => Some(&params.session.protocol),
+        R::CreateSession(params) => session_drive(&params.protocol),
+        R::UpdateSession(params) => session_drive(&params.session.protocol),
+        R::CreateProfile(params) => profile_drive(&params.profile.0),
+        R::UpdateProfile(params) => profile_drive(&params.profile),
         R::Version(_)
         | R::RunInfo(_)
         | R::SetProgress(_)
@@ -500,8 +521,6 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::ListProfiles(_)
         | R::GetDefaultProfile(_)
         | R::GetProfile(_)
-        | R::CreateProfile(_)
-        | R::UpdateProfile(_)
         | R::DeleteProfile(_)
         | R::SetDefaultProfile(_)
         | R::ListTabs(_)
@@ -534,6 +553,40 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::Input(_)
         | R::Form(_)
         | R::Secret(_) => None,
+    }
+}
+
+fn session_drive(protocol: &ProtocolConfig) -> Option<&RdpDriveShare> {
+    match protocol {
+        ProtocolConfig::Rdp(rdp) => shared(rdp.channels.drive.as_ref()),
+        _ => None,
+    }
+}
+
+fn profile_drive(profile: &Profile) -> Option<&RdpDriveShare> {
+    match profile {
+        Profile::ProtocolRdp(profile) => shared(profile.rdp.drive.as_ref()),
+        Profile::Color(_)
+        | Profile::Highlight(_)
+        | Profile::Keepalive(_)
+        | Profile::KeyMapping(_)
+        | Profile::SshConfig(_)
+        | Profile::ButtonBar(_)
+        | Profile::ProtocolSsh(_)
+        | Profile::ProtocolSftp(_)
+        | Profile::ProtocolScp(_)
+        | Profile::ProtocolTelnet(_)
+        | Profile::ProtocolSerial(_)
+        | Profile::ProtocolVnc(_)
+        | Profile::ProtocolFtp(_)
+        | Profile::ProtocolLocalShell(_) => None,
+    }
+}
+
+fn shared(drive: Option<&RdpShare<RdpDriveShare>>) -> Option<&RdpDriveShare> {
+    match drive {
+        Some(RdpShare::On(drive)) => Some(drive),
+        _ => None,
     }
 }
 

@@ -771,7 +771,7 @@ impl Fixture {
 pub fn rdp_with_drive(drive: &Path) -> Value {
     json!({
         "protocol": "Rdp", "host": "server.example", "port": 3389, "display": {},
-        "channels": { "drive": { "path": drive } },
+        "channels": { "drive": { "path": drive, "read_only": true } },
     })
 }
 
@@ -1058,5 +1058,61 @@ impl Lang {
             })
             .collect();
         assert_eq!(shared, [root.join("share")]);
+    }
+
+    /// A drive share in an RDP profile reaches every session that uses it, so it needs the
+    /// grant a session's share needs, on create and on update.
+    pub fn assert_a_profile_drive_share_needs_the_same_grant(&self) {
+        let fixture = Fixture::new();
+        let root = fixture.dir.path().to_owned();
+        std::fs::create_dir(root.join("share")).expect("share");
+        std::fs::create_dir(root.join("secret")).expect("secret");
+        let profile =
+            |name: &str, rdp: Value| json!({ "kind": "protocol_rdp", "name": name, "rdp": rdp });
+        let drive = |path: &Path| json!({ "drive": { "path": path, "read_only": true } });
+        let stored = fixture.call(
+            "profiles.create",
+            json!({ "kind": "protocol_rdp", "profile": profile("mine", json!({})) }),
+        );
+        let create = |rdp: Value| {
+            (self.call)(
+                "profiles.create",
+                &json!({ "kind": "protocol_rdp", "profile": profile("made", rdp) }),
+            )
+        };
+        let update = |rdp: Value| {
+            let mut changed = stored.clone();
+            changed["rdp"] = rdp;
+            (self.call)(
+                "profiles.update",
+                &json!({ "kind": "protocol_rdp", "id": stored["id"], "profile": changed }),
+            )
+        };
+        let no_grant = self.manifest(&[Scope::ProfilesWrite], &[]);
+        let granted = self.manifest(&[Scope::ProfilesWrite], &["filesystem = [\"share\"]"]);
+        let listed = || fixture.call("profiles.list", json!({ "kind": "protocol_rdp" }));
+        let before = listed();
+
+        for source in [
+            format!("{no_grant}{}", create(drive(&root.join("share")))),
+            format!("{no_grant}{}", update(drive(&root.join("share")))),
+            format!("{granted}{}", create(drive(&root.join("secret")))),
+            format!("{granted}{}", update(drive(&root.join("secret")))),
+            format!("{granted}{}", create(drive(Path::new("share")))),
+        ] {
+            self.denied(&fixture, &source);
+        }
+        assert_eq!(listed(), before);
+
+        for step in [
+            create(drive(&root.join("share"))),
+            update(drive(&root.join("share"))),
+        ] {
+            (self.run)(&fixture, &format!("{granted}{step}")).expect("a granted folder");
+        }
+        let plain = json!({ "kind": "protocol_rdp", "profile": profile("plain", json!({})) });
+        let plain = (self.call)("profiles.create", &plain);
+        (self.run)(&fixture, &format!("{no_grant}{plain}"))
+            .expect("a profile without a share needs no filesystem grant");
     }
 }

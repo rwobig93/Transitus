@@ -1,6 +1,7 @@
 use super::*;
 use crate::api::CancelToken;
 use crate::host::{Budget, Limits, System};
+use transitus_core::model::RdpDriveShare;
 
 #[test]
 fn a_script_without_a_manifest_is_granted_nothing() {
@@ -466,6 +467,62 @@ fn a_text_file_in_the_script_folder_is_still_written() {
 
     let report = fs::read_to_string(dir.path().join("tools").join("report.txt")).expect("report");
     assert_eq!(report, "done");
+}
+
+fn drive_share(path: &Path, read_only: bool) -> RdpDriveShare {
+    let mut drive = RdpDriveShare::new(path);
+    drive.read_only = read_only;
+    drive
+}
+
+#[test]
+fn a_writable_share_of_or_around_the_script_folder_is_refused_and_a_read_only_one_is_not() {
+    let (dir, caps) = script_folders(&["."]);
+    let tools = dir.path().join("tools");
+    fs::create_dir(tools.join("sub")).expect("folder");
+    let (_dir_around, around) = script_folders(&[".."]);
+    let around_root = _dir_around.path();
+
+    for (caps, folder) in [
+        (&caps, tools.clone()),
+        (&caps, tools.join("sub")),
+        (&around, around_root.to_owned()),
+        (&around, around_root.join("library")),
+    ] {
+        let err = caps
+            .check_drive_share(&drive_share(&folder, false))
+            .expect_err("writable");
+        assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
+        assert!(err.message.contains("read-only"), "{err}");
+        assert!(caps.check_drive_share(&drive_share(&folder, true)).is_ok());
+    }
+}
+
+#[test]
+fn a_profile_without_a_share_needs_no_filesystem_grant() {
+    let manifest = Manifest {
+        api: vec![Scope::ProfilesWrite],
+        ..Manifest::default()
+    };
+    let caps = Capabilities::grant(&manifest, Path::new(".")).expect("granted");
+    let create = Request::from_json(
+        "profiles.create",
+        serde_json::json!({
+            "kind": "protocol_rdp",
+            "profile": { "kind": "protocol_rdp", "name": "plain" },
+        }),
+    )
+    .expect("request");
+
+    assert!(caps.check_request(&create).is_ok());
+}
+
+#[test]
+fn a_writable_share_outside_the_script_folders_is_accepted() {
+    let (dir, caps) = script_folders(&["../outside"]);
+    let drive = drive_share(&dir.path().join("outside"), false);
+
+    assert!(caps.check_drive_share(&drive).is_ok());
 }
 
 #[cfg(unix)]

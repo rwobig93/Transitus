@@ -101,9 +101,10 @@ Rules for steps and commands:
 - Pass `needs_root=True` instead of writing `sudo`. The runner renders `sudo -n` and handles the password
 - A command that needs the user's secret (a join password) is built with `command.with_secret(ctx.ui.secret(...), prompt_regex)` and returned from `apply`; the runner has the host type it once at the prompt and reports a failure like any other command. A preview cannot carry a secret
 - Check every value that reaches a command with `Validators` (paths, devices, names, domains) or a `ParamSpec(kind=...)`
+- Read and write files in a user's home with `command.as_user(name)`, never with root rights: the user can plant links there
 - A step that changes something returns commands from `apply` and a `verify` that reads the result. `check` returns True when the work is already done, which makes a second run skip the step
 - Use `separate_confirm` for a step that needs its own yes (a package install): on the first pending step its question joins the plan dialog, on a later step it is asked right before that step. Use `destructive` with `confirm_phrase` for data loss
-- Read the host in as few round trips as possible: `BatchRead` runs read-only commands of one privilege in one command, and `ToolCheck` finds several programs with one plain `command -v` loop. Check only the tools the plan needs
+- Read the host in as few round trips as possible: `BatchRead` runs read-only commands of one privilege in one command, `BatchedReads` splits many of them to fit the line limit (give the commands of each untrusted user their own group), and `ToolCheck` finds several programs with one plain `command -v` loop. Check only the tools the plan needs
 - Never ask for a password with a parameter. Use `ctx.ui.secret(...)` and pass the returned reference as `secret=` with an anchored `secret_prompt` regex. The lint test rejects `type = "secret"` parameters
 
 ## Manifest and parameter block

@@ -14,6 +14,7 @@ from pathlib import Path
 # Local packages
 from transitus_sysadmin import Command, PrivilegeMode, SecretRef, ValidationError
 from transitus_sysadmin.command import ENV_PREFIX, MAX_LINE_BYTES, SBIN_PATH_WORD
+from transitus_sysadmin.testing import ScriptLoader
 
 # endregion
 
@@ -171,6 +172,18 @@ class CommandTests(unittest.TestCase):
 		self.assertEqual(Command.argv("/usr/sbin/lvextend", "-r", "secretish", mutates=True).head, "lvextend")
 		self.assertEqual(Command.sh('df -B1 "$1" | tail -n 1', "/", mutates=False).head, "df")
 
+	def test_as_user_runs_the_program_through_runuser_as_root_and_head_skips_it(self) -> None:
+		command = Command.argv("test", "-f", "/home/bob/.ssh/authorized_keys", mutates=False).as_user("bob")
+		self.assertTrue(command.needs_root)
+		self.assertEqual(command.display(), "setsid -w runuser -u bob -- test -f /home/bob/.ssh/authorized_keys")
+		self.assertTrue(command.render(PrivilegeMode.SUDO_CACHED).startswith("command sudo -n env "))
+		self.assertTrue(command.render(PrivilegeMode.ROOT).endswith(" " + command.display()))
+		self.assertEqual(command.head, "test")
+		self.assertEqual(Command.sh('grep x "$1"', "/f", mutates=False).as_user("bob").head, "grep")
+		for name in ("-l", "bob;id", "", "a b"):
+			with self.subTest(name=name), self.assertRaises(ValidationError):
+				command.as_user(name)
+
 	def test_a_secret_and_its_prompt_go_together(self) -> None:
 		base = Command.argv("realm", "join", mutates=True)
 		secret = SecretRef()
@@ -231,6 +244,34 @@ class RealShellTests(unittest.TestCase):
 			with self.subTest(shell=shell):
 				self.assertEqual(self.run_line(shell, command.render(PrivilegeMode.ROOT)), "".join(f"<{arg}>\n" for arg in HOSTILE_ARGS))
 				self.assertFalse((self.work / "PWNED").exists())
+
+	@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("runuser") and shutil.which("setsid"), "needs root, runuser and setsid")
+	def test_as_user_really_runs_as_that_user_and_keeps_the_exit_status(self) -> None:
+		for command, expected in ((Command.argv("id", "-un", mutates=False), (0, "nobody\n")), (Command.sh("exit 3", mutates=False), (3, ""))):
+			done = subprocess.run(["sh", "-c", command.as_user("nobody").render(PrivilegeMode.ROOT)], capture_output=True, text=True, timeout=30, check=False)
+			self.assertEqual((done.returncode, done.stdout), expected, done.stderr)
+
+	@unittest.skipUnless(os.name == "posix", "needs a POSIX system with symlinks")
+	def test_the_key_file_rewrite_and_backup_do_not_write_through_planted_links(self) -> None:
+		script = ScriptLoader.load("user-ssh-keys")
+		target = self.work / "target"
+		keys = self.work / "authorized_keys"
+		target.write_text("untouched\n")
+		keys.write_text("first\nsecond\n")
+		os.symlink(target, f"{keys}.transitus-new")
+		os.symlink(target, f"{keys}.transitus-bak-1")
+		account = script.Account("bob", 1000, 1000, str(self.work), "/bin/sh")
+		account_keys = dataclasses.make_dataclass("Keys", ["name", "key_file", "ssh_dir"])(account.name, str(keys), str(self.work))
+		state = script.AccountState(account_keys)
+		line = script.KeyLine(1, "first", script.Fingerprint("256", "SHA256:x", "", "ED25519"))
+		backup, rewrite = script.RemoveKeyStep(state, [line], "1", None, own=False).commands()
+		# The `runuser` prefix is left out: the scripts themselves are what is under test.
+		for command, code in ((backup, 1), (rewrite, 0)):
+			done = subprocess.run(list(command.words[6 if command.words[0] == "setsid" else 0 :]), capture_output=True, text=True, timeout=30, check=False)
+			self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+		self.assertEqual(target.read_text(), "untouched\n")
+		self.assertEqual(keys.read_text(), "second\n")
+		self.assertEqual(sorted(path.name for path in self.work.glob("*.transitus-new.*")), [])
 
 	def test_write_file_writes_atomically_with_the_mode(self) -> None:
 		target = self.work / "app.conf"

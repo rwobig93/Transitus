@@ -4,7 +4,7 @@ probe, plan, dry-run, confirm, apply, verify, summary flow. Scripts only describ
 # region Imports
 
 # Local packages
-from .batch import BatchOutput, BatchRead, ToolCheck
+from .batch import BatchedReads, BatchOutput, BatchRead, ToolCheck
 from .command import Command, PrivilegeMode
 from .errors import ApiVersionError, CancelledError, RefusedError, StepFailedError, SysadminError, TimeLimitError, ValidationError
 from .facts import DistroFamily, HostFacts, HostProbe, PackageManager, TabFacts
@@ -47,6 +47,7 @@ __all__ = [
 	"ApiVersionError",
 	"BatchOutput",
 	"BatchRead",
+	"BatchedReads",
 	"CancelledError",
 	"Choice",
 	"Command",

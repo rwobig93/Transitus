@@ -1,18 +1,20 @@
 """Tests of `linux/12-users-list.py` against a simulated host: the human accounts with fingerprints and lock state on every distribution, never a key
-body, files and passwords read as root, a non-default sshd key file named, and nothing changed."""
+body, passwords read as root, files read as their user, a non-default sshd key file named, and nothing changed."""
 
 # region Imports
 
 # Python native packages
+import dataclasses
 from pathlib import Path
 from types import ModuleType
 from typing import cast
 
 # Local packages
 from transitus_sysadmin import ExitCode
+from transitus_sysadmin.command import MAX_LINE_BYTES
 from transitus_sysadmin.testing import ScriptLoader
 
-from ._users_host import DISTROS, ED1, ED1_DIGEST, ED2_DIGEST, ROOT_MODES, RSA1, RSA1_DIGEST, HostCase, HostRun, KeyMath
+from ._users_host import AS_USER, DISTROS, ED1, ED1_DIGEST, ED2_DIGEST, ROOT_MODES, RSA1, RSA1_DIGEST, HostCase, HostRun, KeyMath
 
 # endregion
 
@@ -35,15 +37,48 @@ class UsersCase(HostCase):
 
 
 class CommandCountTests(UsersCase):
-	def test_listing_every_account_takes_five_commands_however_many_users_there_are(self) -> None:
+	def test_listing_every_account_takes_five_commands_and_one_batch_per_home(self) -> None:
 		run = self.run_with(self.host())
 		self.assertEqual(run.code, ExitCode.OK, run.text)
-		self.assertEqual(len(run.remote.calls), 5, [call.display for call in run.remote.calls])
+		# root, alice, bob and carol have a home the key files are read in; the fifth account does not.
+		self.assertEqual(len(run.remote.calls), 5 + 4, [call.display for call in run.remote.calls])
 		self.assertGreater(len(run.displays()), 20)
 
-	def test_listing_one_account_takes_five_commands(self) -> None:
+	def test_listing_one_account_takes_six_commands(self) -> None:
 		run = self.run_with(self.host(), "user=bob")
-		self.assertEqual(len(run.remote.calls), 5, [call.display for call in run.remote.calls])
+		self.assertEqual(len(run.remote.calls), 6, [call.display for call in run.remote.calls])
+
+
+class BatchTests(UsersCase):
+	def test_twelve_accounts_are_listed_in_bounded_batches(self) -> None:
+		host = self.host()
+		names = [f"user{number:02}" for number in range(12)]
+		for number, name in enumerate(names):
+			host.passwd[name] = f"{name}:x:{2000 + number}:{2000 + number}::/home/{name}:/bin/bash"
+			host.groups[name] = [name]
+			host.locked[name] = False
+			host.homes.add(f"/home/{name}")
+		host.fixtures = {**host.fixtures, "getent-passwd": dataclasses.replace(host.fixtures["getent-passwd"], output="\n".join(host.passwd.values()) + "\n")}
+		run = self.run_with(host)
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		for name in names:
+			self.assertRegex(run.text, rf"(?m)^{name} .*no file")
+		for call in run.remote.calls:
+			self.assertLessEqual(len(call.line.encode()), MAX_LINE_BYTES)
+			# What a user's process prints is only read for that user: no batch holds another account's parts or a root read besides.
+			matches = [AS_USER.match(display) for display in run.parts(call)]
+			users = {match.group(1) if match else None for match in matches}
+			self.assertTrue(users == {None} or (len(users) == 1), users)
+
+	def test_a_failing_runuser_is_listed_as_could_not_read_not_as_no_file(self) -> None:
+		host = self.host()
+		host.blocked_users.add("alice")
+		run = self.run_with(host)
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		self.assertRegex(run.text, r"(?m)^alice .* could not read as user")
+		self.assertNotRegex(run.text, r"(?m)^alice .*no file")
+		self.assertIn("Note: alice: could not read as user", run.text)
+		self.assertIn(RSA1_DIGEST, run.text)
 
 
 class ListTests(UsersCase):
@@ -74,11 +109,15 @@ class ListTests(UsersCase):
 		self.assertIn(RSA1_DIGEST, run.text)
 		self.assertIn("Human accounts (1)", run.text)
 
-	def test_files_and_passwords_are_read_as_root(self) -> None:
+	def test_passwords_are_read_as_root_and_files_as_their_user(self) -> None:
 		run = self.run_with(self.host())
 		for call in run.remote.calls:
-			if any(display.startswith(("passwd -S", "test -", "ssh-keygen -lf /home")) for display in run.parts(call)):
+			if any(display.startswith("passwd -S") for display in run.parts(call)):
 				self.assertIn(call.mode, ROOT_MODES, call.display)
+		below = [display for display in run.displays() if "/home/" in display or "/root" in display]
+		self.assertGreater(len(below), 10)
+		for display in below:
+			self.assertRegex(display, AS_USER.pattern + r"(test|ssh-keygen) ")
 
 	def test_the_fixture_output_of_ssh_keygen_equals_what_the_simulator_computes(self) -> None:
 		for distro in DISTROS:

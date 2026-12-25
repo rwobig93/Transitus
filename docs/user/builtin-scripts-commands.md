@@ -169,26 +169,26 @@ The commands are the same on every family: `systemctl list-units --type=service`
 
 ## 12-users-list
 
-Read-only. Lists the human accounts (root and every account with uid 1000 or more and a login shell), or the one named in `user` (empty lists all), with the lock state of the password, the groups and the fingerprints of the keys in `authorized_keys`. Key bodies are never printed. Keys are read only for accounts whose home folder is under `/home` or is `/root`, because the key files are read as root; an account with another home (for example `/var/backups`) is listed without keys
+Read-only. Lists the human accounts (root and every account with uid 1000 or more and a login shell), or the one named in `user` (empty lists all), with the lock state of the password, the groups and the fingerprints of the keys in `authorized_keys`. Key bodies are never printed. Keys are read only for accounts whose home folder is under `/home` or is `/root`; an account with another home (for example `/var/backups`) is listed without keys. Everything below a home folder is read as that user (`setsid -w runuser -u <user> --`); when that does not work, the account is listed with `could not read as user`
 
 | Phase | Commands |
 | --- | --- |
 | Accounts | `getent passwd`, `passwd -S <user>`, `id -nG <user>` |
-| Keys | `test -d`, `test -f`, `ssh-keygen -lf <authorized_keys>` |
+| Keys | `true`, `test -d`, `test -f`, `ssh-keygen -lf <authorized_keys>`, each as the user |
 | Key file | `sshd -T -C user=<user>,host=localhost,addr=127.0.0.1`; a file other than `.ssh/authorized_keys` (optionally with `.ssh/authorized_keys2`) is noted |
 
 The commands are the same on every family
 
 ## 13-user-ssh-keys
 
-Works on existing local users only. It never creates or deletes users, never sets or reads passwords and never touches private keys
+Works on existing local users only. It never creates or deletes users, never sets or reads passwords and never touches private keys. Every command below the home folder runs as the target user (`setsid -w runuser -u <user> --`); only `restorecon` runs as root
 
 | Action | Commands |
 | --- | --- |
-| `add` | `install -d -m 700` and `install -m 600` for a new `.ssh` or `authorized_keys`, then an exact-line append (a second run skips), and `restorecon -R <.ssh>` on a host with SELinux |
-| `remove` | `cp -p` of `authorized_keys` to a backup next to it, then a rewrite without the chosen line that keeps owner, mode and SELinux context |
+| `add` | `install -d -m 700` and `install -m 600` for a new `.ssh` or `authorized_keys`, then an exact-line append (a second run skips), and `restorecon -- <.ssh> <authorized_keys>` as root on a host with SELinux |
+| `remove` | `cp -p` of `authorized_keys` to a backup next to it (an existing backup name is refused), then a rewrite without the chosen line through a new temporary file that keeps mode and SELinux context |
 
-The commands are the same on every family. Keys are managed only for accounts whose home folder is under `/home` or is `/root`, because the files are written as root; an account with another home (for example `/var/backups`) is refused. The public key must be one valid line that `ssh-keygen` accepts. A `.ssh` folder or `authorized_keys` file that is a symbolic link leaving the home folder is refused. With `remove`, `public_key` names the key to delete, and empty offers the keys of the user by fingerprint to pick from. Removing every key of the login user is refused. Removing a key carries the danger flag, and removing a key of the login user needs the typed phrase. The script edits the standard `~/.ssh/authorized_keys`: it first reads the file sshd really uses (`sshd -T -C user=<user>,host=localhost,addr=127.0.0.1`) and refuses when that is not `.ssh/authorized_keys` (optionally with `.ssh/authorized_keys2`), naming the setting so you can edit that file by hand. When `sshd -T` is missing or fails, the script goes on with the standard file and says in the next steps that `sshd_config` was not read
+The commands are the same on every family. Keys are managed only for accounts whose home folder is under `/home` or is `/root`; an account with another home (for example `/var/backups`) is refused. The public key must be one valid line that `ssh-keygen` accepts. A `.ssh` folder or `authorized_keys` file that is a symbolic link is refused. With `remove`, `public_key` names the key to delete, and empty offers the keys of the user by fingerprint to pick from. Removing every key of the login user is refused. Removing a key carries the danger flag, and removing a key of the login user needs the typed phrase. The script edits the standard `~/.ssh/authorized_keys`: it first reads the file sshd really uses (`sshd -T -C user=<user>,host=localhost,addr=127.0.0.1`) and refuses when that is not `.ssh/authorized_keys` (optionally with `.ssh/authorized_keys2`), naming the setting so you can edit that file by hand. When `sshd -T` is missing or fails, the script goes on with the standard file and says in the next steps that `sshd_config` was not read
 
 ## 14-user-account
 

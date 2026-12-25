@@ -37,6 +37,10 @@ DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024
 MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 # The `$0` of `Command.sh` scripts, so error messages of the inner shell name their origin.
 SH_NAME = "transitus-sh"
+# What `Command.as_user` puts in front of the words, around the user name: a new session, so the process has no controlling terminal to push
+# input into (TIOCSTI), then `runuser -u`, which runs the program itself (login shells and account locks do not matter).
+AS_USER_BEFORE = ("setsid", "-w", "runuser", "-u")
+AS_USER_AFTER = "--"
 # Every command starts with `command` (skips the user's aliases and shell functions) and this environment: plain C
 # output, no pagers, no interactive package-manager questions.
 ENV_PREFIX = ("env", "LC_ALL=C", "PAGER=cat", "SYSTEMD_PAGER=", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=a")
@@ -182,12 +186,21 @@ class Command:
 		"""A copy that has the host type `secret` once when the last output line matches the regex `prompt`; `render` and `display` never show it."""
 		return replace(self, secret=secret, secret_prompt=prompt)
 
+	def as_user(self, name: str) -> "Command":
+		"""A copy that runs as the user `name`: root starts it, so `sudoers` needs no rule for the user."""
+		Validators.username(name)
+		return replace(self, words=(*AS_USER_BEFORE, name, AS_USER_AFTER, *self.words), needs_root=True)
+
 	@property
 	def head(self) -> str:
 		"""The program this command runs (the script's first word for `Command.sh`), safe to name in a message."""
-		program = self.words[0]
-		if self.words[:2] == ("sh", "-c") and len(self.words) > 2:
-			program = self.words[2].split(maxsplit=1)[0] if self.words[2].split() else "sh"
+		words = self.words
+		skip = len(AS_USER_BEFORE) + 2
+		if words[: len(AS_USER_BEFORE)] == AS_USER_BEFORE and len(words) > skip and words[skip - 1] == AS_USER_AFTER:
+			words = words[skip:]
+		program = words[0]
+		if words[:2] == ("sh", "-c") and len(words) > 2:
+			program = words[2].split(maxsplit=1)[0] if words[2].split() else "sh"
 		return TerminalText.preview(program.rsplit("/", 1)[-1])
 
 	def display(self) -> str:

@@ -37,7 +37,6 @@ from transitus_sysadmin.testing import (
 
 
 FIXTURE_SLUG = "users"
-NEW_SUFFIX = ".transitus-new"
 DISTROS = ("rhel9", "debian12", "ubuntu2404", "sles15")
 STAMP = "20261021-101500"
 SENTINEL_BODY = "S3NT1NEL-PRIVATE-KEY-BODY-0123456789"
@@ -60,9 +59,13 @@ RSA1_DIGEST = "SHA256:mikH8nhGDvtAqOHkqhKWuEPwV1Hbdt7rsavJb08S93g"
 # The `Command.sh` scripts of the script, word for word; a script that changes one fails the strict table.
 KEYGEN_STDIN = 'printf "%s\\n" "$1" | ssh-keygen -lf -'
 APPEND_SCRIPT = 'if [ -s "$2" ] && [ -n "$(tail -c 1 "$2")" ]; then printf "\\n" >> "$2"; fi; printf "%s\\n" "$1" >> "$2"'
+BACKUP_SCRIPT = 'if [ -e "$2" ] || [ -L "$2" ]; then echo "$2 already exists"; exit 1; fi; cp -p -- "$1" "$2"'
 REPLACE_SCRIPT = (
-	'umask 077; cp --preserve=all "$2" "$3" || { rm -f "$3"; exit 1; }; grep -vxF -- "$1" "$2" > "$3"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$3" "$2"; then rm -f "$3"; exit 1; fi'
+	'umask 077; t=$(mktemp "$2.transitus-new.XXXXXX") || exit 1; cp --preserve=all "$2" "$t" || { rm -f "$t"; exit 1; }; '
+	'grep -vxF -- "$1" "$2" > "$t"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$t" "$2"; then rm -f "$t"; exit 1; fi'
 )
+# What `Command.as_user` puts in front of a command; the user name is the group.
+AS_USER = re.compile(r"setsid -w runuser -u ([A-Za-z_][A-Za-z0-9_.-]*) -- ")
 ROOT_MODES = (PrivilegeMode.ROOT, PrivilegeMode.SUDO_CACHED, PrivilegeMode.SUDO_PASSWORD)
 FORBIDDEN_WORDS = ("useradd", "userdel", "chpasswd", "newusers", "adduser", "deluser", "usermod -p", "chage -d")
 KEY_ENVIRONMENT = "unconfined_u:object_r:user_home_t:s0"
@@ -148,7 +151,8 @@ class HostDir:
 class SimulatedUsersHost:
 	"""One host: the accounts of the authored fixtures, their lock state and groups, the home directories with `.ssh` folders and key files
 	(owner, mode and SELinux context are tracked, so a command that would reset them shows), and the commands of the script answered by their
-	exact words (not a shell). Plug it into a table with `table.add_handler(host)`."""
+	exact words (not a shell). A command run through `runuser` acts with that user's rights: their own home only, and only what they own and may
+	write. Plug it into a table with `table.add_handler(host)`."""
 
 	distro: str = "rhel9"
 	selinux: str | None = None
@@ -160,6 +164,9 @@ class SimulatedUsersHost:
 	dirs: dict[str, HostDir] = field(default_factory=dict)
 	links: dict[str, str] = field(default_factory=dict)
 	homes: set[str] = field(default_factory=set)
+	# Accounts `runuser` fails for, and paths their owner cannot write (immutable, read-only mount).
+	blocked_users: set[str] = field(default_factory=set)
+	unwritable: set[str] = field(default_factory=set)
 
 	def __post_init__(self) -> None:
 		self.fixtures = Fixtures.of(self.distro)
@@ -205,8 +212,16 @@ class SimulatedUsersHost:
 		words = invocation.words
 		if not words:
 			return None
-		root = invocation.mode in ROOT_MODES
-		handlers: dict[str, Callable[[tuple[str, ...], bool], Answer | None]] = {
+		# The actor is whose rights the command has: a user name, or "" for the login user without root.
+		actor = "root" if invocation.mode in ROOT_MODES else ""
+		if words[:4] == ("setsid", "-w", "runuser", "-u") and len(words) > 6 and words[5] == "--":
+			if actor != "root":
+				return self.__done(1, "runuser: may not be used by non-root users\n", False)
+			actor, words = words[4], words[6:]
+			if actor in self.blocked_users or actor not in self.passwd:
+				return self.__done(1, "runuser: failed to execute\n", self.__changes(words))
+		handlers: dict[str, Callable[[tuple[str, ...], str], Answer | None]] = {
+			"true": self.__true,
 			"getent": self.__getent,
 			"passwd": self.__passwd,
 			"id": self.__id,
@@ -222,11 +237,33 @@ class SimulatedUsersHost:
 			"install": self.__install,
 			"chmod": self.__chmod,
 			"restorecon": self.__restorecon,
-			"cp": self.__cp,
 			"usermod": self.__usermod,
 		}
 		handler = handlers.get(words[0])
-		return handler(words, root) if handler else None
+		return handler(words, actor) if handler else None
+
+	@staticmethod
+	def __changes(words: tuple[str, ...]) -> bool:
+		return words[0] in ("install", "chmod") or (words[0] == "sh" and words[2] != KEYGEN_STDIN)
+
+	def __may_read(self, actor: str, path: str) -> bool:
+		if actor == "root":
+			return True
+		if actor not in self.passwd:
+			return False
+		home = self.passwd[actor].split(":")[5]
+		return path == home or path.startswith(home + "/")
+
+	def __may_write(self, actor: str, path: str) -> bool:
+		if actor == "root":
+			return True
+		if not self.__may_read(actor, path) or path in self.unwritable:
+			return False
+		entry = self.files.get(path) or self.dirs.get(path)
+		return entry is None or (entry.owner == actor and int(entry.mode[0]) & 2 != 0)
+
+	def __may_create(self, actor: str, path: str) -> bool:
+		return self.__may_write(actor, path.rpartition("/")[0]) and self.__may_write(actor, path)
 
 	# region Reads
 
@@ -234,7 +271,10 @@ class SimulatedUsersHost:
 	def __done(code: int, output: str, mutates: bool) -> Answer:
 		return Answer(CommandResult(code, output), mutates=mutates)
 
-	def __getent(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __true(self, words: tuple[str, ...], actor: str) -> Answer | None:
+		return self.__done(0, "", False) if words == ("true",) else None
+
+	def __getent(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if words == ("getent", "passwd"):
 			return self.__done(0, self.fixtures["getent-passwd"].output, False)
 		if len(words) == 3 and words[1] == "passwd":
@@ -244,36 +284,38 @@ class SimulatedUsersHost:
 			return self.__done(0, f"{words[2]}:x:1500:\n", False) if words[2] in self.group_names else self.__done(2, "", False)
 		return None
 
-	def __passwd(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __passwd(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if len(words) != 3 or words[1] != "-S":
 			return None
-		if not root:
+		if actor != "root":
 			return self.__done(1, "passwd: Permission denied.\n", False)
 		if words[2] not in self.passwd:
 			return self.__done(1, f"passwd: user '{words[2]}' does not exist\n", False)
 		state = "locked" if self.locked[words[2]] else "open"
 		return self.__done(0, f"{words[2]} {self.flags[state]} 2025-09-30 0 99999 7 -1{self.flags[state + '_text']}\n", False)
 
-	def __id(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __id(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if len(words) != 3 or words[1] not in ("-nG", "-gn"):
 			return None
 		if words[2] not in self.groups:
 			return self.__done(1, f"id: '{words[2]}': no such user\n", False)
 		return self.__done(0, (" ".join(self.groups[words[2]]) if words[1] == "-nG" else self.primary(words[2])) + "\n", False)
 
-	def __date(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __date(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		return self.__done(0, STAMP + "\n", False) if words == ("date", "+%Y%m%d-%H%M%S") else None
 
-	def __test(self, words: tuple[str, ...], root: bool) -> Answer | None:
-		if len(words) != 3 or words[1] not in ("-d", "-f"):
+	def __test(self, words: tuple[str, ...], actor: str) -> Answer | None:
+		if len(words) != 3 or words[1] not in ("-d", "-f", "-w"):
 			return None
 		path = words[2]
-		if not root and path.startswith("/home/"):
+		if not self.__may_read(actor, path):
 			return self.__done(1, "", False)
+		if words[1] == "-w":
+			return self.__done(0 if self.__may_write(actor, path) else 1, "", False)
 		exists = (path in self.homes or path in self.dirs) if words[1] == "-d" else path in self.files
 		return self.__done(0 if exists else 1, "", False)
 
-	def __readlink(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __readlink(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if len(words) != 4 or words[1:3] != ("-f", "--"):
 			return None
 		path = words[3]
@@ -282,27 +324,27 @@ class SimulatedUsersHost:
 				path = target + path[len(link) :]
 		return self.__done(0, path + "\n", False)
 
-	def __cat(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __cat(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if len(words) != 2:
 			return None
 		found = self.files.get(words[1])
-		if found is None or not root:
+		if found is None or not self.__may_read(actor, words[1]):
 			return self.__done(1, f"cat: {words[1]}: No such file or directory\n", False)
 		return self.__done(0, found.content, False)
 
-	def __grep(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __grep(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if len(words) != 5 or words[1:3] != ("-qxF", "--"):
 			return None
 		found = self.files.get(words[4])
-		if found is None or not root:
+		if found is None or not self.__may_read(actor, words[4]):
 			return self.__done(2, f"grep: {words[4]}: No such file or directory\n", False)
 		return self.__done(0 if words[3] in found.content.splitlines() else 1, "", False)
 
-	def __ssh_keygen(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __ssh_keygen(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if len(words) != 3 or words[1] != "-lf":
 			return None
 		found = self.files.get(words[2])
-		if found is None or not root:
+		if found is None or not self.__may_read(actor, words[2]):
 			return self.__done(255, f"{words[2]}: No such file or directory\n", False)
 		return self.__fingerprints(found.content, words[2])
 
@@ -313,17 +355,17 @@ class SimulatedUsersHost:
 			return self.__done(255, f"{name} is not a public key file.\n", False)
 		return self.__done(0, "".join(line + "\n" for line in found), False)
 
-	def __sshd(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __sshd(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if len(words) != 4 or words[1:3] != ("-T", "-C") or not re.fullmatch(r"user=[a-z][a-z0-9_-]*,host=localhost,addr=127\.0\.0\.1", words[3]):
 			return None
-		if not root or self.sshd_exit != 0:
+		if actor != "root" or self.sshd_exit != 0:
 			return self.__done(self.sshd_exit or 255, "sshd: no hostkeys available -- exiting.\n", False)
 		output = self.fixtures["sshd-T"].output
 		if self.key_files is not None:
 			output = re.sub(r"(?m)^authorizedkeysfile .*$", f"authorizedkeysfile {self.key_files}", output)
 		return self.__done(0, output, False)
 
-	def __getenforce(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __getenforce(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if words != ("getenforce",):
 			return None
 		if self.selinux_mode is None:
@@ -334,7 +376,7 @@ class SimulatedUsersHost:
 
 	# region Changes
 
-	def __sh(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __sh(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if len(words) < 4 or words[1] != "-c" or words[3] != "transitus-sh":
 			return None
 		script, args = words[2], words[4:]
@@ -343,72 +385,80 @@ class SimulatedUsersHost:
 		if script == 'command -v "$1"':
 			return self.__done(0 if args == ("restorecon",) and self.restorecon_present else 1, "/usr/sbin/restorecon\n" if self.restorecon_present else "", False)
 		if script == APPEND_SCRIPT:
-			return self.__append(args, root)
+			return self.__append(args, actor)
+		if script == BACKUP_SCRIPT:
+			return self.__backup(args, actor)
 		if script == REPLACE_SCRIPT:
-			return self.__replace(args, root)
+			return self.__replace(args, actor)
 		return None
 
-	def __append(self, args: tuple[str, ...], root: bool) -> Answer:
+	def __append(self, args: tuple[str, ...], actor: str) -> Answer:
 		line, path = args
 		self.mutations.append(("append", path))
 		found = self.files.get(path)
-		if not root or found is None or self.append_exit:
+		if found is None or not self.__may_write(actor, path) or self.append_exit:
 			return self.__done(self.append_exit or 1, "transitus-sh: Permission denied\n", True)
 		found.content += ("" if found.content == "" or found.content.endswith("\n") else "\n") + line + "\n"
 		return self.__done(0, "", True)
 
-	def __replace(self, args: tuple[str, ...], root: bool) -> Answer:
-		line, path, new = args
+	def __backup(self, args: tuple[str, ...], actor: str) -> Answer:
+		path, backup = args
+		if backup in self.files or backup in self.dirs or backup in self.links:
+			return self.__done(1, f"{backup} already exists\n", True)
+		if path not in self.files or not self.__may_create(actor, backup):
+			return self.__done(1, "cp: Permission denied\n", True)
+		self.mutations.append(("backup", backup))
+		source = self.files[path]
+		self.files[backup] = HostFile(source.content, source.mode, actor, self.primary(actor), source.context)
+		return self.__done(0, "", True)
+
+	def __replace(self, args: tuple[str, ...], actor: str) -> Answer:
+		line, path = args
 		self.mutations.append(("replace", path))
 		found = self.files.get(path)
-		if not root or found is None or new != path + NEW_SUFFIX:
+		if found is None or not self.__may_create(actor, path):
 			return self.__done(1, "", True)
 		found.content = "".join(kept + "\n" for kept in found.content.splitlines() if kept != line)
 		return self.__done(0, "", True)
 
-	def __install(self, words: tuple[str, ...], root: bool) -> Answer | None:
-		if not root:
-			return self.__done(1, "install: Permission denied\n", True)
-		if words[:3] == ("install", "-d", "-m") and len(words) == 9 and words[4:5] == ("-o",):
-			path = words[8]
+	def __install(self, words: tuple[str, ...], actor: str) -> Answer | None:
+		if words[:3] == ("install", "-d", "-m") and len(words) == 5:
+			path = words[4]
+			if not self.__may_create(actor, path):
+				return self.__done(1, "install: Permission denied\n", True)
 			self.mutations.append(("install-dir", path))
-			self.dirs[path] = HostDir(words[3], words[5], words[7])
+			self.dirs[path] = HostDir(words[3], actor, self.primary(actor))
 			return self.__done(0, "", True)
-		if words[:2] == ("install", "-m") and len(words) == 9 and words[7] == "/dev/null":
-			self.mutations.append(("install-file", words[8]))
-			self.files[words[8]] = HostFile("", words[2], words[4], words[6])
+		if words[:2] == ("install", "-m") and len(words) == 5 and words[3] == "/dev/null":
+			path = words[4]
+			if not self.__may_create(actor, path):
+				return self.__done(1, "install: Permission denied\n", True)
+			self.mutations.append(("install-file", path))
+			self.files[path] = HostFile("", words[2], actor, self.primary(actor))
 			return self.__done(0, "", True)
 		return None
 
-	def __chmod(self, words: tuple[str, ...], root: bool) -> Answer | None:
+	def __chmod(self, words: tuple[str, ...], actor: str) -> Answer | None:
 		if len(words) != 3 or words[2] not in self.files:
 			return None
+		if not self.__may_write(actor, words[2]):
+			return self.__done(1, "chmod: Operation not permitted\n", True)
 		self.mutations.append(("chmod", words[2]))
 		self.files[words[2]].mode = words[1]
 		return self.__done(0, "", True)
 
-	def __restorecon(self, words: tuple[str, ...], root: bool) -> Answer | None:
-		if len(words) != 3 or words[1] != "-R":
+	def __restorecon(self, words: tuple[str, ...], actor: str) -> Answer | None:
+		if len(words) != 4 or words[1] != "--" or actor != "root":
 			return None
-		self.mutations.append(("restorecon", words[2]))
-		for path, folder in self.dirs.items():
-			if path == words[2]:
-				folder.context = SSH_ENVIRONMENT
-		for path, found in self.files.items():
-			if path.startswith(words[2] + "/"):
-				found.context = SSH_ENVIRONMENT
+		for path in words[2:]:
+			self.mutations.append(("restorecon", path))
+			entry = self.dirs.get(path) or self.files.get(path)
+			if entry is not None:
+				entry.context = SSH_ENVIRONMENT
 		return self.__done(0, "", True)
 
-	def __cp(self, words: tuple[str, ...], root: bool) -> Answer | None:
-		if len(words) != 4 or words[1] != "-p" or words[2] not in self.files:
-			return None
-		self.mutations.append(("backup", words[3]))
-		source = self.files[words[2]]
-		self.files[words[3]] = HostFile(source.content, source.mode, source.owner, source.group, source.context)
-		return self.__done(0, "", True)
-
-	def __usermod(self, words: tuple[str, ...], root: bool) -> Answer | None:
-		if not root:
+	def __usermod(self, words: tuple[str, ...], actor: str) -> Answer | None:
+		if actor != "root":
 			return self.__done(1, "usermod: Permission denied.\n", True)
 		if len(words) == 3 and words[1] in ("-L", "-U") and words[2] in self.passwd:
 			self.mutations.append(("lock" if words[1] == "-L" else "unlock", words[2]))
@@ -490,6 +540,9 @@ class HostRun:
 
 	@staticmethod
 	def step(display: str) -> str:
+		display = AS_USER.sub("", display, count=1)
+		if BACKUP_SCRIPT in display:
+			return "cp"
 		if display.startswith("install -d"):
 			return "install-dir"
 		if display.startswith("install -m"):

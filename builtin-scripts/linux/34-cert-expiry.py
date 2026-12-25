@@ -55,7 +55,7 @@ from typing import ClassVar
 
 # Local packages
 from transitus_sysadmin import (
-	BatchRead,
+	BatchedReads,
 	Command,
 	CommandResult,
 	ParamSpec,
@@ -303,39 +303,6 @@ class CertificateReport(SectionReport):
 		finding = certificate.finding(self.key)
 		if finding is not None:
 			self.findings.append(finding)
-
-
-class BatchedReads:
-	"""Read-only commands in as few round trips as the command line limit allows: the parts go into batches of about `LINE_BYTES` of words."""
-
-	LINE_BYTES = 1300
-
-	@classmethod
-	def run(cls, ctx: TaskContext, parts: Sequence[tuple[str, Command]], *, needs_root: bool) -> dict[str, CommandResult | None]:
-		"""The result of every part by name; None for a part the batch never reached."""
-		chunks = cls.chunks(parts)
-		results: dict[str, CommandResult | None] = {}
-		for number, chunk in enumerate(chunks, start=1):
-			ctx.progress(number / len(chunks), f"Reading (batch {number} of {len(chunks)})")
-			batch = BatchRead(needs_root=needs_root)
-			for name, command in chunk:
-				batch.add(name, command)
-			output = batch.run(ctx)
-			results.update({name: output.get(name) for name, _ in chunk})
-		return results
-
-	@classmethod
-	def chunks(cls, parts: Sequence[tuple[str, Command]]) -> list[list[tuple[str, Command]]]:
-		chunks: list[list[tuple[str, Command]]] = []
-		size = 0
-		for name, command in parts:
-			weight = sum(len(word) + 3 for word in command.words) + len(name) + 8
-			if not chunks or size + weight > cls.LINE_BYTES:
-				chunks.append([])
-				size = 0
-			chunks[-1].append((name, command))
-			size += weight
-		return chunks
 
 
 class FilesSection(Section[Settings, CertificateReport]):

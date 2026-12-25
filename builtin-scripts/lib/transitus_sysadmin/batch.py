@@ -7,13 +7,16 @@ the host probe reads the host in one go."""
 import re
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Protocol, Self
+from typing import TYPE_CHECKING, Protocol, Self
 
 # Local packages
 from .command import MAX_OUTPUT_BYTES, MAX_TIMEOUT_S, READ_TIMEOUT_S, Command
 from .errors import StepFailedError, ValidationError
 from .protocols import CommandResult
 from .validators import TerminalText
+
+if TYPE_CHECKING:
+	from .task import TaskContext
 
 # endregion
 
@@ -185,6 +188,46 @@ class BatchRead:
 		if parts is None:
 			return None
 		return ", ".join(Command(words, mutates=False).head for _, words in parts)
+
+
+class BatchedReads:
+	"""Read-only commands in as few round trips as the command line limit allows: the parts go into batches of about `LINE_BYTES` of words."""
+
+	LINE_BYTES = 1300
+
+	@classmethod
+	def run(cls, ctx: "TaskContext", parts: Sequence[tuple[str, Command]], *, needs_root: bool) -> dict[str, CommandResult | None]:
+		"""The result of every part by name; None for a part the batch never reached."""
+		return cls.run_groups(ctx, [parts], needs_root=needs_root)
+
+	@classmethod
+	def run_groups(cls, ctx: "TaskContext", groups: Sequence[Sequence[tuple[str, Command]]], *, needs_root: bool, progress: bool = True) -> dict[str, CommandResult | None]:
+		"""Like `run`, but no batch holds parts of two groups. A program in a batch can print section markers, so parts that run as a user
+		who is not trusted get their own group: what they print is then read for their own names only."""
+		chunks = [chunk for group in groups for chunk in cls.chunks(group)]
+		results: dict[str, CommandResult | None] = {}
+		for number, chunk in enumerate(chunks, start=1):
+			if progress:
+				ctx.progress(number / len(chunks), f"Reading (batch {number} of {len(chunks)})")
+			batch = BatchRead(needs_root=needs_root)
+			for name, command in chunk:
+				batch.add(name, command)
+			output = batch.run(ctx)
+			results.update({name: output.get(name) for name, _ in chunk})
+		return results
+
+	@classmethod
+	def chunks(cls, parts: Sequence[tuple[str, Command]]) -> list[list[tuple[str, Command]]]:
+		chunks: list[list[tuple[str, Command]]] = []
+		size = 0
+		for name, command in parts:
+			weight = sum(len(word) + 3 for word in command.words) + len(name) + 8
+			if not chunks or size + weight > cls.LINE_BYTES:
+				chunks.append([])
+				size = 0
+			chunks[-1].append((name, command))
+			size += weight
+		return chunks
 
 
 class ToolCheck:

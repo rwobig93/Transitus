@@ -127,10 +127,10 @@ class AddKeyTests(UsersCase):
 		run = self.answered(host, "action=add", "user=carol", f"public_key={EC1}")
 		self.assertEqual(run.code, ExitCode.OK, run.text)
 		self.assertEqual(run.steps(), ["install-dir", "install-file", "append", "chmod", "restorecon"])
-		self.assertEqual(run.changes()[0], "install -d -m 700 -o carol -g carol /home/carol/.ssh")
-		self.assertEqual(run.changes()[1], "install -m 600 -o carol -g carol /dev/null /home/carol/.ssh/authorized_keys")
-		self.assertEqual(run.changes()[3], "chmod 600 /home/carol/.ssh/authorized_keys")
-		self.assertEqual(run.changes()[4], "restorecon -R /home/carol/.ssh")
+		self.assertEqual(run.changes()[0], "setsid -w runuser -u carol -- install -d -m 700 /home/carol/.ssh")
+		self.assertEqual(run.changes()[1], "setsid -w runuser -u carol -- install -m 600 /dev/null /home/carol/.ssh/authorized_keys")
+		self.assertEqual(run.changes()[3], "setsid -w runuser -u carol -- chmod 600 /home/carol/.ssh/authorized_keys")
+		self.assertEqual(run.changes()[4], "restorecon -- /home/carol/.ssh /home/carol/.ssh/authorized_keys")
 		made = host.files["/home/carol/.ssh/authorized_keys"]
 		self.assertEqual((made.content, made.mode, made.owner, made.group), (EC1 + "\n", "600", "carol", "carol"))
 		self.assertEqual((host.dirs["/home/carol/.ssh"].mode, host.dirs["/home/carol/.ssh"].owner), ("700", "carol"))
@@ -141,12 +141,12 @@ class AddKeyTests(UsersCase):
 		self.assertFalse(confirm.danger)
 		run.assert_clean()
 
-	def test_the_primary_group_of_suse_is_used_for_a_new_folder(self) -> None:
+	def test_a_new_folder_gets_the_primary_group_of_its_user_on_suse(self) -> None:
 		host = self.host("sles15")
 		run = self.answered(host, "action=add", "user=carol", f"public_key={EC1}")
 		self.assertEqual(run.code, ExitCode.OK, run.text)
-		self.assertEqual(run.changes()[0], "install -d -m 700 -o carol -g users /home/carol/.ssh")
 		self.assertEqual(run.steps(), ["install-dir", "install-file", "append", "chmod"])
+		self.assertEqual(host.dirs["/home/carol/.ssh"].group, "users")
 
 	def test_an_add_to_an_existing_file_only_appends_and_keeps_owner_mode_and_context(self) -> None:
 		for distro in DISTROS:
@@ -162,7 +162,7 @@ class AddKeyTests(UsersCase):
 				self.assertEqual(found.content, ED1 + "\n" + ED2 + "\n" + ED3 + "\n")
 				self.assertEqual((found.mode, found.owner, found.group), ("640", "alice", host.primary("alice")))
 				self.assertEqual((host.dirs["/home/alice/.ssh"].mode, host.dirs["/home/alice/.ssh"].owner), ("750", "alice"))
-				self.assertFalse([display for display in run.changes() if display.startswith(("install", "chmod", "chown"))])
+				self.assertEqual([step for step in run.steps() if step in ("install-dir", "install-file", "chmod", "chown")], [])
 				run.assert_clean()
 
 	def test_a_duplicate_add_is_a_no_op(self) -> None:
@@ -172,7 +172,7 @@ class AddKeyTests(UsersCase):
 		self.assertEqual(run.changes(), [])
 		self.assertEqual(run.steps(), [])
 		self.assertEqual(run.ui.prompts, [])
-		self.assertTrue([display for display in run.displays() if display.startswith("grep -qxF -- ")])
+		self.assertTrue([display for display in run.displays() if display.startswith("setsid -w runuser -u alice -- grep -qxF -- ")])
 		self.assertIn("nothing to do", run.text)
 		self.assertIn("already done", run.text)
 		self.assertEqual(host.keys_of("alice"), ED1 + "\n" + ED2 + "\n")
@@ -256,7 +256,7 @@ class AddKeyTests(UsersCase):
 				run = self.answered(host, "action=add", "user=alice", f"public_key={ED3}")
 				self.assertEqual(run.code, ExitCode.OK, run.text)
 				issued = [display for display in run.changes() if display.startswith("restorecon")]
-				self.assertEqual(issued, ["restorecon -R /home/alice/.ssh"] if label == "enforcing" else [], label)
+				self.assertEqual(issued, ["restorecon -- /home/alice/.ssh /home/alice/.ssh/authorized_keys"] if label == "enforcing" else [], label)
 
 	def test_the_dry_run_is_pure_and_shows_the_fingerprint_and_commands(self) -> None:
 		host = self.host()
@@ -266,7 +266,7 @@ class AddKeyTests(UsersCase):
 		self.assertEqual(run.ui.prompts, [])
 		self.assertIn("dry run only, nothing was changed", run.text)
 		self.assertIn(f"Key to add: {EC1_DIGEST} ECDSA 256 bits carol@phone", run.text)
-		self.assertIn("install -d -m 700 -o carol -g carol /home/carol/.ssh", run.text)
+		self.assertIn("setsid -w runuser -u carol -- install -d -m 700 /home/carol/.ssh", run.text)
 		self.assertNotIn("/home/carol/.ssh/authorized_keys", "\n".join(host.files))
 		run.assert_clean()
 
@@ -300,7 +300,7 @@ class AddKeyTests(UsersCase):
 		run = self.answered(host, "action=add", "user=root", f"public_key={ED3}")
 		self.assertEqual(run.code, ExitCode.OK, run.text)
 		self.assertEqual(host.files["/root/.ssh/authorized_keys"].content, ED3 + "\n")
-		self.assertEqual(run.changes()[0], "install -d -m 700 -o root -g root /root/.ssh")
+		self.assertEqual(run.changes()[0], "setsid -w runuser -u root -- install -d -m 700 /root/.ssh")
 
 
 class RefusalTests(UsersCase):
@@ -368,13 +368,14 @@ class RefusalTests(UsersCase):
 		self.assertEqual(run.code, ExitCode.REFUSED, run.text)
 		self.assertIn("does not exist", run.text)
 
-	def test_a_symlinked_ssh_folder_or_key_file_is_refused_because_root_would_write_through_it(self) -> None:
+	def test_a_symlinked_ssh_folder_or_key_file_is_refused_as_not_a_plain_path(self) -> None:
 		for link, target in (("/home/alice/.ssh", "/etc"), ("/home/alice/.ssh/authorized_keys", "/etc/passwd")):
 			with self.subTest(link=link):
 				host = self.host()
 				host.links[link] = target
 				run = self.answered(host, "action=add", "user=alice", f"public_key={ED3}")
 				self.assertEqual(run.code, ExitCode.REFUSED, run.text)
+				self.assertIn("it is not a plain path inside the home", run.text)
 				self.assertEqual(run.changes(), [])
 
 	def test_a_symlinked_home_that_stays_consistent_is_accepted(self) -> None:
@@ -407,7 +408,10 @@ class RemoveKeyTests(UsersCase):
 		code = run.run("action=remove", "user=alice")
 		self.assertEqual(code, ExitCode.OK, run.text)
 		self.assertEqual(run.steps(), ["cp", "replace"])
-		self.assertEqual(run.changes()[0], f"cp -p /home/alice/.ssh/authorized_keys /home/alice/.ssh/authorized_keys.transitus-bak-{STAMP}")
+		file = "/home/alice/.ssh/authorized_keys"
+		self.assertTrue(run.changes()[0].startswith("setsid -w runuser -u alice -- sh -c "), run.changes()[0])
+		self.assertTrue(run.changes()[0].endswith(f"transitus-sh {file} {file}.transitus-bak-{STAMP}"), run.changes()[0])
+		self.assertIn(f"sudo runuser -u alice -- cp -p {file}.transitus-bak-{STAMP} {file}", run.text)
 		found = host.files["/home/alice/.ssh/authorized_keys"]
 		self.assertEqual(found.content, ED1 + "\n")
 		self.assertEqual((found.mode, found.owner, found.group), ("640", "alice", "alice"))
@@ -574,6 +578,75 @@ class RemoveKeyTests(UsersCase):
 		self.assertEqual(run.changes(), [])
 		run.log.assert_nothing_applied_after_decline()
 		self.assertEqual(host.mutations, [])
+
+
+class TargetUserTests(UsersCase):
+	KEY_FILE = "/home/alice/.ssh/authorized_keys"
+
+	def test_every_command_below_a_home_runs_as_that_user(self) -> None:
+		for distro in DISTROS:
+			runs = (
+				("carol", self.answered(self.host(distro), "action=add", "user=carol", f"public_key={EC1}")),
+				("alice", self.answered(self.host(distro), "action=add", "user=alice", f"public_key={ED3}")),
+				("root", self.answered(self.host(distro), "action=add", "user=root", f"public_key={ED3}")),
+				("alice", self.answered(self.host(distro), "action=remove", "user=alice", f"public_key={ED1}", login="carol")),
+			)
+			for user, run in runs:
+				with self.subTest(distro=distro, user=user):
+					self.assertEqual(run.code, ExitCode.OK, run.text)
+					below = [display for display in run.displays() if "/home/" in display or "/root/" in display]
+					self.assertGreater(len(below), 5, run.displays())
+					for display in below:
+						if not display.startswith("restorecon -- "):
+							self.assertTrue(display.startswith(f"setsid -w runuser -u {user} -- "), display)
+
+	def test_a_planted_temporary_or_backup_link_is_not_written_as_root(self) -> None:
+		host = self.host()
+		for name in (".transitus-new", f".transitus-bak-{STAMP}0"):
+			host.links[self.KEY_FILE + name] = "/etc/e2e-target"
+		run = self.answered(host, "action=remove", "user=alice", f"public_key={ED1}", login="carol")
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		self.assertEqual(run.steps(), ["cp", "replace"])
+		for change in run.changes():
+			self.assertTrue(change.startswith("setsid -w runuser -u alice -- "), change)
+			self.assertNotIn(f"{self.KEY_FILE}.transitus-new ", change + " ")
+
+	def test_removal_refuses_an_existing_backup_name(self) -> None:
+		host = self.host()
+		host.links[f"{self.KEY_FILE}.transitus-bak-{STAMP}"] = "/etc/e2e-target"
+		run = self.answered(host, "action=remove", "user=alice", f"public_key={ED1}", login="carol")
+		self.assertEqual(run.code, ExitCode.FAILED, run.text)
+		self.assertIn("already exists", run.text)
+		self.assertEqual(run.steps(), ["cp"])
+		self.assertEqual(host.keys_of("alice"), ED1 + "\n" + ED2 + "\n")
+
+	def test_a_user_who_cannot_run_commands_is_refused_before_any_file_test(self) -> None:
+		for argv in (("action=add", "user=alice", f"public_key={ED3}"), ("action=remove", "user=alice")):
+			with self.subTest(action=argv[0]):
+				host = self.host()
+				host.blocked_users.add("alice")
+				run = self.run_with(host, *argv, login="carol")
+				self.assertEqual(run.code, ExitCode.REFUSED, run.text)
+				self.assertIn("cannot run commands as `alice` on this host (runuser and setsid from util-linux are needed)", run.text)
+				self.assertFalse([display for display in run.displays() if "/home/" in display])
+				self.assertEqual(run.changes(), [])
+
+	def test_a_path_the_user_cannot_write_fails_the_step_and_never_falls_back_to_root(self) -> None:
+		cases = (
+			("action=add", "alice", self.KEY_FILE),
+			("action=add", "carol", "/home/carol"),
+			("action=remove", "alice", self.KEY_FILE),
+			("action=remove", "alice", "/home/alice/.ssh"),
+		)
+		for action, user, path in cases:
+			with self.subTest(action=action, path=path):
+				host = self.host()
+				host.unwritable.add(path)
+				run = self.answered(host, action, f"user={user}", f"public_key={ED3 if action == 'action=add' else ED1}", login="root")
+				self.assertEqual(run.code, ExitCode.FAILED, run.text)
+				self.assertIn(f"{path} is not writable by {user}; edit it by hand", run.text)
+				self.assertEqual(run.changes(), [])
+				self.assertEqual(host.mutations, [])
 
 
 class ResultTests(UsersCase):

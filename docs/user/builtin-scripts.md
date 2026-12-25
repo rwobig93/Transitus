@@ -219,6 +219,12 @@ transitus-cli run-script builtin:linux/12-users-list.py --tab "web01"
 transitus-cli run-script builtin:linux/13-user-ssh-keys.py --tab "web01" --arg action=add --arg user=carol --arg "public_key=ssh-ed25519 AAAA... carol@laptop"
 ```
 
+- Everything below the home folder is read and written as the target user, never as root, so a link the user planted reaches only what that user can reach anyway. Accounts with a `nologin` shell and locked accounts work too
+- The host needs `runuser` and `setsid` from util-linux. Without them the script refuses before it looks at any file
+- A `.ssh` folder or `authorized_keys` that the user cannot write (owned by root, or immutable) is not changed: the step fails and names the file to edit by hand
+- To undo a removal, copy the backup back as the user with the command in the plan, `sudo runuser -u <user> -- cp -p <backup> <file>`. Do not use a plain root `cp`, the user can change the backup
+- A copy of an earlier version of this script in your own library still works with root rights inside the home folder, and its check after the change now fails. Delete it, or use **Copy to my library** again and redo your changes
+
 ### 14-user-account
 
 | Parameter | Label | Default | Accepted |

@@ -12,11 +12,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 # Local packages
-from .batch import BatchOutput, BatchRead
+from .batch import BatchedReads
 from .command import READ_TIMEOUT_S, Command
 from .errors import RefusedError, StepFailedError, ValidationError
 from .output import tail
 from .plan import Plan, Step
+from .protocols import CommandResult
 from .task import TaskContext
 from .validators import TerminalText, ValidatorKind, Validators
 
@@ -42,8 +43,8 @@ FIRST_HUMAN_UID = 1000
 NOBODY_UID = 65534
 ROOT = "root"
 ROOT_HOME = "/root"
-# Homes are accepted only under /home or at /root: the key files are written as root, so a home elsewhere (a symlink, an unusual passwd entry
-# such as /var/backups) is never trusted; `HostReader.stays_inside_home` then checks the real paths of the folders that exist.
+# Homes are accepted only under /home or at /root: a home elsewhere (an unusual passwd entry such as /var/backups) is not managed. Everything
+# below a home is read and written as its user; `HostReader.stays_inside_home` then checks the real paths of the folders that exist.
 HOME_PREFIX = "/home/"
 NO_LOGIN_SHELLS = ("nologin", "false")
 # `passwd -S` prints `<user> <flag> ...`: L (Debian, RHEL) or LK (SUSE) is a locked password.
@@ -54,6 +55,7 @@ KEY_FILE = "authorized_keys"
 # What `sshd -T` prints for `authorizedkeysfile` when nothing was changed: the file this script edits, with or without the old `authorized_keys2`.
 DEFAULT_KEY_FILES = (frozenset({f"{SSH_DIR}/{KEY_FILE}"}), frozenset({f"{SSH_DIR}/{KEY_FILE}", f"{SSH_DIR}/{KEY_FILE}2"}))
 SHOWN_KEYS = 40
+UNREADABLE_NOTE = "could not read as user"
 
 # endregion
 
@@ -67,6 +69,7 @@ __all__ = [
 	"ROOT",
 	"ROOT_HOME",
 	"SSH_DIR",
+	"UNREADABLE_NOTE",
 	"Account",
 	"AccountState",
 	"Fingerprint",
@@ -226,6 +229,8 @@ class AccountState:
 	fingerprints: list[Fingerprint] = field(default_factory=list)
 	key_note: str = ""
 	key_setting: "KeyFileSetting | None" = None
+	# False when no command could be run as the user: `home_exists`, `ssh_dir` and `key_file` then say nothing.
+	readable: bool = True
 
 	@property
 	def lock_text(self) -> str:
@@ -269,7 +274,8 @@ class KeyLine:
 
 
 class HostReader:
-	"""The read-only commands of the script. Files under the home directories are read as root."""
+	"""The read-only commands of the script. Files under the home directories are read as their user, never as root: the user controls what is
+	there, so a link planted there reaches only what that user can reach anyway."""
 
 	def __init__(self, ctx: TaskContext) -> None:
 		self.__ctx = ctx
@@ -299,29 +305,47 @@ class HostReader:
 	def state(self, account: Account, *, files: bool, key_actions: bool = False, sshd: bool = False) -> AccountState:
 		return self.states([account], files=files, key_actions=key_actions, sshd=sshd)[0]
 
+	def runs_as(self, account: Account) -> bool:
+		"""Whether this host can run a command as the user. Checked first, so a failing `runuser` is never read as a missing file."""
+		return self.__ctx.run(self.__true_command(account)).ok
+
 	def states(self, accounts: Sequence[Account], *, files: bool, key_actions: bool = False, sshd: bool = False) -> list[AccountState]:
-		"""The state of every account from two batched reads, one with root (lock state, key files, `sshd -T` when asked) and one without
-		(groups), however many accounts there are."""
-		privileged = BatchRead(needs_root=True)
-		plain = BatchRead()
-		for index, account in enumerate(accounts):
-			privileged.add(f"pw{index}", Command.argv("passwd", "-S", account.name, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
-			plain.add(f"grp{index}", Command.argv("id", "-nG", account.name, mutates=False, timeout_s=READ_TIMEOUT_S))
-			if key_actions:
-				plain.add(f"pri{index}", Command.argv("id", "-gn", account.name, mutates=False, timeout_s=READ_TIMEOUT_S))
-			if sshd:
-				privileged.add(f"sshd{index}", self.__sshd_command(account.name))
-			if files and account.home_problem is None:
-				for part, flag, path in (("home", "-d", account.home), ("ssh", "-d", account.ssh_dir), ("keys", "-f", account.key_file)):
-					privileged.add(f"{part}{index}", Command.argv("test", flag, path, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
-				privileged.add(f"print{index}", Command.argv("ssh-keygen", "-lf", account.key_file, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+		"""The state of every account from batched reads: with root (lock state, `sshd -T` when asked), without (groups), and one group per
+		account for its key files, run as that user."""
 		if not accounts:
 			return []
-		root_reads = privileged.run(self.__ctx)
-		plain_reads = plain.run(self.__ctx)
+		privileged: list[tuple[str, Command]] = []
+		plain: list[tuple[str, Command]] = []
+		homes: list[list[tuple[str, Command]]] = []
+		for index, account in enumerate(accounts):
+			privileged.append((f"pw{index}", Command.argv("passwd", "-S", account.name, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S)))
+			plain.append((f"grp{index}", Command.argv("id", "-nG", account.name, mutates=False, timeout_s=READ_TIMEOUT_S)))
+			if key_actions:
+				plain.append((f"pri{index}", Command.argv("id", "-gn", account.name, mutates=False, timeout_s=READ_TIMEOUT_S)))
+			if sshd:
+				privileged.append((f"sshd{index}", self.__sshd_command(account.name)))
+			if files and account.home_problem is None:
+				parts = [(f"run{index}", self.__true_command(account))]
+				for part, flag, path in (("home", "-d", account.home), ("ssh", "-d", account.ssh_dir), ("keys", "-f", account.key_file)):
+					parts.append((f"{part}{index}", Command.argv("test", flag, path, mutates=False, timeout_s=READ_TIMEOUT_S).as_user(account.name)))
+				parts.append((f"print{index}", self.__keygen_command(account, account.key_file)))
+				homes.append(parts)
+		many = len(accounts) > 1
+		root_reads = BatchedReads.run_groups(self.__ctx, [privileged, *homes], needs_root=True, progress=many)
+		plain_reads = BatchedReads.run_groups(self.__ctx, [plain], needs_root=False, progress=many)
 		return [self.__state(account, index, root_reads, plain_reads, files=files, key_actions=key_actions, sshd=sshd) for index, account in enumerate(accounts)]
 
-	def __state(self, account: Account, index: int, root_reads: BatchOutput, plain_reads: BatchOutput, *, files: bool, key_actions: bool, sshd: bool) -> AccountState:
+	def __state(
+		self,
+		account: Account,
+		index: int,
+		root_reads: dict[str, CommandResult | None],
+		plain_reads: dict[str, CommandResult | None],
+		*,
+		files: bool,
+		key_actions: bool,
+		sshd: bool,
+	) -> AccountState:
 		state = AccountState(account)
 		locked = root_reads.get(f"pw{index}")
 		fields = locked.output.split() if locked is not None else []
@@ -336,6 +360,11 @@ class HostReader:
 			setting = root_reads.get(f"sshd{index}")
 			state.key_setting = KeyFileSetting.parse(setting.output) if setting is not None and setting.ok else None
 		if files and account.home_problem is None:
+			ran = root_reads.get(f"run{index}")
+			if ran is None or not ran.ok:
+				state.readable = False
+				state.key_note = UNREADABLE_NOTE
+				return state
 			state.home_exists = self.__exists(root_reads, f"home{index}", "-d", account.home)
 			state.ssh_dir = state.home_exists and self.__exists(root_reads, f"ssh{index}", "-d", account.ssh_dir)
 			state.key_file = state.ssh_dir and self.__exists(root_reads, f"keys{index}", "-f", account.key_file)
@@ -348,19 +377,27 @@ class HostReader:
 		return state
 
 	@staticmethod
+	def __true_command(account: Account) -> Command:
+		return Command.argv("true", mutates=False, timeout_s=READ_TIMEOUT_S).as_user(account.name)
+
+	@staticmethod
+	def __keygen_command(account: Account, path: str) -> Command:
+		return Command.argv("ssh-keygen", "-lf", path, mutates=False, timeout_s=READ_TIMEOUT_S).as_user(account.name)
+
+	@staticmethod
 	def __sshd_command(name: str) -> Command:
 		return Command.argv("sshd", "-T", "-C", f"user={name},host=localhost,addr=127.0.0.1", mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S)
 
-	def fingerprints(self, path: str) -> tuple[list[Fingerprint], str]:
+	def fingerprints(self, account: Account, path: str) -> tuple[list[Fingerprint], str]:
 		"""The fingerprints of the keys in `path` and a note when ssh-keygen could not read it (an empty file has none)."""
-		result = self.__ctx.run(Command.argv("ssh-keygen", "-lf", path, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+		result = self.__ctx.run(self.__keygen_command(account, path))
 		if result.ok:
 			return Fingerprint.parse_all(result.output), ""
 		return [], f"ssh-keygen could not read the file: {tail(result.output, 1, 300)}"
 
 	def key_lines(self, account: Account, state: AccountState) -> list[KeyLine]:
 		"""The key lines of the account's file paired with their fingerprints; refused when the two cannot be paired one to one."""
-		result = self.__ctx.run(Command.argv("cat", account.key_file, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+		result = self.__ctx.run(Command.argv("cat", account.key_file, mutates=False, timeout_s=READ_TIMEOUT_S).as_user(account.name))
 		if not result.ok:
 			raise StepFailedError(f"reading {account.key_file} failed (exit {result.exit_code}): {tail(result.output, 2, 300)}")
 		numbered = [(number, line) for number, line in enumerate(result.output.splitlines(), 1) if line.strip() and not line.lstrip().startswith("#")]
@@ -395,27 +432,27 @@ class HostReader:
 		return stamp
 
 	def stays_inside_home(self, account: Account, state: AccountState) -> str | None:
-		"""Why root must not write under this home, or None. A `.ssh` folder or key file whose real path is outside the home is a symlink the
-		user could aim at a system file."""
-		home = self.__real(account.home)
+		"""Why the key files are not managed, or None. A `.ssh` folder or key file whose real path differs from its plain path is a symlink,
+		which this script does not follow."""
+		home = self.__real(account, account.home)
 		if home is None:
 			return f"the real path of {account.home} cannot be read"
 		if not state.ssh_dir:
 			return None
-		ssh_dir = self.__real(account.ssh_dir)
+		ssh_dir = self.__real(account, account.ssh_dir)
 		if ssh_dir != f"{home}/{SSH_DIR}":
 			return f"{account.ssh_dir} is not a plain folder inside the home directory (it resolves to {TerminalText.preview(ssh_dir or '?')})"
-		if state.key_file and self.__real(account.key_file) != f"{ssh_dir}/{KEY_FILE}":
+		if state.key_file and self.__real(account, account.key_file) != f"{ssh_dir}/{KEY_FILE}":
 			return f"{account.key_file} is a symlink or leaves the .ssh folder"
 		return None
 
-	def __real(self, path: str) -> str | None:
-		result = self.__ctx.run(Command.argv("readlink", "-f", "--", path, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+	def __real(self, account: Account, path: str) -> str | None:
+		result = self.__ctx.run(Command.argv("readlink", "-f", "--", path, mutates=False, timeout_s=READ_TIMEOUT_S).as_user(account.name))
 		lines = [line.strip() for line in result.output.splitlines() if line.strip()]
 		return lines[-1] if result.ok and lines else None
 
 	@staticmethod
-	def __exists(reads: BatchOutput, name: str, flag: str, path: str) -> bool:
+	def __exists(reads: dict[str, CommandResult | None], name: str, flag: str, path: str) -> bool:
 		result = reads.get(name)
 		if result is None:
 			raise StepFailedError(f"`test {flag}` on {path} did not run: the batched read stopped before it")

@@ -127,8 +127,10 @@ class UsersLane(Lane):
 	packages = ("core", "ssh")
 
 	USER = "alice"
+	NOLOGIN_USER = "e2e-nologin"
 
 	def run(self, ctx: LaneContext) -> None:
+		self.__planted_link(ctx)
 		ctx.sh(f"useradd -m -s /bin/sh {self.USER} && echo '{self.USER}:E2e-pass-1' | chpasswd && ssh-keygen -q -t ed25519 -N '' -C e2e-key -f /tmp/e2e_key")
 		key = ctx.sh("cat /tmp/e2e_key.pub").strip()
 		home = f"/home/{self.USER}"
@@ -163,6 +165,22 @@ class UsersLane(Lane):
 		unlocked = ctx.run_script("user-account", ["action=unlock", f"user={self.USER}"])
 		ctx.expect_run(unlocked, "user-account unlock", outcome="applied")
 		ctx.expect(self.__status(ctx) == "P", f"passwd -S does not show the account unlocked ({self.__status(ctx)})")
+
+	def __planted_link(self, ctx: LaneContext) -> None:
+		"""Keys of a user with a `nologin` shell, who planted a link where an older script wrote its temporary file."""
+		user = self.NOLOGIN_USER
+		ctx.sh(f"useradd -m -s \"$(command -v nologin)\" {user} && ssh-keygen -q -t ed25519 -N '' -C e2e-nologin -f /tmp/e2e_nologin && echo untouched > /etc/e2e-target")
+		key = ctx.sh("cat /tmp/e2e_nologin.pub").strip()
+		keys = f"/home/{user}/.ssh/authorized_keys"
+		added = ctx.run_script("user-ssh-keys", ["action=add", f"user={user}", f"public_key={key}"])
+		ctx.expect_run(added, "user-ssh-keys add (nologin)", outcome="applied")
+		ctx.expect(ctx.sh(f"stat -c %U {keys}").strip() == user, "authorized_keys of the nologin user is not theirs")
+		ctx.sh(f"ln -s /etc/e2e-target {keys}.transitus-new")
+		removed = ctx.run_script("user-ssh-keys", ["action=remove", f"user={user}", f"public_key={key}"])
+		ctx.expect_run(removed, "user-ssh-keys remove (planted link)", outcome="applied")
+		ctx.expect(ctx.sh("cat /etc/e2e-target").strip() == "untouched", "the file behind the planted link was changed")
+		ctx.expect(ctx.sh("stat -c %U /etc/e2e-target").strip() == "root", "the owner of the file behind the planted link changed")
+		ctx.expect(ctx.sh(f"grep -cxF '{key}' {keys} || true").strip() == "0", "the key of the nologin user is still in authorized_keys")
 
 	@staticmethod
 	def __mode(ctx: LaneContext, path: str) -> str:

@@ -36,13 +36,15 @@
 vector, and nothing that changes the host runs before the plan is confirmed.
 
 Safety rules: a key is one well-formed line that starts with its key type (no options, no line breaks, never a private key); the login user of
-the tab never loses the last key; removing a key of the login user needs a typed confirmation because it may be the key in use; an existing `.ssh`
-folder and `authorized_keys` keep their owner, mode and SELinux context (only missing ones are created); a `.ssh` folder or key file that leaves
-the home directory (a symlink) is refused, because root writes there."""
+the tab never loses the last key; removing a key of the login user needs a typed confirmation because it may be the key in use. The user controls
+everything below the home directory, so every command there runs as that user (`runuser`), never as root; only `restorecon`, which labels by
+policy without recursing, runs as root. An existing `.ssh` folder and `authorized_keys` keep their mode and SELinux context (only missing ones are
+created); files the user cannot write are left alone, and a `.ssh` folder or key file that is a symlink is refused."""
 
 # region Imports
 
 # Python native packages
+import shlex
 import sys
 from collections.abc import Sequence
 
@@ -63,7 +65,6 @@ from transitus_sysadmin import (
 	Table,
 	TaskContext,
 	ValidatorKind,
-	Validators,
 	require_api,
 	tail,
 )
@@ -80,7 +81,6 @@ ADD = "add"
 REMOVE = "remove"
 ACTIONS = (ADD, REMOVE)
 BACKUP_INFIX = ".transitus-bak-"
-NEW_SUFFIX = ".transitus-new"
 
 # endregion
 
@@ -88,8 +88,22 @@ NEW_SUFFIX = ".transitus-new"
 # region Classes
 
 
-class AddKeyStep(Step):
-	"""Appends one public key line. A missing `.ssh` folder (700) and key file (600) are created for the user; existing ones are only appended to,
+class UserKeyStep(Step):
+	"""A step that changes files below a home directory, always as their user."""
+
+	@staticmethod
+	def require_writable(ctx: TaskContext, account: Account, *paths: str) -> None:
+		"""Fails the step with what to do when the user cannot write a path; root is never used instead."""
+		for path in paths:
+			result = ctx.run(Command.argv("test", "-w", path, mutates=False, timeout_s=READ_TIMEOUT_S).as_user(account.name))
+			if result.exit_code == 1:
+				raise StepFailedError(f"{path} is not writable by {account.name}; edit it by hand")
+			if not result.ok:
+				raise StepFailedError(f"`test -w` on {path} failed (exit {result.exit_code}): {tail(result.output, 2, 300)}")
+
+
+class AddKeyStep(UserKeyStep):
+	"""Appends one public key line. A missing `.ssh` folder (700) and key file (600) are created by the user; existing ones are only appended to,
 	so their owner, mode and SELinux context stay."""
 
 	title = "Add the public key to authorized_keys"
@@ -105,7 +119,8 @@ class AddKeyStep(Step):
 	def check(self, ctx: TaskContext) -> bool:
 		if not self.state.key_file:
 			return False
-		result = ctx.run(Command.argv("grep", "-qxF", "--", self.key.text, self.state.account.key_file, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+		account = self.state.account
+		result = ctx.run(Command.argv("grep", "-qxF", "--", self.key.text, account.key_file, mutates=False, timeout_s=READ_TIMEOUT_S).as_user(account.name))
 		if result.exit_code == 1:
 			return False
 		if not result.ok:
@@ -114,12 +129,11 @@ class AddKeyStep(Step):
 
 	def commands(self) -> list[Command]:
 		account = self.state.account
-		owner = ("-o", account.name, "-g", self.state.primary_group)
 		commands: list[Command] = []
 		if not self.state.ssh_dir:
-			commands.append(Command.argv("install", "-d", "-m", "700", *owner, account.ssh_dir, mutates=True, needs_root=True))
+			commands.append(Command.argv("install", "-d", "-m", "700", account.ssh_dir, mutates=True).as_user(account.name))
 		if not self.state.key_file:
-			commands.append(Command.argv("install", "-m", "600", *owner, "/dev/null", account.key_file, mutates=True, needs_root=True))
+			commands.append(Command.argv("install", "-m", "600", "/dev/null", account.key_file, mutates=True).as_user(account.name))
 		# Appends one line; a last line without a line break first gets one, so two keys never end up on one line.
 		commands.append(
 			Command.sh(
@@ -127,27 +141,30 @@ class AddKeyStep(Step):
 				self.key.text,
 				account.key_file,
 				mutates=True,
-				needs_root=True,
-			)
+			).as_user(account.name)
 		)
 		if not self.state.key_file:
-			commands.append(Command.argv("chmod", "600", account.key_file, mutates=True, needs_root=True))
+			commands.append(Command.argv("chmod", "600", account.key_file, mutates=True).as_user(account.name))
 		if self.selinux:
-			commands.append(Command.argv("restorecon", "-R", account.ssh_dir, mutates=True, needs_root=True))
+			commands.append(Command.argv("restorecon", "--", account.ssh_dir, account.key_file, mutates=True, needs_root=True))
 		return commands
 
 	def apply(self, ctx: TaskContext) -> list[Command]:
+		account = self.state.account
+		# The deepest of these that exists is what the first command writes.
+		target = account.key_file if self.state.key_file else (account.ssh_dir if self.state.ssh_dir else account.home)
+		self.require_writable(ctx, account, target)
 		return self.commands()
 
 	def verify(self, ctx: TaskContext) -> bool:
-		found, _ = self.__reader.fingerprints(self.state.account.key_file)
+		found, _ = self.__reader.fingerprints(self.state.account, self.state.account.key_file)
 		return any(fingerprint.digest == self.fingerprint.digest for fingerprint in found)
 
 	def expected(self, ctx: TaskContext) -> str:
 		return f"{self.state.account.name} accepts {self.fingerprint.digest}"
 
 
-class RemoveKeyStep(Step):
+class RemoveKeyStep(UserKeyStep):
 	"""Removes the exact chosen lines (and any identical duplicate) after one backup. The login user's own keys need a typed confirmation, because the
 	key in use may be among them."""
 
@@ -159,32 +176,42 @@ class RemoveKeyStep(Step):
 		self.own = own
 		self.destructive = own
 		self.backup = f"{state.account.key_file}{BACKUP_INFIX}{stamp}"
-		self.undo_hint = f"copy {self.backup} back over {state.account.key_file}"
+		# The user can change the backup, so copying it back with plain root rights would follow what they put there.
+		self.undo_hint = shlex.join(["sudo", "runuser", "-u", state.account.name, "--", "cp", "-p", self.backup, state.account.key_file])
 		self.__reader = reader
 
 	def commands(self) -> list[Command]:
-		file = self.state.account.key_file
-		# Removes every line equal to "$1" from "$2": the new file starts as a full copy (owner, mode, SELinux context), is rewritten in place and renamed over.
-		# One such command per distinct chosen line, after the single backup of the untouched file.
-		commands = [Command.argv("cp", "-p", file, self.backup, mutates=True, needs_root=True)]
+		account = self.state.account
+		file = account.key_file
+		commands = [
+			Command.sh(
+				'if [ -e "$2" ] || [ -L "$2" ]; then echo "$2 already exists"; exit 1; fi; cp -p -- "$1" "$2"',
+				file,
+				self.backup,
+				mutates=True,
+			).as_user(account.name)
+		]
+		# Removes every line equal to "$1" from "$2": the new file starts as a full copy (mode, SELinux context) under a fresh name, is rewritten in
+		# place and renamed over. One such command per distinct chosen line, after the single backup of the untouched file.
 		for text in dict.fromkeys(line.text for line in self.chosen):
 			commands.append(
 				Command.sh(
-					'umask 077; cp --preserve=all "$2" "$3" || { rm -f "$3"; exit 1; }; grep -vxF -- "$1" "$2" > "$3"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$3" "$2"; then rm -f "$3"; exit 1; fi',
+					'umask 077; t=$(mktemp "$2.transitus-new.XXXXXX") || exit 1; cp --preserve=all "$2" "$t" || { rm -f "$t"; exit 1; }; '
+					'grep -vxF -- "$1" "$2" > "$t"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$t" "$2"; then rm -f "$t"; exit 1; fi',
 					text,
 					file,
-					file + NEW_SUFFIX,
 					mutates=True,
-					needs_root=True,
-				)
+				).as_user(account.name)
 			)
 		return commands
 
 	def apply(self, ctx: TaskContext) -> list[Command]:
+		account = self.state.account
+		self.require_writable(ctx, account, account.ssh_dir, account.key_file)
 		return self.commands()
 
 	def verify(self, ctx: TaskContext) -> bool:
-		found, _ = self.__reader.fingerprints(self.state.account.key_file)
+		found, _ = self.__reader.fingerprints(self.state.account, self.state.account.key_file)
 		gone = {line.fingerprint.digest for line in self.chosen}
 		return all(fingerprint.digest not in gone for fingerprint in found)
 
@@ -263,12 +290,14 @@ class UserSshKeysTask(SysadminTask):
 		problem = account.home_problem
 		if problem is not None:
 			raise RefusedError(f"cannot manage keys of `{account.name}`: {problem}")
-		state = reader.state(account, files=True, key_actions=True, sshd=True)
+		if not reader.runs_as(account):
+			raise RefusedError(f"cannot run commands as `{account.name}` on this host (runuser and setsid from util-linux are needed)")
+		state = reader.state(account, files=True, sshd=True)
 		if not state.home_exists:
 			raise RefusedError(f"the home directory {account.home} of `{account.name}` does not exist")
 		problem = reader.stays_inside_home(account, state)
 		if problem is not None:
-			raise RefusedError(f"refused: {problem}; root would write through it")
+			raise RefusedError(f"refused: {problem}; it is not a plain path inside the home")
 		setting = state.key_setting
 		if setting is not None and not setting.uses_default_files:
 			raise RefusedError(f"sshd reads {setting.shown()} for `{account.name}`, not ~/{SSH_DIR}/{KEY_FILE}; edit that file by hand")
@@ -280,8 +309,6 @@ class UserSshKeysTask(SysadminTask):
 			assert self.__key is not None
 			self.__fingerprint = reader.fingerprint_of(self.__key)
 			self.__selinux = reader.selinux_enforcing()
-			if not state.primary_group or not Validators.is_valid(ValidatorKind.GROUP, state.primary_group):
-				raise RefusedError(f"the primary group of `{account.name}` could not be read")
 			return
 		if not state.key_file:
 			raise RefusedError(f"`{account.name}` has no {account.key_file}; there is no key to remove")
@@ -307,7 +334,7 @@ class UserSshKeysTask(SysadminTask):
 		if not state.ssh_dir:
 			notes.append(f"{state.account.ssh_dir} does not exist and is created (700, owner {state.account.name})")
 		if self.__selinux:
-			notes.append("SELinux enforces: restorecon -R relabels the .ssh folder afterwards")
+			notes.append("SELinux enforces: restorecon relabels the .ssh folder and authorized_keys afterwards")
 		for command in step.commands():
 			ctx.out("Command: " + self.__shown(command, {self.__key.text: fingerprint}))
 		return KeysPlan([step], notes=notes, danger=False)
@@ -325,7 +352,7 @@ class UserSshKeysTask(SysadminTask):
 		shown = {line.text: line.fingerprint for line in chosen}
 		for command in step.commands():
 			ctx.out("Command: " + self.__shown(command, shown))
-		notes = ["Every line equal to a chosen one is removed; a backup of the file is kept"]
+		notes = ["Every line equal to a chosen one is removed; a backup of the file is kept", f"To undo: {step.undo_hint}"]
 		if step.own:
 			notes.append(f"{account.name} is this tab's login: the key in use may be removed")
 		return KeysPlan([step], notes=notes, danger=True)

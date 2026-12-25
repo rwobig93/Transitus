@@ -15,7 +15,7 @@
 
 """Users list (12-users-list). Built on `transitus_sysadmin`: root and every account with uid 1000 or more and a login shell, with the lock state of
 the password, the groups, the number of keys in `authorized_keys` and their fingerprints. Only fingerprints are printed, never a key body, and the
-files under the home directories are read as root."""
+files under a home directory are read as its user."""
 
 # region Imports
 
@@ -24,7 +24,7 @@ import sys
 
 # Local packages
 from transitus_sysadmin import ParamSpec, Plan, SysadminRunner, SysadminTask, Table, TaskContext, ValidatorKind, require_api
-from transitus_sysadmin.accounts import KEY_FILE, SSH_DIR, AccountState, Fingerprint, HostReader, KeyFileSetting
+from transitus_sysadmin.accounts import KEY_FILE, SSH_DIR, UNREADABLE_NOTE, AccountState, Fingerprint, HostReader, KeyFileSetting
 
 # endregion
 
@@ -63,7 +63,10 @@ class UsersListTask(SysadminTask):
 		table = Table(["User", "UID", "Home", "Shell", "Password", "Groups", "Keys"])
 		for state in self.__states:
 			account = state.account
-			keys = str(len(state.fingerprints)) if state.key_file else ("no file" if account.home_problem is None else "n/a")
+			if not state.readable:
+				keys = UNREADABLE_NOTE
+			else:
+				keys = str(len(state.fingerprints)) if state.key_file else ("no file" if account.home_problem is None else "n/a")
 			table.add(account.name, account.uid, account.home, account.shell, state.lock_text, " ".join(state.groups), keys)
 		ctx.out(f"Human accounts ({len(self.__states)}):\n{table.render()}")
 		for state in self.__states:

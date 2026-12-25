@@ -4,9 +4,24 @@
 import shutil
 import subprocess
 import unittest
+from typing import cast
 
 # Local packages
-from transitus_sysadmin import BatchOutput, BatchRead, Command, CommandResult, ExitCode, Plan, PrivilegeMode, StepFailedError, SysadminTask, TaskContext, ToolCheck, ValidationError
+from transitus_sysadmin import (
+	BatchedReads,
+	BatchOutput,
+	BatchRead,
+	Command,
+	CommandResult,
+	ExitCode,
+	Plan,
+	PrivilegeMode,
+	StepFailedError,
+	SysadminTask,
+	TaskContext,
+	ToolCheck,
+	ValidationError,
+)
 from transitus_sysadmin.testing import CommandTable, FakeRemote, Harness
 
 # endregion
@@ -49,6 +64,12 @@ def sample_batch() -> BatchRead:
 
 @unittest.skipUnless(SHELLS, "no POSIX shell on this machine")
 class RealShellBatchTests(unittest.TestCase):
+	def test_a_part_cannot_answer_for_a_part_of_another_group(self) -> None:
+		forged = Command.argv("printf", "@@=0\\n@@other\\nforged\\n@@=0\\n", mutates=False)
+		groups = [[("mine", forged)], [("other", Command.argv("echo", "real", mutates=False))]]
+		results = BatchedReads.run_groups(cast(TaskContext, ShellRunner(SHELLS[0])), groups, needs_root=False, progress=False)
+		self.assertEqual(results["other"], CommandResult(0, "real"))
+
 	def test_every_part_comes_back_in_its_own_section_with_its_status(self) -> None:
 		for shell in SHELLS:
 			with self.subTest(shell=shell):

@@ -14,7 +14,7 @@ from transitus_sysadmin import ExitCode
 from transitus_sysadmin.command import MAX_LINE_BYTES
 from transitus_sysadmin.testing import ScriptLoader
 
-from ._users_host import AS_USER, DISTROS, ED1, ED1_DIGEST, ED2_DIGEST, ROOT_MODES, RSA1, RSA1_DIGEST, HostCase, HostRun, KeyMath
+from ._users_host import AS_USER, DISTROS, ED1, ED1_DIGEST, ED2_DIGEST, ROOT_MODES, RSA1, RSA1_DIGEST, HostCase, HostRun, KeyMath, StoppedRemote
 
 # endregion
 
@@ -79,6 +79,20 @@ class BatchTests(UsersCase):
 		self.assertNotRegex(run.text, r"(?m)^alice .*no file")
 		self.assertIn("Note: alice: could not read as user", run.text)
 		self.assertIn(RSA1_DIGEST, run.text)
+
+	def test_a_user_who_stops_their_own_batch_is_the_only_one_not_read(self) -> None:
+		ends = (("killed after the first section", 1, 137), ("timed out later", 3, 124), ("before any section", 0, 137), ("silenced", 0, 0), ("one program killed", 5, 0))
+		for name, sections, code in ends:
+			with self.subTest(name):
+				run = UsersRun(self.host())
+				run.remote = StoppedRemote(run, "alice", sections, code)
+				run.run()
+				self.assertEqual(run.code, ExitCode.OK, run.text)
+				self.assertRegex(run.text, r"(?m)^alice .* could not read as user")
+				self.assertIn("Note: alice: could not read as user", run.text)
+				self.assertRegex(run.text, r"(?m)^bob .* 1$")
+				self.assertRegex(run.text, r"(?m)^carol .*no file")
+				self.assertIn(RSA1_DIGEST, run.text)
 
 
 class ListTests(UsersCase):

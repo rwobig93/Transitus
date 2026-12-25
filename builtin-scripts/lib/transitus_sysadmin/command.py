@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 # region Globals
 
+# A terminal hands a program that does not read key by key, such as a shell without line editing, at most 4095 bytes of a line and drops the
+# rest. What the host types around the command counts too, so a command gets half of that; a longer value needs another way to the host.
 MAX_LINE_BYTES = 2048
 MAX_FILE_BYTES = 2048
 DEFAULT_TIMEOUT_S = 120
@@ -37,10 +39,21 @@ DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024
 MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 # The `$0` of `Command.sh` scripts, so error messages of the inner shell name their origin.
 SH_NAME = "transitus-sh"
-# What `Command.as_user` puts in front of the words, around the user name: a new session, so the process has no controlling terminal to push
-# input into (TIOCSTI), then `runuser -u`, which runs the program itself (login shells and account locks do not matter).
-AS_USER_BEFORE = ("setsid", "-w", "runuser", "-u")
-AS_USER_AFTER = "--"
+# How a command of `Command.as_user` is run. The account owner may be hostile and can signal, stop and trace their own processes, so
+# everything that protects the run stays a root process, in this order:
+# - `setsid -w`: no controlling terminal to push input into (TIOCSTI).
+# - `timeout`: ends the command before the host gives up on the line, which lies `AS_USER_MARGIN_S` further.
+# - `AS_USER_SCRIPT`: the user's process gets no descriptor of the terminal, only `/dev/null` and a pipe. `tr` copies the pipe to the
+#   terminal without control characters other than tab and line breaks, so output cannot drive the terminal. The exit status travels
+#   over descriptor 4 (POSIX `sh` has no `pipefail`).
+# - `env -i`: before `runuser`, so no process of the user ever holds root's environment.
+# - `runuser -u`: runs the program itself (login shells and account locks do not matter).
+AS_USER_SESSION = ("setsid", "-w", "timeout", "-k")
+AS_USER_KILL_AFTER_S = 5
+AS_USER_MARGIN_S = 10
+AS_USER_SCRIPT = 'exec 3>&1; s=$({ { "$@" </dev/null 2>&1 3>&- 4>&-; echo "$?" >&4; } | tr -d "\\000-\\010\\013\\014\\016-\\037\\177" >&3 3>&- 4>&-; } 4>&1); exit "${s:-1}"'
+AS_USER_NAME = "transitus-user"
+AS_USER_ENV = ("env", "-i", "LC_ALL=C", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 # Every command starts with `command` (skips the user's aliases and shell functions) and this environment: plain C
 # output, no pagers, no interactive package-manager questions.
 ENV_PREFIX = ("env", "LC_ALL=C", "PAGER=cat", "SYSTEMD_PAGER=", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=a")
@@ -85,6 +98,7 @@ class Command:
 	`mutates` marks a command that changes the host: the runner runs it only after the user confirmed the plan. `refresh`
 	marks a metadata-only refresh (`apt-get update`, `dnf check-update`, `zypper -n refresh`), the one kind of command a dry
 	run may run besides read-only ones; it must not be `mutates`. `needs_root` prefixes `sudo -n` unless the run is root.
+	`run_as` names the account the words run as (`as_user`); `words` stay those of the program.
 	"""
 
 	words: tuple[str, ...]
@@ -95,6 +109,7 @@ class Command:
 	max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
 	secret: "SecretRef | None" = None
 	secret_prompt: str | None = None
+	run_as: str | None = None
 
 	def __post_init__(self) -> None:
 		if not self.words:
@@ -189,23 +204,30 @@ class Command:
 	def as_user(self, name: str) -> "Command":
 		"""A copy that runs as the user `name`: root starts it, so `sudoers` needs no rule for the user."""
 		Validators.username(name)
-		return replace(self, words=(*AS_USER_BEFORE, name, AS_USER_AFTER, *self.words), needs_root=True)
+		return replace(self, run_as=name, needs_root=True)
+
+	@staticmethod
+	def user_words(name: str | None) -> tuple[str, ...]:
+		"""What `display` puts in front of the words of a command that runs as `name`; nothing without a name."""
+		return () if name is None else ("runuser", "-u", name, "--")
+
+	@staticmethod
+	def unwrap(words: list[str]) -> list[str]:
+		"""The words of a rendered line without what `render` wraps around `runuser` for a command that runs as a user."""
+		return words[words.index("runuser") :] if tuple(words[: len(AS_USER_SESSION)]) == AS_USER_SESSION else words
 
 	@property
 	def head(self) -> str:
 		"""The program this command runs (the script's first word for `Command.sh`), safe to name in a message."""
 		words = self.words
-		skip = len(AS_USER_BEFORE) + 2
-		if words[: len(AS_USER_BEFORE)] == AS_USER_BEFORE and len(words) > skip and words[skip - 1] == AS_USER_AFTER:
-			words = words[skip:]
 		program = words[0]
 		if words[:2] == ("sh", "-c") and len(words) > 2:
 			program = words[2].split(maxsplit=1)[0] if words[2].split() else "sh"
 		return TerminalText.preview(program.rsplit("/", 1)[-1])
 
 	def display(self) -> str:
-		"""The words as one quoted line, without the `command env ...` and `sudo -n` prefix."""
-		return shlex.join(self.words)
+		"""The words as one quoted line, without the `command env ...` and `sudo -n` prefix; a command that runs as a user keeps `runuser -u <name> --`."""
+		return shlex.join((*self.user_words(self.run_as), *self.words))
 
 	def render(self, mode: PrivilegeMode) -> str:
 		"""The line typed into the shell for a run in privilege `mode`."""
@@ -215,7 +237,11 @@ class Command:
 		head = shlex.join([*prefix, *ENV_PREFIX])
 		if not self.needs_root and mode is not PrivilegeMode.ROOT:
 			head += f' "{SBIN_PATH_WORD}"'
-		return f"{head} {shlex.join(self.words)}"
+		words = self.words
+		if self.run_as is not None:
+			limit_s = max(1, self.timeout_s - AS_USER_MARGIN_S)
+			words = (*AS_USER_SESSION, str(AS_USER_KILL_AFTER_S), str(limit_s), "sh", "-c", AS_USER_SCRIPT, AS_USER_NAME, *AS_USER_ENV, *self.user_words(self.run_as), *words)
+		return f"{head} {shlex.join(words)}"
 
 
 # endregion

@@ -264,8 +264,10 @@ class ScriptLint:
 			elif isinstance(node, ast.Call):
 				self.__call(node, report)
 			elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+				# `| sh` is about a shell that runs what it is fed.
+				value = node.value.replace("| sha256sum", "")
 				for text in FORBIDDEN_TEXT:
-					if text in node.value:
+					if text in value:
 						report(node, f"the text `{text}` is not allowed in a built-in script")
 
 	@staticmethod

@@ -6,6 +6,7 @@ describe one account (lock state, groups, key files, containment of the home dir
 # Python native packages
 import base64
 import binascii
+import hashlib
 import re
 import struct
 from collections.abc import Sequence
@@ -36,6 +37,8 @@ KEY_TYPES = (
 )
 # RSA 4096 is about 750 characters; with the command text this stays under the 2 KiB command line limit of `Command`.
 MAX_KEY_CHARS = 1000
+# A key that only names the line to remove is typed once, in a command without the text around a command run as a user: RSA 8192 fits.
+MAX_NAMED_KEY_CHARS = 1600
 KEY_LINE = re.compile(r"(?P<type>[a-z0-9@.-]+) (?P<blob>[A-Za-z0-9+/]+={0,2})(?: (?P<comment>[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?))?")
 FINGERPRINT_LINE = re.compile(r"(?P<bits>[0-9]+) (?P<digest>[A-Za-z0-9]+:[A-Za-z0-9+/=_-]+) (?P<comment>.*) \((?P<kind>[A-Za-z0-9-]+)\)")
 SAFE_TYPE = re.compile(r"[a-z0-9@.-]{1,40}")
@@ -102,12 +105,12 @@ class PublicKeyLine:
 		return self.__key_type
 
 	@classmethod
-	def parse(cls, text: str) -> "PublicKeyLine":
+	def parse(cls, text: str, max_chars: int = MAX_KEY_CHARS) -> "PublicKeyLine":
 		upper = text.upper()
 		if "-----BEGIN" in upper or "PRIVATE KEY" in upper:
 			raise ValidationError("the value looks like a private key; it was refused and is not shown. Never paste a private key, give the public key (the .pub file)")
-		if len(text) > MAX_KEY_CHARS:
-			raise ValidationError(f"the public key line has {len(text)} characters; at most {MAX_KEY_CHARS} are accepted (RSA 4096 fits)")
+		if len(text) > max_chars:
+			raise ValidationError(f"the public key line has {len(text)} characters; at most {max_chars} are accepted (RSA 4096 fits)")
 		if "\n" in text or "\r" in text or TerminalText.unsafe_char(text) is not None:
 			raise ValidationError("the public key must be one line without control characters")
 		match = KEY_LINE.fullmatch(text)
@@ -229,7 +232,7 @@ class AccountState:
 	fingerprints: list[Fingerprint] = field(default_factory=list)
 	key_note: str = ""
 	key_setting: "KeyFileSetting | None" = None
-	# False when no command could be run as the user: `home_exists`, `ssh_dir` and `key_file` then say nothing.
+	# False when the commands run as the user did not all answer: `home_exists`, `ssh_dir` and `key_file` then say nothing.
 	readable: bool = True
 
 	@property
@@ -271,6 +274,11 @@ class KeyLine:
 	number: int
 	text: str
 	fingerprint: Fingerprint
+
+	@property
+	def digest(self) -> str:
+		"""The SHA-256 of the whole line, which names it in a command: a key line can be longer than a command line may be."""
+		return hashlib.sha256(self.text.encode()).hexdigest()
 
 
 class HostReader:
@@ -360,20 +368,22 @@ class HostReader:
 			setting = root_reads.get(f"sshd{index}")
 			state.key_setting = KeyFileSetting.parse(setting.output) if setting is not None and setting.ok else None
 		if files and account.home_problem is None:
+			# The user can stop these commands at any point, which must not fail the read of the other accounts.
 			ran = root_reads.get(f"run{index}")
-			if ran is None or not ran.ok:
+			home, ssh_dir, key_file = (self.__exists(root_reads.get(f"{part}{index}")) for part in ("home", "ssh", "keys"))
+			printed = root_reads.get(f"print{index}")
+			if ran is None or not ran.ok or home is None or ssh_dir is None or key_file is None or printed is None:
 				state.readable = False
 				state.key_note = UNREADABLE_NOTE
 				return state
-			state.home_exists = self.__exists(root_reads, f"home{index}", "-d", account.home)
-			state.ssh_dir = state.home_exists and self.__exists(root_reads, f"ssh{index}", "-d", account.ssh_dir)
-			state.key_file = state.ssh_dir and self.__exists(root_reads, f"keys{index}", "-f", account.key_file)
+			state.home_exists = home
+			state.ssh_dir = home and ssh_dir
+			state.key_file = state.ssh_dir and key_file
 			if state.key_file:
-				result = root_reads.get(f"print{index}")
-				if result is not None and result.ok:
-					state.fingerprints, state.key_note = Fingerprint.parse_all(result.output), ""
+				if printed.ok:
+					state.fingerprints = Fingerprint.parse_all(printed.output)
 				else:
-					state.key_note = f"ssh-keygen could not read the file: {tail(result.output if result is not None else '', 1, 300)}"
+					state.key_note = f"ssh-keygen could not read the file: {tail(printed.output, 1, 300)}"
 		return state
 
 	@staticmethod
@@ -452,15 +462,11 @@ class HostReader:
 		return lines[-1] if result.ok and lines else None
 
 	@staticmethod
-	def __exists(reads: dict[str, CommandResult | None], name: str, flag: str, path: str) -> bool:
-		result = reads.get(name)
-		if result is None:
-			raise StepFailedError(f"`test {flag}` on {path} did not run: the batched read stopped before it")
-		if result.ok:
-			return True
-		if result.exit_code == 1:
-			return False
-		raise StepFailedError(f"`test {flag}` on {path} failed (exit {result.exit_code}): {tail(result.output, 2, 300)}")
+	def __exists(result: CommandResult | None) -> bool | None:
+		"""What a `test` run as the user answered; None when it was stopped, never ran or failed."""
+		if result is None or result.exit_code not in (0, 1):
+			return None
+		return result.ok
 
 
 class KeysPlan(Plan):

@@ -1,6 +1,7 @@
 # region Imports
 
 # Python native packages
+import os
 import shutil
 import subprocess
 import unittest
@@ -22,6 +23,7 @@ from transitus_sysadmin import (
 	ToolCheck,
 	ValidationError,
 )
+from transitus_sysadmin.command import MAX_LINE_BYTES
 from transitus_sysadmin.testing import CommandTable, FakeRemote, Harness
 
 # endregion
@@ -150,6 +152,63 @@ class BatchReadTests(unittest.TestCase):
 
 		with self.assertRaisesRegex(StepFailedError, "printed no answer"):
 			BatchRead().add("a", Command.argv("lsblk", mutates=False)).run(Silent())
+
+
+class UserBatchTests(unittest.TestCase):
+	@staticmethod
+	def read(user: str | None) -> Command:
+		command = Command.argv("test", "-f", "/x", mutates=False, needs_root=True)
+		return command if user is None else command.as_user(user)
+
+	def test_the_whole_batch_runs_once_as_the_user_of_its_parts(self) -> None:
+		batch = BatchRead(needs_root=True).add("a", self.read("bob")).add("b", self.read("bob"))
+		command = batch.command()
+		self.assertEqual(command.run_as, "bob")
+		self.assertEqual(command.render(PrivilegeMode.ROOT).count("runuser"), 1)
+		self.assertEqual(BatchRead.describe(command), "batch as bob: test -f /x; test -f /x")
+		for other in ("alice", None):
+			with self.subTest(other=other), self.assertRaisesRegex(ValidationError, "another user"):
+				batch.add("c", self.read(other))
+
+	def test_a_user_batch_stopped_before_any_section_fails_each_part(self) -> None:
+		class Stopped:
+			def run(self, command: Command) -> CommandResult:
+				return CommandResult(124, "")
+
+		output = BatchRead(needs_root=True).add("a", self.read("bob")).add("b", self.read("bob")).run(Stopped())
+		self.assertFalse(output.complete)
+		self.assertEqual([output.get("a"), output.get("b")], [CommandResult(124, "")] * 2)
+
+	def test_a_user_batch_that_claims_success_without_a_section_has_no_results(self) -> None:
+		class Silenced:
+			def run(self, command: Command) -> CommandResult:
+				return CommandResult(0, "")
+
+		output = BatchRead(needs_root=True).add("a", self.read("bob")).add("b", self.read("bob")).run(Silenced())
+		self.assertFalse(output.complete)
+		self.assertEqual([output.get("a"), output.get("b")], [None, None])
+
+	def test_the_line_of_a_full_user_batch_stays_within_the_limit(self) -> None:
+		parts = [(f"part{number}", Command.argv("test", "-f", f"/home/bob/{number}{'x' * 90}", mutates=False, needs_root=True).as_user("bob")) for number in range(40)]
+		chunks = BatchedReads.chunks(parts)
+		self.assertGreater(len(chunks), 1)
+		for chunk in chunks:
+			batch = BatchRead(needs_root=True)
+			for name, command in chunk:
+				batch.add(name, command)
+			self.assertLessEqual(len(batch.command().render(PrivilegeMode.SUDO_CACHED).encode()), MAX_LINE_BYTES)
+
+	@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("runuser"), "needs root and runuser")
+	def test_a_user_batch_really_runs_as_that_user(self) -> None:
+		batch = BatchRead(needs_root=True)
+		batch.add("who", Command.argv("id", "-un", mutates=False).as_user("nobody"))
+		batch.add("failing", Command.sh("echo oops >&2; exit 3", mutates=False).as_user("nobody"))
+		runner = ShellRunner(SHELLS[0])
+		done = subprocess.run([runner.shell, "-c", batch.command().render(PrivilegeMode.ROOT)], capture_output=True, text=True, timeout=30, check=False)
+		output = BatchOutput.parse(CommandResult(done.returncode, done.stdout), {"who": "id", "failing": "echo"})
+		self.assertTrue(output.complete, done.stdout + done.stderr)
+		self.assertEqual(output.get("who"), CommandResult(0, "nobody"))
+		self.assertEqual(output.get("failing"), CommandResult(3, "oops"))
 
 
 class FakeBatchTests(unittest.TestCase):

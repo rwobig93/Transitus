@@ -68,7 +68,21 @@ from transitus_sysadmin import (
 	require_api,
 	tail,
 )
-from transitus_sysadmin.accounts import KEY_FILE, SSH_DIR, Account, AccountState, Fingerprint, HostReader, KeyFileSetting, KeyLine, KeysPlan, PublicKeyLine
+from transitus_sysadmin.accounts import (
+	KEY_FILE,
+	MAX_KEY_CHARS,
+	MAX_NAMED_KEY_CHARS,
+	SSH_DIR,
+	UNREADABLE_NOTE,
+	Account,
+	AccountState,
+	Fingerprint,
+	HostReader,
+	KeyFileSetting,
+	KeyLine,
+	KeysPlan,
+	PublicKeyLine,
+)
 from transitus_sysadmin.command import READ_TIMEOUT_S
 from transitus_sysadmin.pick import ListPicker
 
@@ -191,14 +205,17 @@ class RemoveKeyStep(UserKeyStep):
 				mutates=True,
 			).as_user(account.name)
 		]
-		# Removes every line equal to "$1" from "$2": the new file starts as a full copy (mode, SELinux context) under a fresh name, is rewritten in
-		# place and renamed over. One such command per distinct chosen line, after the single backup of the untouched file.
-		for text in dict.fromkeys(line.text for line in self.chosen):
+		# Finds the line of "$2" with the SHA-256 "$1" and removes every line equal to it: the new file starts as a full copy (mode, SELinux context)
+		# under a fresh name, is rewritten in place and renamed over. One such command per distinct chosen line, after the single backup of the
+		# untouched file.
+		for digest in dict.fromkeys(line.digest for line in self.chosen):
 			commands.append(
 				Command.sh(
-					'umask 077; t=$(mktemp "$2.transitus-new.XXXXXX") || exit 1; cp --preserve=all "$2" "$t" || { rm -f "$t"; exit 1; }; '
-					'grep -vxF -- "$1" "$2" > "$t"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$t" "$2"; then rm -f "$t"; exit 1; fi',
-					text,
+					'umask 077; while IFS= read -r l || [ -n "$l" ]; do h=$(printf "%s" "$l" | sha256sum); [ "${h%% *}" = "$1" ] && break; done < "$2"; '
+					'[ -n "$l" ] || { echo "the key is no longer in $2"; exit 1; }; '
+					't=$(mktemp "$2.transitus-new.XXXXXX") || exit 1; cp --preserve=all "$2" "$t" || { rm -f "$t"; exit 1; }; '
+					'grep -vxF -- "$l" "$2" > "$t"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$t" "$2"; then rm -f "$t"; exit 1; fi',
+					digest,
 					file,
 					mutates=True,
 				).as_user(account.name)
@@ -255,7 +272,7 @@ class UserSshKeysTask(SysadminTask):
 		user = params.require_text("user")
 		text = params.text("public_key")
 		if text is not None:
-			self.__key = PublicKeyLine.parse(text)
+			self.__key = PublicKeyLine.parse(text, MAX_KEY_CHARS if self.__action == ADD else MAX_NAMED_KEY_CHARS)
 		reader = HostReader(ctx)
 		self.__reader = reader
 		self.__probe_account(ctx, reader, reader.target(user), ctx.facts.user)
@@ -275,7 +292,7 @@ class UserSshKeysTask(SysadminTask):
 		table = Table(["User", "Password", "Groups", "Keys"])
 		for before in self.__states:
 			after = self.__reader.state(before.account, files=True)
-			table.add(after.account.name, after.lock_text, " ".join(after.groups), len(after.fingerprints))
+			table.add(after.account.name, after.lock_text, " ".join(after.groups), len(after.fingerprints) if after.readable else UNREADABLE_NOTE)
 		report.add_row("Action", self.__action)
 		report.add_row("Users", len(self.__states))
 		report.add_section("After the change", table.render(), monospace=True)
@@ -291,8 +308,10 @@ class UserSshKeysTask(SysadminTask):
 		if problem is not None:
 			raise RefusedError(f"cannot manage keys of `{account.name}`: {problem}")
 		if not reader.runs_as(account):
-			raise RefusedError(f"cannot run commands as `{account.name}` on this host (runuser and setsid from util-linux are needed)")
+			raise RefusedError(f"cannot run commands as `{account.name}` on this host (runuser and setsid from util-linux and timeout from coreutils are needed)")
 		state = reader.state(account, files=True, sshd=True)
+		if not state.readable:
+			raise StepFailedError(f"the files of `{account.name}` could not be read: a command run as that user was stopped or did not finish")
 		if not state.home_exists:
 			raise RefusedError(f"the home directory {account.home} of `{account.name}` does not exist")
 		problem = reader.stays_inside_home(account, state)
@@ -349,9 +368,8 @@ class UserSshKeysTask(SysadminTask):
 		for line in chosen:
 			ctx.out(f"Key to remove: line {line.number}, {line.fingerprint.describe()}")
 		step = RemoveKeyStep(state, chosen, self.__stamp, reader, own=own)
-		shown = {line.text: line.fingerprint for line in chosen}
 		for command in step.commands():
-			ctx.out("Command: " + self.__shown(command, shown))
+			ctx.out("Command: " + command.display())
 		notes = ["Every line equal to a chosen one is removed; a backup of the file is kept", f"To undo: {step.undo_hint}"]
 		if step.own:
 			notes.append(f"{account.name} is this tab's login: the key in use may be removed")

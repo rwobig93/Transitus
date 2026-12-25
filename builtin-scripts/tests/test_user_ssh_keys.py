@@ -16,6 +16,7 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import ExitCode, ResultStatus, SysadminRunner, ValidationError
 from transitus_sysadmin._binding import SdkBinding
+from transitus_sysadmin.command import MAX_LINE_BYTES
 from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, ProbeOutput, ResultReview, ScriptLoader
 
 from ._users_host import (
@@ -28,6 +29,7 @@ from ._users_host import (
 	ED2_DIGEST,
 	ED3,
 	RSA1,
+	RSA8192,
 	SENTINEL_BODY,
 	SSH_ENVIRONMENT,
 	STAMP,
@@ -35,6 +37,7 @@ from ._users_host import (
 	HostDir,
 	HostFile,
 	HostRun,
+	StoppedRemote,
 	UnattendedUi,
 )
 
@@ -127,9 +130,9 @@ class AddKeyTests(UsersCase):
 		run = self.answered(host, "action=add", "user=carol", f"public_key={EC1}")
 		self.assertEqual(run.code, ExitCode.OK, run.text)
 		self.assertEqual(run.steps(), ["install-dir", "install-file", "append", "chmod", "restorecon"])
-		self.assertEqual(run.changes()[0], "setsid -w runuser -u carol -- install -d -m 700 /home/carol/.ssh")
-		self.assertEqual(run.changes()[1], "setsid -w runuser -u carol -- install -m 600 /dev/null /home/carol/.ssh/authorized_keys")
-		self.assertEqual(run.changes()[3], "setsid -w runuser -u carol -- chmod 600 /home/carol/.ssh/authorized_keys")
+		self.assertEqual(run.changes()[0], "runuser -u carol -- install -d -m 700 /home/carol/.ssh")
+		self.assertEqual(run.changes()[1], "runuser -u carol -- install -m 600 /dev/null /home/carol/.ssh/authorized_keys")
+		self.assertEqual(run.changes()[3], "runuser -u carol -- chmod 600 /home/carol/.ssh/authorized_keys")
 		self.assertEqual(run.changes()[4], "restorecon -- /home/carol/.ssh /home/carol/.ssh/authorized_keys")
 		made = host.files["/home/carol/.ssh/authorized_keys"]
 		self.assertEqual((made.content, made.mode, made.owner, made.group), (EC1 + "\n", "600", "carol", "carol"))
@@ -172,7 +175,7 @@ class AddKeyTests(UsersCase):
 		self.assertEqual(run.changes(), [])
 		self.assertEqual(run.steps(), [])
 		self.assertEqual(run.ui.prompts, [])
-		self.assertTrue([display for display in run.displays() if display.startswith("setsid -w runuser -u alice -- grep -qxF -- ")])
+		self.assertTrue([display for display in run.displays() if display.startswith("runuser -u alice -- grep -qxF -- ")])
 		self.assertIn("nothing to do", run.text)
 		self.assertIn("already done", run.text)
 		self.assertEqual(host.keys_of("alice"), ED1 + "\n" + ED2 + "\n")
@@ -266,7 +269,7 @@ class AddKeyTests(UsersCase):
 		self.assertEqual(run.ui.prompts, [])
 		self.assertIn("dry run only, nothing was changed", run.text)
 		self.assertIn(f"Key to add: {EC1_DIGEST} ECDSA 256 bits carol@phone", run.text)
-		self.assertIn("setsid -w runuser -u carol -- install -d -m 700 /home/carol/.ssh", run.text)
+		self.assertIn("runuser -u carol -- install -d -m 700 /home/carol/.ssh", run.text)
 		self.assertNotIn("/home/carol/.ssh/authorized_keys", "\n".join(host.files))
 		run.assert_clean()
 
@@ -300,7 +303,7 @@ class AddKeyTests(UsersCase):
 		run = self.answered(host, "action=add", "user=root", f"public_key={ED3}")
 		self.assertEqual(run.code, ExitCode.OK, run.text)
 		self.assertEqual(host.files["/root/.ssh/authorized_keys"].content, ED3 + "\n")
-		self.assertEqual(run.changes()[0], "setsid -w runuser -u root -- install -d -m 700 /root/.ssh")
+		self.assertEqual(run.changes()[0], "runuser -u root -- install -d -m 700 /root/.ssh")
 
 
 class RefusalTests(UsersCase):
@@ -409,7 +412,7 @@ class RemoveKeyTests(UsersCase):
 		self.assertEqual(code, ExitCode.OK, run.text)
 		self.assertEqual(run.steps(), ["cp", "replace"])
 		file = "/home/alice/.ssh/authorized_keys"
-		self.assertTrue(run.changes()[0].startswith("setsid -w runuser -u alice -- sh -c "), run.changes()[0])
+		self.assertTrue(run.changes()[0].startswith("runuser -u alice -- sh -c "), run.changes()[0])
 		self.assertTrue(run.changes()[0].endswith(f"transitus-sh {file} {file}.transitus-bak-{STAMP}"), run.changes()[0])
 		self.assertIn(f"sudo runuser -u alice -- cp -p {file}.transitus-bak-{STAMP} {file}", run.text)
 		found = host.files["/home/alice/.ssh/authorized_keys"]
@@ -502,6 +505,22 @@ class RemoveKeyTests(UsersCase):
 		run = self.run_with(host, "action=remove", "user=alice")
 		self.assertEqual(run.code, ExitCode.REFUSED, run.text)
 		self.assertIn("edit the file by hand", run.text)
+
+	def test_an_rsa_8192_key_and_a_line_with_long_options_are_removed(self) -> None:
+		options = f'from="{",".join(f"10.0.{number}.0/24" for number in range(200))}" {ED2}'
+		for index, line, given in ((0, RSA8192, ""), (0, RSA8192, RSA8192), (1, options, "")):
+			with self.subTest(line=line[:20], given=bool(given)):
+				host = self.host()
+				host.files["/home/bob/.ssh/authorized_keys"].content = f"{RSA8192}\n{options}\n{ED3}\n"
+				run = UsersRun(host)
+				run.ui.answer("confirm", True)
+				if not given:
+					run.ui.answer("checklist", [str(index)])
+				self.assertEqual(run.run("action=remove", "user=bob", f"public_key={given}"), ExitCode.OK, run.text)
+				self.assertEqual(host.keys_of("bob").splitlines(), [kept for kept in (RSA8192, options, ED3) if kept != line])
+				for call in run.remote.calls:
+					self.assertLessEqual(len(call.line.encode()), MAX_LINE_BYTES)
+				run.assert_clean()
 
 	def test_a_dismissed_select_cancels_without_changes(self) -> None:
 		host = self.host()
@@ -598,7 +617,14 @@ class TargetUserTests(UsersCase):
 					self.assertGreater(len(below), 5, run.displays())
 					for display in below:
 						if not display.startswith("restorecon -- "):
-							self.assertTrue(display.startswith(f"setsid -w runuser -u {user} -- "), display)
+							self.assertTrue(display.startswith(f"runuser -u {user} -- "), display)
+
+	def test_reads_the_user_stopped_end_the_run_without_a_change(self) -> None:
+		run = UsersRun(self.host(), login="carol")
+		run.remote = StoppedRemote(run, "alice", 1, 137)
+		self.assertEqual(run.run("action=add", "user=alice", f"public_key={ED3}"), ExitCode.FAILED, run.text)
+		self.assertIn("the files of `alice` could not be read", run.text)
+		self.assertEqual(run.changes(), [])
 
 	def test_a_planted_temporary_or_backup_link_is_not_written_as_root(self) -> None:
 		host = self.host()
@@ -608,7 +634,7 @@ class TargetUserTests(UsersCase):
 		self.assertEqual(run.code, ExitCode.OK, run.text)
 		self.assertEqual(run.steps(), ["cp", "replace"])
 		for change in run.changes():
-			self.assertTrue(change.startswith("setsid -w runuser -u alice -- "), change)
+			self.assertTrue(change.startswith("runuser -u alice -- "), change)
 			self.assertNotIn(f"{self.KEY_FILE}.transitus-new ", change + " ")
 
 	def test_removal_refuses_an_existing_backup_name(self) -> None:
@@ -627,7 +653,7 @@ class TargetUserTests(UsersCase):
 				host.blocked_users.add("alice")
 				run = self.run_with(host, *argv, login="carol")
 				self.assertEqual(run.code, ExitCode.REFUSED, run.text)
-				self.assertIn("cannot run commands as `alice` on this host (runuser and setsid from util-linux are needed)", run.text)
+				self.assertIn("cannot run commands as `alice` on this host (runuser and setsid from util-linux and timeout from coreutils are needed)", run.text)
 				self.assertFalse([display for display in run.displays() if "/home/" in display])
 				self.assertEqual(run.changes(), [])
 

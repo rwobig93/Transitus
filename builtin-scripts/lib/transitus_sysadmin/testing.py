@@ -363,7 +363,7 @@ class LineParser:
 		words = words[len(ENV_PREFIX) :]
 		if mode is None and words[:1] == [SBIN_PATH_WORD]:
 			words = words[1:]
-		return shlex.join(words), mode
+		return shlex.join(Command.unwrap(words)), mode
 
 
 # endregion
@@ -461,11 +461,13 @@ class FakeTerminal:
 	def execute(self, display: str, line: str, *, mode: PrivilegeMode | None, mutates: bool | None, refresh: bool, secret_given: bool, secret_prompt: str | None) -> CommandResult:
 		self.vault.assert_absent(line, "a command line typed into the tab")
 		invocation = Invocation(display, tuple(shlex.split(display)), mode)
-		parts = BatchRead.split(invocation.words)
+		# A batch that runs as a user: each of its parts is answered as a command of that user.
+		user = invocation.words[:4] if invocation.words[:2] == ("runuser", "-u") else ()
+		parts = BatchRead.split(invocation.words[len(user) :])
 		if display == HostProbe.command().display():
 			answer = Answer(CommandResult(0, self.probe.text()), mutates=False)
 		elif parts is not None:
-			answer = self.__batch(parts, mode)
+			answer = self.__batch([(name, (*user, *words)) for name, words in parts], mode)
 		else:
 			answer = self.table.answer(invocation)
 		if mutates is not None and answer.mutates is not None and mutates != answer.mutates:

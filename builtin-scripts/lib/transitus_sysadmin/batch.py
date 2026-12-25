@@ -106,7 +106,8 @@ class BatchOutput:
 class BatchRead:
 	"""Read-only commands that run in one remote round trip, in the order they were added; `run` gives each part's output and exit status
 	by name. Every part runs whether or not the one before it worked. All parts run with the same privilege: a root batch takes only
-	parts that need root, a plain one only parts that do not.
+	parts that need root, a plain one only parts that do not. Parts that run as a user all run as the same one, and the whole batch then
+	runs as that user.
 
 	    batch = BatchRead(needs_root=True).add("pvs", pvs_command).add("vgs", vgs_command)
 	    output = batch.run(ctx)
@@ -116,6 +117,7 @@ class BatchRead:
 	def __init__(self, *, needs_root: bool = False) -> None:
 		self.__needs_root = needs_root
 		self.__parts: dict[str, Command] = {}
+		self.__user: str | None = None
 
 	@property
 	def names(self) -> tuple[str, ...]:
@@ -135,6 +137,9 @@ class BatchRead:
 			raise ValidationError(f"batch: `{command.head}` is not a plain read-only command")
 		if command.needs_root != self.__needs_root:
 			raise ValidationError(f"batch: `{command.head}` {'does not need' if self.__needs_root else 'needs'} root, unlike the batch")
+		if self.__parts and command.run_as != self.__user:
+			raise ValidationError(f"batch: `{command.head}` runs as another user than the batch")
+		self.__user = command.run_as
 		self.__parts[name] = command
 		return self
 
@@ -147,14 +152,19 @@ class BatchRead:
 			words += [name, str(len(part.words)), *part.words]
 		timeout_s = min(MAX_TIMEOUT_S, sum(part.timeout_s for part in self.__parts.values()))
 		max_output_bytes = min(MAX_OUTPUT_BYTES, sum(part.max_output_bytes for part in self.__parts.values()))
-		return Command(("sh", "-c", BATCH_SCRIPT, BATCH_NAME, *words), mutates=False, timeout_s=timeout_s, needs_root=self.__needs_root, max_output_bytes=max_output_bytes)
+		return Command(
+			("sh", "-c", BATCH_SCRIPT, BATCH_NAME, *words), mutates=False, timeout_s=timeout_s, needs_root=self.__needs_root, max_output_bytes=max_output_bytes, run_as=self.__user
+		)
 
 	def run(self, runner: CommandRunner) -> BatchOutput:
-		"""Runs the batch once; refused with `StepFailedError` when the shell printed none of the sections."""
+		"""Runs the batch once; refused with `StepFailedError` when the shell printed none of the sections. A batch that runs as a user can be
+		stopped by that user, so there a failed run without sections is the result of every part instead, and one that claims success has none."""
 		heads = {name: part.head for name, part in self.__parts.items()}
 		result = runner.run(self.command())
 		output = BatchOutput.parse(result, heads)
 		if not any(output.get(name) is not None for name in heads):
+			if self.__user is not None:
+				return BatchOutput({} if result.ok else dict.fromkeys(heads, result), heads, complete=False)
 			raise StepFailedError(f"the batched read ({', '.join(heads.values())}) printed no answer (exit {result.exit_code})")
 		return output
 
@@ -179,7 +189,8 @@ class BatchRead:
 		parts = cls.split(command.words)
 		if parts is None:
 			return None
-		return "batch: " + "; ".join(shlex.join(words) for _, words in parts)
+		user = "" if command.run_as is None else f" as {command.run_as}"
+		return f"batch{user}: " + "; ".join(shlex.join(words) for _, words in parts)
 
 	@classmethod
 	def head_of(cls, command: Command) -> str | None:
@@ -194,6 +205,8 @@ class BatchedReads:
 	"""Read-only commands in as few round trips as the command line limit allows: the parts go into batches of about `LINE_BYTES` of words."""
 
 	LINE_BYTES = 1300
+	# What the line of a batch that runs as a user needs on top, for the words around it.
+	USER_BYTES = 400
 
 	@classmethod
 	def run(cls, ctx: "TaskContext", parts: Sequence[tuple[str, Command]], *, needs_root: bool) -> dict[str, CommandResult | None]:
@@ -222,7 +235,7 @@ class BatchedReads:
 		size = 0
 		for name, command in parts:
 			weight = sum(len(word) + 3 for word in command.words) + len(name) + 8
-			if not chunks or size + weight > cls.LINE_BYTES:
+			if not chunks or size + weight > cls.LINE_BYTES - (cls.USER_BYTES if command.run_as else 0):
 				chunks.append([])
 				size = 0
 			chunks[-1].append((name, command))

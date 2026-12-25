@@ -1,19 +1,22 @@
 # region Imports
 
 # Python native packages
+import contextlib
 import dataclasses
 import os
+import select
 import shlex
 import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 # Local packages
 from transitus_sysadmin import Command, PrivilegeMode, SecretRef, ValidationError
-from transitus_sysadmin.command import ENV_PREFIX, MAX_LINE_BYTES, SBIN_PATH_WORD
+from transitus_sysadmin.command import DEFAULT_TIMEOUT_S, ENV_PREFIX, MAX_LINE_BYTES, SBIN_PATH_WORD
 from transitus_sysadmin.testing import ScriptLoader
 
 # endregion
@@ -44,6 +47,7 @@ HOSTILE_ARGS = [
 	"caf\xe9 \N{CHECK MARK}",
 ]
 SHELLS = [name for name in ("sh", "bash", "dash", "zsh") if shutil.which(name)]
+AS_USER_POSSIBLE = hasattr(os, "geteuid") and os.geteuid() == 0 and bool(shutil.which("runuser"))
 SELINUX = bool(shutil.which("chcon") and shutil.which("selinuxenabled") and subprocess.run(["selinuxenabled"], check=False).returncode == 0)
 
 # endregion
@@ -175,9 +179,16 @@ class CommandTests(unittest.TestCase):
 	def test_as_user_runs_the_program_through_runuser_as_root_and_head_skips_it(self) -> None:
 		command = Command.argv("test", "-f", "/home/bob/.ssh/authorized_keys", mutates=False).as_user("bob")
 		self.assertTrue(command.needs_root)
-		self.assertEqual(command.display(), "setsid -w runuser -u bob -- test -f /home/bob/.ssh/authorized_keys")
+		self.assertEqual(command.display(), "runuser -u bob -- test -f /home/bob/.ssh/authorized_keys")
+		self.assertEqual(command.words, ("test", "-f", "/home/bob/.ssh/authorized_keys"))
 		self.assertTrue(command.render(PrivilegeMode.SUDO_CACHED).startswith("command sudo -n env "))
-		self.assertTrue(command.render(PrivilegeMode.ROOT).endswith(" " + command.display()))
+		line = command.render(PrivilegeMode.ROOT)
+		self.assertIn(f" setsid -w timeout -k 5 {DEFAULT_TIMEOUT_S - 10} sh -c ", line)
+		# Root's environment is dropped before the user owns a process.
+		self.assertIn(" transitus-user env -i LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin " + command.display(), line)
+		# The limit follows a timeout the run cut to what is left of its time budget.
+		self.assertIn(" timeout -k 5 20 ", dataclasses.replace(command, timeout_s=30).render(PrivilegeMode.ROOT))
+		self.assertEqual(shlex.join(Command.unwrap(shlex.split(line)[1 + len(ENV_PREFIX) :])), command.display())
 		self.assertEqual(command.head, "test")
 		self.assertEqual(Command.sh('grep x "$1"', "/f", mutates=False).as_user("bob").head, "grep")
 		for name in ("-l", "bob;id", "", "a b"):
@@ -245,12 +256,6 @@ class RealShellTests(unittest.TestCase):
 				self.assertEqual(self.run_line(shell, command.render(PrivilegeMode.ROOT)), "".join(f"<{arg}>\n" for arg in HOSTILE_ARGS))
 				self.assertFalse((self.work / "PWNED").exists())
 
-	@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("runuser") and shutil.which("setsid"), "needs root, runuser and setsid")
-	def test_as_user_really_runs_as_that_user_and_keeps_the_exit_status(self) -> None:
-		for command, expected in ((Command.argv("id", "-un", mutates=False), (0, "nobody\n")), (Command.sh("exit 3", mutates=False), (3, ""))):
-			done = subprocess.run(["sh", "-c", command.as_user("nobody").render(PrivilegeMode.ROOT)], capture_output=True, text=True, timeout=30, check=False)
-			self.assertEqual((done.returncode, done.stdout), expected, done.stderr)
-
 	@unittest.skipUnless(os.name == "posix", "needs a POSIX system with symlinks")
 	def test_the_key_file_rewrite_and_backup_do_not_write_through_planted_links(self) -> None:
 		script = ScriptLoader.load("user-ssh-keys")
@@ -265,9 +270,9 @@ class RealShellTests(unittest.TestCase):
 		state = script.AccountState(account_keys)
 		line = script.KeyLine(1, "first", script.Fingerprint("256", "SHA256:x", "", "ED25519"))
 		backup, rewrite = script.RemoveKeyStep(state, [line], "1", None, own=False).commands()
-		# The `runuser` prefix is left out: the scripts themselves are what is under test.
+		# Without the user: the scripts themselves are what is under test.
 		for command, code in ((backup, 1), (rewrite, 0)):
-			done = subprocess.run(list(command.words[6 if command.words[0] == "setsid" else 0 :]), capture_output=True, text=True, timeout=30, check=False)
+			done = subprocess.run(list(command.words), capture_output=True, text=True, timeout=30, check=False)
 			self.assertEqual(done.returncode, code, done.stdout + done.stderr)
 		self.assertEqual(target.read_text(), "untouched\n")
 		self.assertEqual(keys.read_text(), "second\n")
@@ -339,6 +344,82 @@ class RealShellTests(unittest.TestCase):
 		before = subprocess.run(["stat", "-c", "%C", str(target)], capture_output=True, text=True, check=True).stdout
 		self.write(target, None)
 		self.assertEqual(subprocess.run(["stat", "-c", "%C", str(target)], capture_output=True, text=True, check=True).stdout, before)
+
+
+@unittest.skipUnless(AS_USER_POSSIBLE, "needs root and runuser")
+class AsUserShellTests(unittest.TestCase):
+	"""Commands run as `nobody`, standing for an account whose owner is hostile."""
+
+	def setUp(self) -> None:
+		self.work = Path(tempfile.mkdtemp(prefix="transitus-sysadmin-"))
+		self.work.chmod(0o755)
+
+	def tearDown(self) -> None:
+		shutil.rmtree(self.work)
+
+	@staticmethod
+	def line(command: Command) -> str:
+		return command.as_user("nobody").render(PrivilegeMode.ROOT)
+
+	def run_command(self, command: Command, **env: str) -> "subprocess.CompletedProcess[str]":
+		return subprocess.run(["sh", "-c", self.line(command)], capture_output=True, text=True, timeout=30, check=False, env={**os.environ, **env})
+
+	def test_the_user_and_the_exit_status_are_kept_and_error_text_is_output(self) -> None:
+		for command, expected in (
+			(Command.argv("id", "-un", mutates=False), (0, "nobody\n")),
+			(Command.sh("echo broken >&2; exit 3", mutates=False), (3, "broken\n")),
+			(Command.argv("test", "-e", "/nonexistent", mutates=False), (1, "")),
+		):
+			done = self.run_command(command)
+			self.assertEqual((done.returncode, done.stdout), expected, done.stderr)
+
+	def test_a_command_that_never_ends_fails_within_its_time_limit(self) -> None:
+		fifo = self.work / "authorized_keys"
+		os.mkfifo(fifo, 0o644)
+		cases = {
+			"fifo": Command.argv("cat", str(fifo), mutates=False, timeout_s=12),
+			"stopped": Command.sh("kill -STOP $$", mutates=False, timeout_s=12),
+			"ignores TERM": Command.sh('trap "" TERM; sleep 40', mutates=False, timeout_s=12),
+			"leaves a process holding the output": Command.sh('setsid sleep 40 & cat "$1"', str(fifo), mutates=False, timeout_s=12),
+		}
+		try:
+			for name, command in cases.items():
+				with self.subTest(name):
+					started = time.monotonic()
+					done = self.run_command(command)
+					self.assertLess(time.monotonic() - started, command.timeout_s)
+					# Neither success nor the 1 that `test` answers for "no such file".
+					self.assertNotIn(done.returncode, (0, 1), done.stdout + done.stderr)
+		finally:
+			with contextlib.suppress(OSError):
+				os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+
+	def test_the_environment_of_root_is_not_passed_on(self) -> None:
+		done = self.run_command(Command.argv("cat", "/proc/self/environ", mutates=False), TRANSITUS_ROOT_SECRET="hunter2")
+		self.assertEqual(done.returncode, 0, done.stdout)
+		self.assertNotIn("hunter2", done.stdout)
+		names = {entry.split("=", 1)[0] for entry in done.stdout.split("\0") if entry}
+		# `runuser` itself sets these to the account's own values.
+		self.assertLessEqual(names, {"LC_ALL", "PATH", "HOME", "SHELL", "USER", "LOGNAME"})
+
+	def test_no_terminal_reaches_the_user_and_output_cannot_drive_it(self) -> None:
+		probe = 'for fd in 0 1 2; do [ -t "$fd" ] && echo "terminal $fd"; done; readlink /proc/$$/fd/*; true < /dev/tty && echo controlling; printf "\\033]52;c;eA==\\007\\n"; echo end >&2'
+		master, slave = os.openpty()
+		try:
+			done = subprocess.run(
+				["sh", "-c", self.line(Command.sh(probe, mutates=False))], stdin=slave, stdout=slave, stderr=slave, start_new_session=True, timeout=30, check=False
+			)
+			output = b""
+			while select.select([master], [], [], 0.5)[0]:
+				output += os.read(master, 65536)
+		finally:
+			os.close(master)
+			os.close(slave)
+		self.assertEqual(done.returncode, 0, output)
+		self.assertIn(b"/dev/null", output)
+		self.assertIn(b"end", output)
+		for unwanted in (b"terminal ", b"/dev/pts", b"controlling\r", b"\x1b", b"\x07"):
+			self.assertNotIn(unwanted, output)
 
 
 # endregion

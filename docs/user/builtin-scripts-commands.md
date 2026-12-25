@@ -169,7 +169,7 @@ The commands are the same on every family: `systemctl list-units --type=service`
 
 ## 12-users-list
 
-Read-only. Lists the human accounts (root and every account with uid 1000 or more and a login shell), or the one named in `user` (empty lists all), with the lock state of the password, the groups and the fingerprints of the keys in `authorized_keys`. Key bodies are never printed. Keys are read only for accounts whose home folder is under `/home` or is `/root`; an account with another home (for example `/var/backups`) is listed without keys. Everything below a home folder is read as that user (`setsid -w runuser -u <user> --`); when that does not work, the account is listed with `could not read as user`
+Read-only. Lists the human accounts (root and every account with uid 1000 or more and a login shell), or the one named in `user` (empty lists all), with the lock state of the password, the groups and the fingerprints of the keys in `authorized_keys`. Key bodies are never printed. Keys are read only for accounts whose home folder is under `/home` or is `/root`; an account with another home (for example `/var/backups`) is listed without keys. Everything below a home folder is read as that user (`runuser -u <user> --`); when that does not work, or the user stops it or lets it time out, that account is listed with `could not read as user` and the others are not affected
 
 | Phase | Commands |
 | --- | --- |
@@ -181,7 +181,7 @@ The commands are the same on every family
 
 ## 13-user-ssh-keys
 
-Works on existing local users only. It never creates or deletes users, never sets or reads passwords and never touches private keys. Every command below the home folder runs as the target user (`setsid -w runuser -u <user> --`); only `restorecon` runs as root
+Works on existing local users only. It never creates or deletes users, never sets or reads passwords and never touches private keys. Every command below the home folder runs as the target user (`runuser -u <user> --`); only `restorecon` runs as root
 
 | Action | Commands |
 | --- | --- |

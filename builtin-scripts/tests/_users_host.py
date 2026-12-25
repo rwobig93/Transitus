@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 # Local packages
-from transitus_sysadmin import BatchRead, Choice, CommandResult, ExitCode, PrivilegeMode, RefusedError, RunResult, SysadminRunner, SysadminTask
+from transitus_sysadmin import BatchRead, Choice, Command, CommandResult, ExitCode, PrivilegeMode, RefusedError, RunResult, SysadminRunner, SysadminTask
+from transitus_sysadmin.protocols import SecretRef
 from transitus_sysadmin.testing import (
 	Answer,
 	CommandTable,
@@ -50,6 +51,8 @@ RSA1 = (
 	"aDRZ8B9CZep+05mHoH7uzVn5VW7D4794ekTgFIQk0alKlQa1giqiA1dUs6AF6v1OWAC3KRbk9pMqg/63BhC45PCZfysftDPZV+P6X6q6rt6EPPVt3sjPmXSZAqDVSBIxQcVFSWB8Ra+o3lvNsax0+3kMgsSDGfeFauh4V3zCxB/"
 	"eyBkX/2JbM9EUWO7FdKpJrwPabgqM/Rjyhbk= bob@buildhost"
 )
+# Not a usable key, but one of the shape and size of an 8192 bit one.
+RSA8192 = "ssh-rsa " + base64.b64encode(b"\0\0\0\7ssh-rsa\0\0\0\3\1\0\1" + struct.pack(">I", 1025) + b"\0" + b"\xa5" * 1024).decode() + " bob@vault"
 EC1 = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCVNL00jYBvzwrLkmdurbo+HpTurJ0pKv17x4mhXqkE73KV7IE3hD80bZHvIRT1wR76ijV6yV04i8k1jdmJSdlg= carol@phone"
 ED3_DIGEST = "SHA256:+hku0PZ5VeExpag37o7RDaQkkkMbIl8G/k3cXCFkVt4"
 EC1_DIGEST = "SHA256:/qKA11R/T6vlJ3IlPFeAThUfAbf7VbYw04oRYhxfssY"
@@ -61,11 +64,13 @@ KEYGEN_STDIN = 'printf "%s\\n" "$1" | ssh-keygen -lf -'
 APPEND_SCRIPT = 'if [ -s "$2" ] && [ -n "$(tail -c 1 "$2")" ]; then printf "\\n" >> "$2"; fi; printf "%s\\n" "$1" >> "$2"'
 BACKUP_SCRIPT = 'if [ -e "$2" ] || [ -L "$2" ]; then echo "$2 already exists"; exit 1; fi; cp -p -- "$1" "$2"'
 REPLACE_SCRIPT = (
-	'umask 077; t=$(mktemp "$2.transitus-new.XXXXXX") || exit 1; cp --preserve=all "$2" "$t" || { rm -f "$t"; exit 1; }; '
-	'grep -vxF -- "$1" "$2" > "$t"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$t" "$2"; then rm -f "$t"; exit 1; fi'
+	'umask 077; while IFS= read -r l || [ -n "$l" ]; do h=$(printf "%s" "$l" | sha256sum); [ "${h%% *}" = "$1" ] && break; done < "$2"; '
+	'[ -n "$l" ] || { echo "the key is no longer in $2"; exit 1; }; '
+	't=$(mktemp "$2.transitus-new.XXXXXX") || exit 1; cp --preserve=all "$2" "$t" || { rm -f "$t"; exit 1; }; '
+	'grep -vxF -- "$l" "$2" > "$t"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$t" "$2"; then rm -f "$t"; exit 1; fi'
 )
 # What `Command.as_user` puts in front of a command; the user name is the group.
-AS_USER = re.compile(r"setsid -w runuser -u ([A-Za-z_][A-Za-z0-9_.-]*) -- ")
+AS_USER = re.compile(r"runuser -u ([A-Za-z_][A-Za-z0-9_.-]*) -- ")
 ROOT_MODES = (PrivilegeMode.ROOT, PrivilegeMode.SUDO_CACHED, PrivilegeMode.SUDO_PASSWORD)
 FORBIDDEN_WORDS = ("useradd", "userdel", "chpasswd", "newusers", "adduser", "deluser", "usermod -p", "chage -d")
 KEY_ENVIRONMENT = "unconfined_u:object_r:user_home_t:s0"
@@ -214,10 +219,10 @@ class SimulatedUsersHost:
 			return None
 		# The actor is whose rights the command has: a user name, or "" for the login user without root.
 		actor = "root" if invocation.mode in ROOT_MODES else ""
-		if words[:4] == ("setsid", "-w", "runuser", "-u") and len(words) > 6 and words[5] == "--":
+		if words[:2] == ("runuser", "-u") and len(words) > 4 and words[3] == "--":
 			if actor != "root":
 				return self.__done(1, "runuser: may not be used by non-root users\n", False)
-			actor, words = words[4], words[6:]
+			actor, words = words[2], words[4:]
 			if actor in self.blocked_users or actor not in self.passwd:
 				return self.__done(1, "runuser: failed to execute\n", self.__changes(words))
 		handlers: dict[str, Callable[[tuple[str, ...], str], Answer | None]] = {
@@ -413,11 +418,14 @@ class SimulatedUsersHost:
 		return self.__done(0, "", True)
 
 	def __replace(self, args: tuple[str, ...], actor: str) -> Answer:
-		line, path = args
+		digest, path = args
 		self.mutations.append(("replace", path))
 		found = self.files.get(path)
 		if found is None or not self.__may_create(actor, path):
 			return self.__done(1, "", True)
+		line = next((line for line in found.content.splitlines() if hashlib.sha256(line.encode()).hexdigest() == digest), None)
+		if line is None:
+			return self.__done(1, f"the key is no longer in {path}\n", True)
 		found.content = "".join(kept + "\n" for kept in found.content.splitlines() if kept != line)
 		return self.__done(0, "", True)
 
@@ -523,8 +531,10 @@ class HostRun:
 	@staticmethod
 	def parts(call: Any) -> list[str]:
 		"""The commands of one call: the parts of a batched read, or the command itself."""
-		batch = BatchRead.split(tuple(shlex.split(call.display)))
-		return [shlex.join(words) for _, words in batch] if batch is not None else [call.display]
+		words = tuple(shlex.split(call.display))
+		user = words[:4] if words[:2] == ("runuser", "-u") else ()
+		batch = BatchRead.split(words[len(user) :])
+		return [shlex.join((*user, *part)) for _, part in batch] if batch is not None else [call.display]
 
 	def displays(self) -> list[str]:
 		"""Every command that ran, each part of a batched read as its own line."""
@@ -567,6 +577,27 @@ class HostRun:
 					raise AssertionError(f"a forbidden command ran: {display}")
 			if display.startswith("passwd ") and not display.startswith("passwd -S "):
 				raise AssertionError(f"passwd ran with something else than -S: {display}")
+
+
+class StoppedRemote(FakeRemote):
+	"""The tab of `run`, where the batch of the account `user` ends with exit `code` after its first `sections` parts; with all of them, a signal
+	ended the second part."""
+
+	def __init__(self, run: HostRun, user: str, sections: int, code: int) -> None:
+		super().__init__(run.table, probe=ProbeOutput(run.host.distro, 1000, "carol"), log=run.log, vault=run.vault)
+		self.__user = user
+		self.__sections = sections
+		self.__code = code
+
+	def run(self, command: Command, *, mode: PrivilegeMode = PrivilegeMode.NONE, secret: SecretRef | None = None, secret_prompt: str | None = None) -> CommandResult:
+		result = super().run(command, mode=mode, secret=secret, secret_prompt=secret_prompt)
+		parts = re.findall(r"@@[a-z]+\d+\n.*?\n@@=\d+\n", result.output, re.DOTALL)
+		if command.run_as != self.__user or not parts:
+			return result
+		if self.__sections == len(parts):
+			parts[1] = re.sub(r"@@=\d+", "@@=137", parts[1])
+			return CommandResult(self.__code, "".join(parts) + "@@end\n")
+		return CommandResult(self.__code, "".join(parts[: self.__sections]))
 
 
 class HostCase(unittest.TestCase):

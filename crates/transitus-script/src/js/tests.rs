@@ -644,6 +644,11 @@ fn a_telnet_session_is_no_tcp_client_without_write_scopes() {
 }
 
 #[test]
+fn a_script_cannot_overwrite_itself_a_neighbour_or_a_module() {
+    JS.assert_a_script_cannot_write_scripts();
+}
+
+#[test]
 fn an_rdp_drive_share_needs_a_matching_filesystem_grant() {
     JS.assert_a_drive_share_needs_a_filesystem_grant();
 }

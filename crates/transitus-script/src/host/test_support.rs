@@ -966,6 +966,37 @@ impl Lang {
         assert_eq!(fixture.sent_text(), ["x", "\r", "y"]);
     }
 
+    /// The folder grant no consent covers does not reach script files: not the script itself,
+    /// not a neighbour, not a module, while a data file beside them is written.
+    pub fn assert_a_script_cannot_write_scripts(&self) {
+        let fixture = Fixture::new();
+        let root = fixture.dir.path().to_owned();
+        std::fs::create_dir(root.join("lib")).expect("lib");
+        let scripts = ["other.lua", "lib/util.mjs", "tool.py"];
+        for name in scripts {
+            write_script(&root, name, "original");
+        }
+        let header = self.manifest(&[], &["filesystem = [\".\"]"]);
+        let write = |path: &str| {
+            let params = json!({ "path": path, "text": "replaced" });
+            format!("{header}{}", (self.call)("fs.write", &params))
+        };
+
+        for path in scripts.iter().chain(&["script.lua", "script.js", "new.py"]) {
+            let err = self.denied(&fixture, &write(path));
+            assert!(err.message.contains("is a script file"), "{err}");
+        }
+        for name in scripts {
+            let text = std::fs::read_to_string(root.join(name)).expect("script");
+            assert_eq!(text, "original", "{name}");
+        }
+        assert!(!root.join("new.py").exists());
+
+        (self.run)(&fixture, &write("report.txt")).expect("a data file");
+        let report = std::fs::read_to_string(root.join("report.txt")).expect("report");
+        assert_eq!(report, "replaced");
+    }
+
     /// The filesystem bypass: an RDP drive share a script saves must be an absolute folder
     /// inside its filesystem grant, on create and on update, on top of `sessions:write`.
     pub fn assert_a_drive_share_needs_a_filesystem_grant(&self) {

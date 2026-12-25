@@ -151,7 +151,7 @@ impl<'a> System<'a> {
     }
 
     fn write(&self, path: &str, text: &str) -> Result<(), ApiError> {
-        let path = self.capabilities.path(path)?;
+        let path = self.capabilities.writable_path(path)?;
         fs::write(path, text).map_err(io_error)
     }
 

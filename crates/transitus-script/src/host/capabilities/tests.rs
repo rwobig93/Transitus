@@ -1,4 +1,6 @@
 use super::*;
+use crate::api::CancelToken;
+use crate::host::{Budget, Limits, System};
 
 #[test]
 fn a_script_without_a_manifest_is_granted_nothing() {
@@ -354,6 +356,116 @@ fn changing_vault_entry_tags_needs_the_credentials_write_scope() {
     for call in &calls {
         assert!(granted.check_request(call).is_ok(), "{}", call.method());
     }
+}
+
+/// A temp folder holding a script folder `tools`, a `library` and a folder `outside` both, with
+/// the capabilities of a script in `tools` granted `filesystem`.
+fn script_folders(filesystem: &[&str]) -> (tempfile::TempDir, Capabilities) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for folder in ["tools", "library", "outside"] {
+        fs::create_dir(dir.path().join(folder)).expect("folder");
+    }
+    let manifest = Manifest {
+        api: vec![Scope::ExportWrite],
+        filesystem: filesystem.iter().map(|path| (*path).to_owned()).collect(),
+        ..Manifest::default()
+    };
+    let capabilities = Capabilities::grant(&manifest, &dir.path().join("tools"))
+        .expect("granted")
+        .with_protected([dir.path().join("library")], &["lua"]);
+    (dir, capabilities)
+}
+
+fn assert_refused(capabilities: &Capabilities, path: &str) {
+    let err = capabilities.writable_path(path).expect_err(path);
+    assert_eq!(err.kind, ErrorKind::PermissionDenied, "{path}: {err}");
+}
+
+#[test]
+fn script_extensions_are_matched_ignoring_case_trailing_dots_and_spaces() {
+    let (_dir, caps) = script_folders(&["."]);
+
+    for name in [
+        "a.lua", "a.LUA", "a.Luau", "a.js", "a.mjs", "a.py", "a.PYW", "a.pyc", "a.pyd", "a.so",
+        "a.py.", "a.py ", "a.lua. .", ".py", "a.txt.py",
+    ] {
+        assert_refused(&caps, name);
+    }
+    for name in ["a.txt", "a.py.txt", "py", "a.lua.bak", "a.json"] {
+        assert!(caps.writable_path(name).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn an_export_cannot_be_written_over_a_script() {
+    let (dir, caps) = script_folders(&["."]);
+    let export = |name: &str| {
+        Request::from_json(
+            "export.write",
+            serde_json::json!({
+                "path": dir.path().join("tools").join(name),
+                "passphrase": "sec_00000000000000000000000000000000",
+            }),
+        )
+        .expect("request")
+    };
+
+    let err = caps.check_request(&export("job.lua")).expect_err("script");
+    assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
+    assert!(caps.check_request(&export("backup.txexport")).is_ok());
+}
+
+#[test]
+fn a_link_with_a_harmless_name_to_a_script_is_refused() {
+    let (dir, caps) = script_folders(&["."]);
+    let tools = dir.path().join("tools");
+    fs::write(tools.join("job.lua"), "").expect("script");
+    if link_file(&tools.join("job.lua"), &tools.join("notes.txt")) {
+        assert_refused(&caps, "notes.txt");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn alternate_data_streams_are_refused() {
+    let (dir, caps) = script_folders(&[".", "../outside"]);
+    fs::write(dir.path().join("tools").join("tool.py"), "").expect("script");
+    fs::write(dir.path().join("outside").join("notes.txt"), "").expect("data");
+    let absolute = dir.path().join("outside").join("notes.txt:hidden");
+
+    for path in [
+        "tool.py::$DATA",
+        "tool.py:stream",
+        "new.txt:stream",
+        absolute.to_str().expect("utf-8"),
+    ] {
+        assert_refused(&caps, path);
+    }
+}
+
+#[test]
+fn a_consented_folder_outside_the_library_may_hold_scripts() {
+    let (dir, caps) = script_folders(&["../outside", "../library"]);
+    let path = |relative: &str| dir.path().join(relative).to_string_lossy().into_owned();
+
+    assert!(caps.writable_path(&path("outside/job.lua")).is_ok());
+    assert_refused(&caps, &path("library/job.lua"));
+    assert!(caps.writable_path(&path("library/report.txt")).is_ok());
+}
+
+#[test]
+fn a_text_file_in_the_script_folder_is_still_written() {
+    let (dir, caps) = script_folders(&["."]);
+    let budget = Budget::start(Limits::default(), CancelToken::new());
+    System::new(&caps, &budget)
+        .call(
+            "fs.write",
+            serde_json::json!({ "path": "report.txt", "text": "done" }),
+        )
+        .expect("written");
+
+    let report = fs::read_to_string(dir.path().join("tools").join("report.txt")).expect("report");
+    assert_eq!(report, "done");
 }
 
 #[cfg(unix)]

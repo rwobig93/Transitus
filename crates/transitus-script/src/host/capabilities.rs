@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use transitus_core::model::{CredentialRef, ProtocolConfig, RdpShare, ScriptSecretName};
 
+use super::registry::EngineRegistry;
 use crate::api::{ApiError, CallOrigin, ErrorKind, Request, SecretGrant};
 use crate::rpc::Scope;
 
@@ -15,6 +16,9 @@ pub const PARAMETERS_MARKER: &str = "transitus:parameters";
 
 /// Every marker a header block can start with; a block also ends where another one starts.
 const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
+
+/// The extensions of the files Python runs or imports.
+const PYTHON_EXTENSIONS: [&str; 5] = ["py", "pyw", "pyc", "pyd", "so"];
 
 /// What a script asks for, as written in its manifest: the comment lines right after a
 /// `transitus:capabilities` line at the top of the script, before any code, read as TOML.
@@ -215,6 +219,10 @@ pub struct Capabilities {
     secrets: Vec<ScriptSecretName>,
     /// Where relative paths of the script start.
     base: PathBuf,
+    /// Canonical folders whose script files the run may not write.
+    protected: Vec<PathBuf>,
+    /// What makes a file a script file, lower case without the dot.
+    script_extensions: Vec<&'static str>,
 }
 
 impl Capabilities {
@@ -224,6 +232,7 @@ impl Capabilities {
     }
 
     /// Grants what `manifest` lists to a script in folder `base`. A filesystem entry must exist.
+    /// The script files below `base` stay read-only ([`Capabilities::writable_path`]).
     pub fn grant(manifest: &Manifest, base: &Path) -> Result<Self, ApiError> {
         let filesystem = manifest
             .filesystem
@@ -244,7 +253,7 @@ impl Capabilities {
             .filter(|scope| manifest.api.contains(scope))
             .collect();
         check_secret_count(&manifest.secrets)?;
-        Ok(Self {
+        let capabilities = Self {
             api,
             filesystem,
             exec: manifest.exec.clone(),
@@ -252,7 +261,28 @@ impl Capabilities {
             vault: manifest.vault.clone(),
             secrets: manifest.secrets.clone(),
             base: base.to_owned(),
-        })
+            protected: Vec::new(),
+            script_extensions: PYTHON_EXTENSIONS.to_vec(),
+        };
+        Ok(capabilities.with_protected([base], &EngineRegistry::builtin().extensions()))
+    }
+
+    /// The same capabilities with the script files below `roots` read-only too, a script file
+    /// being one with an extension in `extensions` (or one of Python's). A root that cannot be
+    /// resolved is left out, since nothing can be written below it.
+    #[must_use]
+    pub fn with_protected(
+        mut self,
+        roots: impl IntoIterator<Item = impl AsRef<Path>>,
+        extensions: &[&'static str],
+    ) -> Self {
+        self.protected.extend(
+            roots
+                .into_iter()
+                .filter_map(|root| fs::canonicalize(root).ok()),
+        );
+        self.script_extensions.extend_from_slice(extensions);
+        self
     }
 
     /// The canonical form of `requested` (relative to the script's folder) when it lies inside
@@ -286,6 +316,43 @@ impl Capabilities {
         }
     }
 
+    /// [`Capabilities::path`] for a file the run writes. Script files in the protected folders
+    /// are refused: a consent holds to a manifest, not to the code below it, so writing one would
+    /// hand the writer that script's grants. On Windows a path naming a file stream is refused
+    /// everywhere, since `tool.py::$DATA` writes `tool.py`.
+    pub fn writable_path(&self, requested: &str) -> Result<PathBuf, ApiError> {
+        if cfg!(windows) && names_a_stream(requested) {
+            return Err(ApiError::denied(format!(
+                "`{requested}` names a file stream, which a script may not write"
+            )));
+        }
+        let canonical = self.path(requested)?;
+        if self.is_protected(&canonical) && self.is_script_file(&canonical) {
+            return Err(ApiError::denied(format!(
+                "`{requested}` is a script file; a script may not write scripts in the script \
+                 library or its own folder"
+            )));
+        }
+        Ok(canonical)
+    }
+
+    fn is_protected(&self, canonical: &Path) -> bool {
+        self.protected
+            .iter()
+            .any(|root| canonical.starts_with(root))
+    }
+
+    /// Windows drops trailing dots and spaces from a file name, so they do not count.
+    fn is_script_file(&self, path: &Path) -> bool {
+        let Some(name) = path.file_name() else {
+            return false;
+        };
+        let name = name.to_string_lossy().to_lowercase();
+        name.trim_end_matches(['.', ' '])
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| self.script_extensions.contains(&extension))
+    }
+
     fn inside_filesystem(&self, canonical: &Path) -> bool {
         self.filesystem
             .iter()
@@ -314,8 +381,9 @@ impl Capabilities {
 
     /// Fails unless the run may make `request`: it needs the API scope
     /// [`Scope::required_for`] names, an RDP drive share it saves must pass
-    /// [`Capabilities::check_drive_share`] and the file `export.write` writes or `import.apply`
-    /// reads must lie inside the filesystem grant ([`Capabilities::path`]). Every in-process API
+    /// [`Capabilities::check_drive_share`], the file `export.write` writes must be writable
+    /// ([`Capabilities::writable_path`]) and the one `import.apply` reads must lie inside the
+    /// filesystem grant ([`Capabilities::path`]). Every in-process API
     /// call goes through it ([`super::RunContext::call`]), whether the API is local or forwarded.
     pub fn check_request(&self, request: &Request) -> Result<(), ApiError> {
         if let Some(scope) = Scope::required_for(request)
@@ -334,7 +402,7 @@ impl Capabilities {
         }
         match request {
             Request::WriteExport(export) => {
-                self.path(&export.path)?;
+                self.writable_path(&export.path)?;
             }
             Request::ImportApply(import) => {
                 self.path(&import.path)?;
@@ -467,6 +535,13 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::Form(_)
         | R::Secret(_) => None,
     }
+}
+
+/// Whether a component of `requested` holds a `:`; the drive prefix is not a component.
+fn names_a_stream(requested: &str) -> bool {
+    Path::new(requested)
+        .components()
+        .any(|part| matches!(part, Component::Normal(name) if name.to_string_lossy().contains(':')))
 }
 
 fn outside(requested: &str) -> ApiError {

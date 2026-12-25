@@ -38,6 +38,13 @@ impl ScriptIdentities {
         self
     }
 
+    /// The script library and, when the host has one, the built-in scripts folder.
+    pub fn roots(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(&self.library_root)
+            .chain(&self.builtin_root)
+            .map(PathBuf::as_path)
+    }
+
     /// The identity of the script at `path`, or `None` when the file cannot be resolved or its
     /// path cannot be an identity (not UTF-8, too long). A file inside both roots takes the
     /// identity of the deeper one.

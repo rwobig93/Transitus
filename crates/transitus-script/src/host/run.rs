@@ -260,7 +260,11 @@ impl ScriptHost {
             }
         };
         let capabilities = Capabilities::grant(&manifest, script.folder())
-            .map_err(|err| ScriptError::from_api(id, err))?;
+            .map_err(|err| ScriptError::from_api(id, err))?
+            .with_protected(
+                self.identities.iter().flat_map(ScriptIdentities::roots),
+                &self.registry.extensions(),
+            );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()

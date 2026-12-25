@@ -20,9 +20,11 @@ use crate::rpc::Scope;
 /// The grants of a manifest that reach beyond the script's own folder and the tab it runs on:
 /// programs, files outside its folder, network endpoints, vault entries and the API scopes that
 /// run commands, reach every tab or a local shell, read or write script secrets or apply an
-/// import. A script that may write its own folder can rewrite its own manifest, so these grants
-/// hold only with the user's consent ([`ScriptConsents`]); everything else in a manifest is
-/// least privilege against mistakes, not a boundary.
+/// import. A manifest is the script's own text, so it says what the script asks for, not what
+/// the user allowed: these grants hold only with the user's consent ([`ScriptConsents`]);
+/// everything else in a manifest is least privilege against mistakes, not a boundary. A script
+/// cannot write script files in its own folder or the library
+/// ([`Capabilities::writable_path`]), so it cannot borrow the consent another script holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RiskyGrants {
     scopes: Vec<Scope>,

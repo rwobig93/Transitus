@@ -5,14 +5,19 @@ mod common;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64ct::Encoding;
-use common::{bounded, drain, ecdsa_p256_key, ed25519_key};
+use common::{
+    Behavior, TestServer, bounded, drain, ecdsa_p256_key, ed25519_key, password_behavior,
+    password_registry,
+};
 use hmac::{KeyInit, Mac};
 use russh::keys::ssh_key::certificate::{Builder, CertType};
-use russh::keys::{Certificate, PrivateKey};
+use russh::keys::{Certificate, PrivateKey, PublicKeyOrCertificate};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use transitus_proto::restriction::{RestrictedSetting, Restriction};
 use transitus_ssh::BoxFuture;
@@ -27,7 +32,9 @@ use transitus_ssh::known_hosts::{
     HostName, KnownHostsStore, Marker, ReadOnlyKnownHosts, parse_known_hosts,
 };
 use transitus_ssh::profile::AlgorithmProfile;
-use transitus_ssh::verifier::{HostKeyContext, HostKeyVerifier};
+use transitus_ssh::prompt::NoPrompter;
+use transitus_ssh::pty::{PtyRequest, SessionRequest};
+use transitus_ssh::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, PinnedHostKeys};
 
 struct NoopServer;
 
@@ -59,13 +66,12 @@ impl HostServer {
                 .collect::<Vec<_>>()
                 .into();
         }
-        let config = Arc::new(russh::server::Config {
-            keys,
-            certificates: options.certificates,
-            preferred,
-            inactivity_timeout: None,
-            ..Default::default()
-        });
+        let mut config = russh::server::Config::default();
+        config.keys = keys;
+        config.certificates = options.certificates;
+        config.preferred = preferred;
+        config.inactivity_timeout = None;
+        let config = Arc::new(config);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let task = tokio::spawn(async move {
@@ -922,7 +928,7 @@ async fn a_server_without_strict_kex_warns_and_policy_can_refuse_it() {
         "{seen:?}"
     );
 
-    // Policy requires strict KEX: refused. russh 0.66.1 reports the key exchange only after the host key
+    // Policy requires strict KEX: refused. russh reports the key exchange only after the host key
     // was accepted, so a new host is prompted for first; a known host is refused without a prompt.
     let unknown = HostServer::start(
         vec![ed25519_key()],
@@ -974,4 +980,69 @@ async fn a_server_without_strict_kex_warns_and_policy_can_refuse_it() {
         .expect("strict kex server");
     assert!(client.negotiated().unwrap().strict_kex);
     assert!(!drain(&mut events).contains(&SshEvent::Warning(SshWarning::StrictKexNotNegotiated)));
+}
+
+/// Accepts one key and counts how often it was asked.
+struct CountingVerifier {
+    inner: PinnedHostKeys,
+    calls: AtomicUsize,
+}
+
+impl HostKeyVerifier for CountingVerifier {
+    fn verify<'a>(
+        &'a self,
+        context: &'a HostKeyContext,
+        key: &'a PublicKeyOrCertificate,
+    ) -> BoxFuture<'a, HostKeyDecision> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.verify(context, key)
+    }
+}
+
+#[tokio::test]
+async fn a_server_rekey_with_the_same_host_key_keeps_the_session() {
+    let server = TestServer::start(Behavior {
+        rekey_write_limit: Some(64 * 1024),
+        ..password_behavior()
+    })
+    .await;
+    let verifier = Arc::new(CountingVerifier {
+        inner: PinnedHostKeys::new([server.host_key.clone()]),
+        calls: AtomicUsize::new(0),
+    });
+    let config = server.config("alice");
+    let mut events = config.events.subscribe();
+    let mut client = bounded(SshClient::connect(config, verifier.clone()))
+        .await
+        .expect("connect");
+    bounded(client.authenticate(&password_registry("hunter2"), Arc::new(NoPrompter)))
+        .await
+        .expect("authenticate");
+    let mut session = bounded(client.open_session(&SessionRequest::shell(PtyRequest::default())))
+        .await
+        .expect("shell");
+    let (mut reader, mut writer) = session.take_io().expect("streams");
+    let mut welcome = [0u8; "welcome\r\n".len()];
+    bounded(reader.read_exact(&mut welcome))
+        .await
+        .expect("greeting");
+
+    let line = vec![b'x'; 32 * 1024];
+    let mut echoed = vec![0u8; line.len()];
+    for _ in 0..8 {
+        bounded(async {
+            writer.write_all(&line).await.expect("write");
+            writer.flush().await.expect("flush");
+            reader.read_exact(&mut echoed).await.expect("read");
+        })
+        .await;
+        assert!(echoed == line);
+    }
+
+    let exchanges = drain(&mut events)
+        .iter()
+        .filter(|event| matches!(event, SshEvent::Negotiated(_)))
+        .count();
+    assert!(exchanges >= 2, "the server started a new key exchange");
+    assert_eq!(verifier.calls.load(Ordering::SeqCst), 1);
 }

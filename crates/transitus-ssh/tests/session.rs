@@ -643,3 +643,29 @@ async fn unrequested_server_channels_are_rejected() {
         SshWarning::UnexpectedChannelRejected("forwarded-tcpip".into())
     )));
 }
+
+/// russh returns the receive window only as a channel is read, on both sides, so a shell that
+/// moves more than one window works only while both ends keep reading.
+#[tokio::test]
+async fn a_shell_echo_larger_than_the_window_completes() {
+    let server = TestServer::start(password_behavior()).await;
+    let client = connect_with_password(&server, server.config("alice")).await;
+    let mut session = bounded(client.open_session(&shell_request()))
+        .await
+        .unwrap();
+    let (mut reader, mut writer) = session.take_io().unwrap();
+    read_until(&mut reader, "welcome\r\n").await;
+
+    // In steps: two russh ends that both have a full socket to write to wait for each other.
+    let line: Vec<u8> = (0..32 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let mut echoed = vec![0u8; line.len()];
+    for step in 0..80 {
+        bounded(async {
+            writer.write_all(&line).await.expect("write");
+            writer.flush().await.expect("flush");
+            reader.read_exact(&mut echoed).await.expect("read");
+        })
+        .await;
+        assert!(echoed == line, "step {step} came back different");
+    }
+}

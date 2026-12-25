@@ -387,14 +387,13 @@ impl SshServer {
         } else {
             MethodKind::Password
         };
-        let config = Arc::new(russh::server::Config {
-            methods: MethodSet::from(&[method][..]),
-            auth_rejection_time: Duration::ZERO,
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            keys: vec![host],
-            inactivity_timeout: None,
-            ..Default::default()
-        });
+        let mut config = russh::server::Config::default();
+        config.methods = MethodSet::from(&[method][..]);
+        config.auth_rejection_time = Duration::ZERO;
+        config.auth_rejection_time_initial = Some(Duration::ZERO);
+        config.keys = vec![host];
+        config.inactivity_timeout = None;
+        let config = Arc::new(config);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let log: Log = Arc::default();

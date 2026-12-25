@@ -82,14 +82,13 @@ impl Handler for Stalling {
 async fn connect(server: Stalling) -> SshClient {
     let host = ed25519_key();
     let verifier = Arc::new(PinnedHostKeys::new([host.public_key().clone()]));
-    let server_config = Arc::new(russh::server::Config {
-        methods: MethodSet::from(&[MethodKind::Password, MethodKind::PublicKey][..]),
-        auth_rejection_time: Duration::ZERO,
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        keys: vec![host],
-        inactivity_timeout: None,
-        ..Default::default()
-    });
+    let mut server_config = russh::server::Config::default();
+    server_config.methods = MethodSet::from(&[MethodKind::Password, MethodKind::PublicKey][..]);
+    server_config.auth_rejection_time = Duration::ZERO;
+    server_config.auth_rejection_time_initial = Some(Duration::ZERO);
+    server_config.keys = vec![host];
+    server_config.inactivity_timeout = None;
+    let server_config = Arc::new(server_config);
     let (client_end, server_end) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         if let Ok(running) = russh::server::run_stream(server_config, server_end, server).await {

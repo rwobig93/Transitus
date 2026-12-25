@@ -114,7 +114,7 @@ Implemented in `crates/transitus-term` (`SecurityGate`)
 
 ## SSH, RDP and VNC defaults
 
-- SSH host keys: trust on first use with a fingerprint prompt, a known_hosts compatible store, and `@cert-authority` host CAs
+- SSH host keys: trust on first use with a fingerprint prompt, a known_hosts compatible store, and `@cert-authority` host CAs. A later key exchange of the same connection (a re-key) must present the same host key or certificate, otherwise the session ends. A server that renews its host certificate during a session is disconnected and connects again normally
 - Legacy algorithms are an opt-in per profile; the profile editor shows that a profile allows legacy algorithms and a session warns while a legacy algorithm is negotiated; never downgrade silently
 - Strict KEX (Terrapin countermeasure): warn when the peer lacks it
 - Agent forwarding is off by default with a warning; prefer jump hosts. X11 is untrusted by default and trusted is an explicit opt-in

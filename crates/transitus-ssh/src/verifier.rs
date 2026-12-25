@@ -60,8 +60,10 @@ pub enum KexVerdict {
 ///
 /// Order within one handshake: [`prepare_algorithms`](Self::prepare_algorithms) before the
 /// connection starts, then [`verify_noted`](Self::verify_noted) once the host key is received, then
-/// [`review_kex`](Self::review_kex) when the initial key exchange completes (russh 0.66.1 calls
-/// `kex_done` only after the host key was accepted). russh does not re-check the host key on rekey.
+/// [`review_kex`](Self::review_kex) when the initial key exchange completes (russh calls
+/// `kex_done` only after the host key was accepted). A re-key does not ask the verifier: russh
+/// itself ends the connection when the server presents another key or certificate than the one
+/// accepted here.
 pub trait HostKeyVerifier: Send + Sync {
     fn verify<'a>(
         &'a self,

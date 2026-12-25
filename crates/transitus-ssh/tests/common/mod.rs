@@ -10,7 +10,7 @@ pub mod sftp_server;
 // The legacy SCP server behind `Behavior::scp`.
 pub mod scp_server;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -154,6 +154,8 @@ pub struct Behavior {
     /// Answer every `exec` request with failure (a forced command or a device without exec
     /// support).
     pub refuse_exec: bool,
+    /// Start a new key exchange after the server wrote this many bytes.
+    pub rekey_write_limit: Option<usize>,
 }
 
 impl Default for Behavior {
@@ -172,6 +174,7 @@ impl Default for Behavior {
             sftp: None,
             scp: None,
             refuse_exec: false,
+            rekey_write_limit: None,
         }
     }
 }
@@ -197,15 +200,17 @@ impl TestServer {
     pub async fn start(behavior: Behavior) -> Self {
         let host = ed25519_key();
         let host_key = host.public_key().clone();
-        let config = Arc::new(russh::server::Config {
-            methods: MethodSet::from(&behavior.methods[..]),
-            auth_rejection_time: Duration::ZERO,
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            keys: vec![host],
-            inactivity_timeout: None,
-            max_auth_attempts: 50,
-            ..Default::default()
-        });
+        let mut config = russh::server::Config::default();
+        config.methods = MethodSet::from(&behavior.methods[..]);
+        config.auth_rejection_time = Duration::ZERO;
+        config.auth_rejection_time_initial = Some(Duration::ZERO);
+        config.keys = vec![host];
+        config.inactivity_timeout = None;
+        config.max_auth_attempts = 50;
+        if let Some(limit) = behavior.rekey_write_limit {
+            config.limits.rekey_write_limit = limit;
+        }
+        let config = Arc::new(config);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local addr");
         let log: Log = Arc::default();
@@ -235,6 +240,7 @@ impl TestServer {
                     behavior: behavior.clone(),
                     log: accept_log.clone(),
                     channels: HashMap::new(),
+                    logged: HashSet::new(),
                     shells: Vec::new(),
                     readers: Vec::new(),
                     forwarded: 0,
@@ -356,7 +362,10 @@ impl scp_server::Finish {
 struct FixtureHandler {
     behavior: Arc<Behavior>,
     log: Log,
+    /// Session channels no request has taken over yet.
     channels: HashMap<ChannelId, Channel<Msg>>,
+    /// Session channels whose data is logged.
+    logged: HashSet<ChannelId>,
     shells: Vec<ChannelId>,
     /// Exec channels running `readline`, which answer with the first chunk of stdin.
     readers: Vec<ChannelId>,
@@ -367,6 +376,20 @@ struct FixtureHandler {
 impl FixtureHandler {
     fn log(&self, entry: impl Into<String>) {
         self.log.lock().unwrap().push(entry.into());
+    }
+
+    /// Takes the channel over as a raw stream, whose bulk data nobody wants logged.
+    fn take_stream(&mut self, channel: ChannelId) -> Option<Channel<Msg>> {
+        self.logged.remove(&channel);
+        self.channels.remove(&channel)
+    }
+
+    /// Reads the channel's own copy of the data [`Handler::data`](russh::server::Handler::data)
+    /// answers: russh returns the receive window to the client only as the channel is read.
+    fn drain(&mut self, channel: ChannelId) {
+        if let Some(mut stream) = self.channels.remove(&channel) {
+            tokio::spawn(async move { while stream.wait().await.is_some() {} });
+        }
     }
 
     fn accepts_key(&self, key: &PublicKey) -> bool {
@@ -475,6 +498,7 @@ impl russh::server::Handler for FixtureHandler {
     ) -> Result<(), Self::Error> {
         reply.accept().await;
         self.log("channel:session");
+        self.logged.insert(channel.id());
         self.channels.insert(channel.id(), channel);
         Ok(())
     }
@@ -517,6 +541,7 @@ impl russh::server::Handler for FixtureHandler {
     ) -> Result<(), Self::Error> {
         self.log("shell");
         self.shells.push(channel);
+        self.drain(channel);
         session.channel_success(channel)?;
         session.data(channel, b"welcome\r\n".to_vec())?;
         Ok(())
@@ -537,7 +562,7 @@ impl russh::server::Handler for FixtureHandler {
         if scp_server::ScpServer::handles(&command)
             && let Some(server) = self.behavior.scp.clone()
         {
-            let Some(stream) = self.channels.remove(&channel) else {
+            let Some(stream) = self.take_stream(channel) else {
                 session.channel_failure(channel)?;
                 return Ok(());
             };
@@ -554,6 +579,7 @@ impl russh::server::Handler for FixtureHandler {
             });
             return Ok(());
         }
+        self.drain(channel);
         session.channel_success(channel)?;
         // Scripted endings for the exec capture tests: `hang` never ends, `readline` waits for
         // stdin, `noclose` ends its output without a status or a close, `nostatus` also closes,
@@ -624,8 +650,7 @@ impl russh::server::Handler for FixtureHandler {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        // Channels taken over as raw streams (sftp, scp) carry bulk data nobody wants logged.
-        if self.channels.contains_key(&channel) {
+        if self.logged.contains(&channel) {
             self.log(format!("data:{}", String::from_utf8_lossy(data)));
         }
         if self.shells.contains(&channel) {
@@ -690,7 +715,7 @@ impl russh::server::Handler for FixtureHandler {
                 return Ok(());
             }
         };
-        let Some(stream) = self.channels.remove(&channel) else {
+        let Some(stream) = self.take_stream(channel) else {
             session.channel_failure(channel)?;
             return Ok(());
         };
@@ -757,6 +782,7 @@ impl russh::server::Handler for FixtureHandler {
     ) -> Result<(), Self::Error> {
         self.log("close");
         self.channels.remove(&channel);
+        self.logged.remove(&channel);
         Ok(())
     }
 

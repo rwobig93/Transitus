@@ -46,7 +46,7 @@ ironrdp-rdpdr = "0.10.0"
 # `rdp_webauthn_decode`: the request guard (`channels/webauthn/guard.rs`) needs only the MS-RDPEWA
 # codec (sans-IO; it pulls ironrdp-dvc and ironrdp-svc, not the session crates) and sha2.
 ironrdp-rdpewa = "0.4.0"
-russh = { version = "0.66.2", default-features = false, features = [
+russh = { version = "0.67.1", default-features = false, features = [
     "cipher-3des",
     "cipher-aes-cbc",
     "cipher-aes-ctr",

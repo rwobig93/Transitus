@@ -65,12 +65,11 @@ async fn connect_under(
     let pinned = Arc::new(PinnedHostKeys::new(
         hosts.iter().map(|host| host.public_key().clone()),
     ));
-    let server_config = Arc::new(russh::server::Config {
-        keys: hosts,
-        preferred: server_preferred,
-        inactivity_timeout: None,
-        ..Default::default()
-    });
+    let mut server_config = russh::server::Config::default();
+    server_config.keys = hosts;
+    server_config.preferred = server_preferred;
+    server_config.inactivity_timeout = None;
+    let server_config = Arc::new(server_config);
     let (client_end, server_end) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         if let Ok(running) = russh::server::run_stream(server_config, server_end, NoAuth).await {

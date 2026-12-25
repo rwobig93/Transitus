@@ -411,7 +411,7 @@ impl russh::client::Handler for ClientHandler {
         if std::mem::replace(&mut self.initial_kex_done, true) {
             return Ok(());
         }
-        // Initial key exchange. russh 0.66.1 calls this only after `check_server_key`
+        // Initial key exchange. russh calls this only after `check_server_key`
         // accepted the host key, so a policy refusal follows any TOFU prompt.
         if !negotiated.strict_kex {
             tracing::warn!(host = %self.context.host, port = self.context.port, "server does not support strict KEX (Terrapin, CVE-2023-48795)");
@@ -565,9 +565,16 @@ impl russh::client::Handler for ClientHandler {
                 Ok(())
             }
             DisconnectReason::Error(err) => {
+                // During a re-key only russh's own comparison with the accepted key gives this error.
+                let error = if self.initial_kex_done && matches!(err, russh::Error::UnknownKey) {
+                    tracing::warn!(host = %self.context.host, port = self.context.port, "the server presented a different host key during a key exchange");
+                    "the server presented a different host key during a key exchange".to_owned()
+                } else {
+                    err.to_string()
+                };
                 self.shared.record_end_reason(SessionEnd::Failed {
                     cause: EndCause::of(&err),
-                    error: err.to_string(),
+                    error,
                 });
                 Err(err)
             }
@@ -648,6 +655,10 @@ mod tests {
 
     /// Runs a handler's `disconnected` hook with `reason` and returns the end it published.
     async fn end_after(reason: DisconnectReason<russh::Error>) -> SessionEnd {
+        end_of(false, reason).await
+    }
+
+    async fn end_of(initial_kex_done: bool, reason: DisconnectReason<russh::Error>) -> SessionEnd {
         let shared = Arc::new(SessionShared::new(
             crate::events::channel(),
             ResourceProbe::new(),
@@ -663,6 +674,7 @@ mod tests {
             Arc::new(crate::verifier::PinnedHostKeys::new([])),
             shared,
         );
+        handler.initial_kex_done = initial_kex_done;
         let _ = russh::client::Handler::disconnected(&mut handler, reason).await;
         drop(handler);
         let end = ended.borrow_and_update().clone();
@@ -698,6 +710,28 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn a_changed_key_on_rekey_is_reported_in_the_end_reason() {
+        let end = end_of(true, DisconnectReason::Error(russh::Error::UnknownKey)).await;
+        assert_eq!(
+            end,
+            SessionEnd::Failed {
+                cause: EndCause::Other,
+                error: "the server presented a different host key during a key exchange".into()
+            }
+        );
+
+        // A key refused on the initial exchange keeps its own report.
+        let end = end_of(false, DisconnectReason::Error(russh::Error::UnknownKey)).await;
+        assert_eq!(
+            end,
+            SessionEnd::Failed {
+                cause: EndCause::Other,
+                error: russh::Error::UnknownKey.to_string()
+            }
+        );
     }
 
     #[tokio::test]

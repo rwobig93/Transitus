@@ -251,15 +251,14 @@ impl SshClient {
             )
             .await;
         let handler = ClientHandler::new(context, verifier, shared.clone());
-        let russh_config = Arc::new(russh::client::Config {
-            preferred,
-            // Keepalive is driven by the scheduler through `SshClient::ping`, and idle
-            // sessions must not be dropped by russh on its own.
-            keepalive_interval: None,
-            inactivity_timeout: None,
-            nodelay: true,
-            ..Default::default()
-        });
+        let mut russh_config = russh::client::Config::default();
+        russh_config.preferred = preferred;
+        // Keepalive is driven by the scheduler through `SshClient::ping`, and idle
+        // sessions must not be dropped by russh on its own.
+        russh_config.keepalive_interval = None;
+        russh_config.inactivity_timeout = None;
+        russh_config.nodelay = true;
+        let russh_config = Arc::new(russh_config);
         let handshake = russh::client::connect_stream(russh_config, stream, handler);
         let Some(result) = pausable_timeout(budget, shared.subscribe_verifying(), handshake).await
         else {

@@ -457,8 +457,7 @@ impl Vault {
         let keys = self.unlocked()?;
         let _lock = self.vault_lock()?;
         self.check_keys(&self.reload()?)?;
-        // An unreadable file is overwritten as before: saving again is how it is repaired.
-        let previous = self.entries.load(entry.id).ok().map(Loaded::into_value);
+        let previous = self.previous_record(entry.id)?;
         if previous.as_ref().is_some_and(EntryRecord::is_link) {
             return Err(VaultError::ReadOnlyEntry(entry.id));
         }
@@ -468,6 +467,17 @@ impl Vault {
         self.labels
             .set(entry.id, entry.label.clone(), entry.tags.clone());
         Ok(())
+    }
+
+    /// The record a write of entry `id` replaces; `None` for no file and for an unreadable
+    /// one, which is overwritten: saving again is how it is repaired. A file of a newer version
+    /// is an error, so its allowed scripts and link are not lost.
+    pub(crate) fn previous_record(&self, id: CredentialRef) -> Result<Option<EntryRecord>> {
+        match self.entries.load(id) {
+            Ok(loaded) => Ok(Some(loaded.into_value())),
+            Err(err @ LoadError::NewerVersion { .. }) => Err(err.into()),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Deletes the entry, every backup of it and any temp file a crashed write of it left

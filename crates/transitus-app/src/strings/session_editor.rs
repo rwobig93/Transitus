@@ -1266,6 +1266,10 @@ pub fn profile_load_error(error: &LoadError) -> String {
     match error {
         LoadError::NotFound(_) => "That profile no longer exists".to_owned(),
         LoadError::CorruptNoBackup { .. } => "That profile's file cannot be read".to_owned(),
+        LoadError::NewerVersion { .. } => {
+            "That profile was written by a newer version of Transitus; update Transitus to use it"
+                .to_owned()
+        }
     }
 }
 

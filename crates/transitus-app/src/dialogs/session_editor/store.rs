@@ -418,7 +418,9 @@ impl From<LoadError> for EditorError {
     fn from(err: LoadError) -> Self {
         match err {
             LoadError::NotFound(_) => Self::Gone,
-            other @ LoadError::CorruptNoBackup { .. } => Self::Failed(other.to_string()),
+            other @ (LoadError::CorruptNoBackup { .. } | LoadError::NewerVersion { .. }) => {
+                Self::Failed(other.to_string())
+            }
         }
     }
 }

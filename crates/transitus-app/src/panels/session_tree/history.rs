@@ -51,7 +51,7 @@ struct HistoryStore {
 impl HistoryStore {
     fn open(config_dir: &Path) -> io::Result<Self> {
         Ok(Self {
-            store: SingletonStore::open(config_dir, FILE_NAME, MAX_BACKUPS)?,
+            store: SingletonStore::open(config_dir, FILE_NAME, MAX_BACKUPS)?.replacing_newer(),
         })
     }
 

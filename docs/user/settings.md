@@ -298,7 +298,7 @@ Portable mode: if an empty file named `portable` sits next to the program (the p
 | Data: `updates/` | Downloaded update packages, the update state (`state.toml`) and Windows Installer logs |
 | Data: `vault/` | The [credential vault](vault.md#files), when one exists |
 
-The folders are created for your user only: mode `0700` on Linux, and on Windows an access list that allows only your account and SYSTEM and ignores the permissions of the folder above. On Windows Transitus does not change a folder that already exists; when other accounts can change one, for example a portable `data` folder made directly under `C:\`, every start writes a warning to the log. Every change writes a temporary file and renames it, under a lock shared with the command line, and keeps up to five earlier copies in a `.backups` folder beside the file. If a file is damaged, Transitus falls back to the newest valid copy
+The folders are created for your user only: mode `0700` on Linux, and on Windows an access list that allows only your account and SYSTEM and ignores the permissions of the folder above. On Windows Transitus does not change a folder that already exists; when other accounts can change one, for example a portable `data` folder made directly under `C:\`, every start writes a warning to the log. Every change writes a temporary file and renames it, under a lock shared with the command line, and keeps up to five earlier copies in a `.backups` folder beside the file. If a file is damaged, Transitus falls back to the newest valid copy. A file written by a newer version of Transitus is not damaged: it is neither replaced by a copy nor written over, and Transitus asks to be updated. Window and panel layout, histories and the trigger and update state start over instead
 
 To back up Transitus, copy the config and data folders while it is not running, or [export](import-export.md#export-to-a-file) your sessions, profiles and button bars to one encrypted file from **Settings > Import and export**, and [import](import-export.md#import) it there to restore
 
@@ -310,7 +310,7 @@ An administrator can fix settings for every user: in the registry key `HKLM\Soft
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| "Settings could not be loaded, so editing is disabled: ..." | `settings.toml` is unreadable | Fix or remove the file; an earlier copy is in `.backups` |
+| "Settings could not be loaded, so editing is disabled: ..." | `settings.toml` is unreadable, or a newer version of Transitus wrote it | Update Transitus for a newer file, otherwise fix or remove it; an earlier copy is in `.backups` |
 | "The change was not saved: ..." | The config folder is not writable | Check permissions |
 | "Theme file ... was not loaded: ..." | The custom theme is invalid | Fix the field the message names |
 | A setting shows **Locked** | An administrator manages it | Ask your administrator |

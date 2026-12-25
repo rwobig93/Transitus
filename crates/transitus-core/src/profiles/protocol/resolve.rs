@@ -35,7 +35,7 @@ use crate::profiles::protocol::{
     TagCredentials, TagMatcher, TagPick,
 };
 use crate::settings::{EffectiveSettings, LockedFields, ProvidedProfiles};
-use crate::storage::TypedStore;
+use crate::storage::{LoadError, TypedStore};
 
 /// Admin-managed values that act as defaults rather than locks, and the application settings
 /// that sit below them.
@@ -494,9 +494,10 @@ macro_rules! protocol_layers {
             data_root: &Path,
             profiles: &mut HashMap<ProtocolProfileId, ProfileLayer>,
             defaults: &mut ProtocolDefaults,
+            newer: &mut NewerFiles,
         ) {
-            $(load_kind::<$kind>(data_root, profiles);)*
-            *defaults = ProtocolDefaultsStore::read_all(data_root);
+            $(load_kind::<$kind>(data_root, profiles, &mut newer.profiles);)*
+            (*defaults, newer.defaults) = ProtocolDefaultsStore::read_all(data_root);
         }
 
         /// A profile of `protocol` named `name` that sets what `layer` sets in its groups.
@@ -588,8 +589,11 @@ protocol_layers! {
 /// Reads every stored profile of kind `P`. Problems are logged and leave out what could not be
 /// read. A built-in profile wins over a stored file that uses its id, as in
 /// [`ProfileStore::load`](crate::profiles::ProfileStore::load).
-fn load_kind<P>(data_root: &Path, profiles: &mut HashMap<ProtocolProfileId, ProfileLayer>)
-where
+fn load_kind<P>(
+    data_root: &Path,
+    profiles: &mut HashMap<ProtocolProfileId, ProfileLayer>,
+    newer: &mut HashMap<ProtocolProfileId, (ProfileProtocol, String)>,
+) where
     P: ProtocolKind,
     for<'p> ProfileLayer: From<&'p P>,
 {
@@ -612,6 +616,9 @@ where
                     }
                     Err(err) => {
                         tracing::warn!(?id, error = %err, "a protocol profile could not be read");
+                        if matches!(err, LoadError::NewerVersion { .. }) {
+                            newer.insert(id, (P::PROTOCOL, err.to_string()));
+                        }
                     }
                 }
             }
@@ -845,6 +852,14 @@ impl<'s> Stack<'s> {
     }
 }
 
+/// The protocol profiles and the defaults file that a newer version wrote, each with the text
+/// that says so. None of them is read.
+#[derive(Clone, Debug, Default)]
+struct NewerFiles {
+    profiles: HashMap<ProtocolProfileId, (ProfileProtocol, String)>,
+    defaults: Option<String>,
+}
+
 /// The protocol profiles, the default of each protocol and the policy baseline: everything a
 /// session's effective settings are resolved from.
 #[derive(Clone, Debug)]
@@ -857,6 +872,7 @@ pub struct ProtocolProfileSet {
     /// The tagged vault credentials a session's unset credential resolves to by its tags,
     /// ahead of any profile's credential.
     tag_credentials: TagCredentials,
+    newer: NewerFiles,
 }
 
 impl ProtocolProfileSet {
@@ -875,6 +891,7 @@ impl ProtocolProfileSet {
             policy: policy.layer(),
             app_settings: policy.app_settings_layer(),
             tag_credentials: TagCredentials::none(),
+            newer: NewerFiles::default(),
         };
         set.provide(provided);
         set
@@ -895,14 +912,21 @@ impl ProtocolProfileSet {
         provided: &ProvidedProfiles,
     ) -> Self {
         let mut set = Self::providing(policy, &ProvidedProfiles::default());
-        load_every_kind(data_root, &mut set.profiles, &mut set.defaults);
+        load_every_kind(
+            data_root,
+            &mut set.profiles,
+            &mut set.defaults,
+            &mut set.newer,
+        );
         set.provide(provided);
         set
     }
 
     fn provide(&mut self, provided: &ProvidedProfiles) {
         for profile in provided.iter() {
-            self.insert(profile.layer());
+            let layer = profile.layer();
+            self.newer.profiles.remove(&layer.id);
+            self.insert(layer);
         }
     }
 
@@ -956,6 +980,38 @@ impl ProtocolProfileSet {
     /// The default profile pointer of `protocol`, whether or not it still loads.
     pub fn default_id(&self, protocol: ProfileProtocol) -> Option<ProtocolProfileId> {
         self.defaults.get(protocol)
+    }
+
+    /// Why `session` must not be connected: a protocol profile or the defaults file it may
+    /// depend on was written by a newer version, so a jump host or a stricter setting of it
+    /// would be lost.
+    pub fn newer_version_block(&self, session: &Session) -> Option<&str> {
+        let protocol = ProfileProtocol::of(&session.protocol);
+        if let Some(id) = session.protocol_profile {
+            if let Some((_, reason)) = self.newer.profiles.get(&id) {
+                return Some(reason);
+            }
+            if self.of_protocol(id, protocol).is_some() {
+                return None;
+            }
+        }
+        self.newer_default_block(protocol).or_else(|| {
+            // The tags of an unread profile are unknown, so it may be one of this session's.
+            (!session.tags.is_empty())
+                .then(|| self.newer.profiles.values().find(|(of, _)| *of == protocol))
+                .flatten()
+                .map(|(_, reason)| reason.as_str())
+        })
+    }
+
+    /// [`newer_version_block`](Self::newer_version_block) for a connect of `protocol` that
+    /// names no profile and has no tags (quick connect).
+    pub fn newer_default_block(&self, protocol: ProfileProtocol) -> Option<&str> {
+        self.newer.defaults.as_deref().or_else(|| {
+            let id = self.defaults.get(protocol)?;
+            let (_, reason) = self.newer.profiles.get(&id)?;
+            Some(reason)
+        })
     }
 
     /// `profile` as it is about to be saved.

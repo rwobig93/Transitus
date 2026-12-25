@@ -394,7 +394,8 @@ pub struct WindowsStore {
 impl WindowsStore {
     pub fn open(config_dir: &Path) -> io::Result<Self> {
         Ok(Self {
-            store: SingletonStore::open(config_dir, WINDOWS_FILE_NAME, MAX_LAYOUT_BACKUPS)?,
+            store: SingletonStore::open(config_dir, WINDOWS_FILE_NAME, MAX_LAYOUT_BACKUPS)?
+                .replacing_newer(),
         })
     }
 
@@ -493,7 +494,8 @@ pub struct WorkspaceStore {
 impl WorkspaceStore {
     pub fn open(config_dir: &Path) -> io::Result<Self> {
         Ok(Self {
-            store: SingletonStore::open(config_dir, LAYOUT_FILE_NAME, MAX_LAYOUT_BACKUPS)?,
+            store: SingletonStore::open(config_dir, LAYOUT_FILE_NAME, MAX_LAYOUT_BACKUPS)?
+                .replacing_newer(),
         })
     }
 

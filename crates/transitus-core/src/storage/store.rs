@@ -101,6 +101,17 @@ pub enum LoadError {
     /// The primary file and every backup failed to load.
     #[error("failed to load `{path}`, and no backup could be loaded either: {last_error}")]
     CorruptNoBackup { path: PathBuf, last_error: String },
+    /// The file, or a backup newer than every readable one, has a later format. Nothing older
+    /// is loaded in its place.
+    #[error(
+        "`{path}` was written by a newer version of Transitus (format {found}, this version \
+         reads up to {supported}); update Transitus to use it"
+    )]
+    NewerVersion {
+        path: PathBuf,
+        found: u32,
+        supported: u32,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -121,6 +132,16 @@ pub enum StoreError {
     /// The value is provided by the administrator's policy and has no file to write.
     #[error("a profile provided by your administrator cannot be written")]
     Managed,
+    /// The file has a later format, so it is left as it is.
+    #[error(
+        "`{path}` was written by a newer version of Transitus (format {found}, this version \
+         reads up to {supported}); update Transitus to use it"
+    )]
+    NewerVersion {
+        path: PathBuf,
+        found: u32,
+        supported: u32,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -180,7 +201,8 @@ fn read_and_parse<T: Versioned>(path: &Path, migrator: &Migrator<T>) -> Result<T
 /// Shared load-with-backup-fallback logic for [`TypedStore`] and
 /// [`SingletonStore`]: a corrupt/unparsable primary file logs a warning and
 /// falls back to the newest backup that parses, only erroring when every
-/// backup also fails.
+/// backup also fails. A file of a newer version is not damage: neither an
+/// older backup nor one behind a newer backup stands in for it.
 fn load_with_fallback<T: Versioned>(
     primary: &Path,
     rotator: &BackupRotator,
@@ -193,6 +215,11 @@ fn load_with_fallback<T: Versioned>(
 
     match read_and_parse(primary, migrator) {
         Ok(value) => Ok(Loaded::Fresh(value)),
+        Err(ParseFailure::FutureSchema(found, supported)) => Err(LoadError::NewerVersion {
+            path: primary.to_path_buf(),
+            found,
+            supported,
+        }),
         Err(primary_err) => {
             tracing::warn!(
                 path = %primary.display(),
@@ -202,13 +229,23 @@ fn load_with_fallback<T: Versioned>(
 
             let backups = rotator.list_backups(display_name).unwrap_or_default();
             for backup_path in backups {
-                if let Ok(value) = read_and_parse(&backup_path, migrator) {
-                    tracing::warn!(
-                        primary = %primary.display(),
-                        backup = %backup_path.display(),
-                        "loaded from backup after the primary file failed to parse"
-                    );
-                    return Ok(Loaded::FromBackup { value, backup_path });
+                match read_and_parse(&backup_path, migrator) {
+                    Ok(value) => {
+                        tracing::warn!(
+                            primary = %primary.display(),
+                            backup = %backup_path.display(),
+                            "loaded from backup after the primary file failed to parse"
+                        );
+                        return Ok(Loaded::FromBackup { value, backup_path });
+                    }
+                    Err(ParseFailure::FutureSchema(found, supported)) => {
+                        return Err(LoadError::NewerVersion {
+                            path: backup_path,
+                            found,
+                            supported,
+                        });
+                    }
+                    Err(_) => {}
                 }
             }
 
@@ -227,20 +264,46 @@ fn save_with_lock<T: Versioned>(
     lock_dir: &Path,
     rotator: &BackupRotator,
     display_name: &str,
+    migrator: &Migrator<T>,
     value: &T,
+    replaces_newer: bool,
 ) -> Result<(), StoreError> {
     let _lock = FileLock::acquire_timeout(lock_dir, DEFAULT_LOCK_TIMEOUT)?;
-    write_locked(path, rotator, display_name, value)
+    write_locked(path, rotator, display_name, migrator, value, replaces_newer)
 }
 
 /// The backup-then-atomic-write step; the caller must already hold the
-/// store's lock ([`FileLock`] is not re-entrant).
+/// store's lock ([`FileLock`] is not re-entrant). Unless `replaces_newer`,
+/// nothing is written where loading reports a newer version, so that neither
+/// the file nor the backup holding that version is lost.
 fn write_locked<T: Versioned>(
     path: &Path,
     rotator: &BackupRotator,
     display_name: &str,
+    migrator: &Migrator<T>,
     value: &T,
+    replaces_newer: bool,
 ) -> Result<(), StoreError> {
+    if !replaces_newer {
+        // A file that cannot be read may be of a newer version.
+        if let Err(err) = fs::read(path)
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            return Err(err.into());
+        }
+        if let Err(LoadError::NewerVersion {
+            path,
+            found,
+            supported,
+        }) = load_with_fallback(path, rotator, migrator, display_name)
+        {
+            return Err(StoreError::NewerVersion {
+                path,
+                found,
+                supported,
+            });
+        }
+    }
     rotator
         .rotate(display_name, path)
         .map_err(StoreError::Backup)?;
@@ -314,7 +377,9 @@ impl<T: StoredEntity> TypedStore<T> {
             &self.dir,
             &self.rotator,
             &Self::file_stem(id),
+            &self.migrator,
             value,
+            false,
         )
     }
 
@@ -379,6 +444,7 @@ pub struct SingletonStore<T: Versioned> {
     name: String,
     rotator: BackupRotator,
     migrator: Migrator<T>,
+    replaces_newer: bool,
 }
 
 impl<T: Versioned> SingletonStore<T> {
@@ -394,7 +460,17 @@ impl<T: Versioned> SingletonStore<T> {
             name: file_name.trim_end_matches(".toml").to_string(),
             rotator: BackupRotator::new(backup_dir, max_backups),
             migrator: Migrator::new(),
+            replaces_newer: false,
         })
+    }
+
+    /// For state the app can make again: a file of a newer version still fails to
+    /// [`load`](Self::load), but [`update`](Self::update) treats it as absent and a write
+    /// replaces it, keeping it as a backup where the store keeps those.
+    #[must_use]
+    pub fn replacing_newer(mut self) -> Self {
+        self.replaces_newer = true;
+        self
     }
 
     #[must_use]
@@ -417,7 +493,9 @@ impl<T: Versioned> SingletonStore<T> {
             self.lock_dir(),
             &self.rotator,
             &self.name,
+            &self.migrator,
             value,
+            self.replaces_newer,
         )
     }
 
@@ -440,10 +518,18 @@ impl<T: Versioned> SingletonStore<T> {
         let current = match self.load() {
             Ok(loaded) => Some(loaded),
             Err(LoadError::NotFound(_)) => None,
+            Err(LoadError::NewerVersion { .. }) if self.replaces_newer => None,
             Err(err) => return Err(err.into()),
         };
         let (next, result) = apply(current)?;
-        write_locked(&self.path, &self.rotator, &self.name, &next)?;
+        write_locked(
+            &self.path,
+            &self.rotator,
+            &self.name,
+            &self.migrator,
+            &next,
+            self.replaces_newer,
+        )?;
         Ok(result)
     }
 
@@ -874,6 +960,7 @@ name = \"x\"
             name: "a".into(),
             rotator: BackupRotator::new(PathBuf::from(".backups"), 0),
             migrator: Migrator::new(),
+            replaces_newer: false,
         };
 
         assert_eq!(store("a.toml").lock_dir(), Path::new("."));
@@ -937,6 +1024,247 @@ name = \"x\"
         });
         assert_eq!(created.expect("create"), "created");
         assert_eq!(store.load().expect("load").value().count, 7);
+    }
+
+    fn counter_store(dir: &Path) -> SingletonStore<Counter> {
+        SingletonStore::open(dir, "counter.toml", 5).expect("open")
+    }
+
+    const NEWER: &str = "count = 9\nschema_version = 2\n";
+
+    /// The counter file holding `count = 2` with a backup of `count = 1`.
+    fn counter_with_a_backup(dir: &Path) -> SingletonStore<Counter> {
+        let store = counter_store(dir);
+        store.save(&Counter::new(1)).expect("save 1");
+        store.save(&Counter::new(2)).expect("save 2");
+        store
+    }
+
+    fn backups_of(store: &SingletonStore<Counter>) -> Vec<String> {
+        store
+            .rotator
+            .list_backups(&store.name)
+            .expect("backups")
+            .into_iter()
+            .map(|path| fs::read_to_string(path).expect("read backup"))
+            .collect()
+    }
+
+    #[test]
+    fn a_newer_primary_is_refused_even_with_a_valid_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = counter_with_a_backup(dir.path());
+        fs::write(store.path(), NEWER).expect("write");
+
+        let err = store.load().expect_err("refused");
+
+        assert!(
+            matches!(
+                &err,
+                LoadError::NewerVersion { path, found: 2, supported: 1 } if path == store.path()
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_newer_backup_before_a_valid_one_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = counter_with_a_backup(dir.path());
+        std::thread::sleep(Duration::from_millis(2));
+        fs::write(store.path(), NEWER).expect("write");
+        store
+            .rotator
+            .rotate(&store.name, store.path())
+            .expect("back up the newer file");
+        fs::write(store.path(), "not = = toml").expect("damage");
+
+        assert!(matches!(store.load(), Err(LoadError::NewerVersion { .. })));
+    }
+
+    #[test]
+    fn saving_over_a_newer_file_changes_neither_file_nor_backups() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = counter_with_a_backup(dir.path());
+        fs::write(store.path(), NEWER).expect("write");
+        let backups = backups_of(&store);
+
+        let saved = store.save(&Counter::new(3));
+
+        assert!(matches!(saved, Err(StoreError::NewerVersion { .. })));
+        assert_eq!(fs::read_to_string(store.path()).expect("read"), NEWER);
+        assert_eq!(backups_of(&store), backups);
+    }
+
+    #[test]
+    fn an_update_of_a_newer_file_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = counter_with_a_backup(dir.path());
+        fs::write(store.path(), NEWER).expect("write");
+
+        let updated =
+            store.update(|_| -> Result<(Counter, ()), UpdateTestError> { unreachable!() });
+
+        assert!(matches!(
+            updated,
+            Err(UpdateTestError::Load(LoadError::NewerVersion { .. }))
+        ));
+        assert_eq!(fs::read_to_string(store.path()).expect("read"), NEWER);
+    }
+
+    #[test]
+    fn a_store_replacing_newer_files_writes_and_keeps_the_newer_file_as_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = counter_store(dir.path()).replacing_newer();
+        fs::write(store.path(), NEWER).expect("write");
+        assert!(matches!(store.load(), Err(LoadError::NewerVersion { .. })));
+
+        store
+            .update(|current| {
+                assert!(current.is_none());
+                Ok::<_, UpdateTestError>((Counter::new(3), ()))
+            })
+            .expect("update");
+
+        assert_eq!(store.load().expect("load").value().count, 3);
+        assert_eq!(backups_of(&store), [NEWER]);
+
+        fs::write(store.path(), NEWER).expect("write");
+        store.save(&Counter::new(4)).expect("save");
+        assert_eq!(store.load().expect("load").value().count, 4);
+    }
+
+    /// A damaged counter file whose newest readable backup is of a newer version, with a
+    /// damaged backup after it.
+    fn damaged_over_a_newer_backup(dir: &Path) -> SingletonStore<Counter> {
+        let store = counter_with_a_backup(dir);
+        for contents in [NEWER, "not = = toml"] {
+            std::thread::sleep(Duration::from_millis(2));
+            fs::write(store.path(), contents).expect("write");
+            store
+                .rotator
+                .rotate(&store.name, store.path())
+                .expect("back up");
+        }
+        store
+    }
+
+    #[test]
+    fn saving_over_a_damaged_file_with_a_newer_backup_keeps_that_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = damaged_over_a_newer_backup(dir.path());
+        let backups = backups_of(&store);
+        assert!(matches!(store.load(), Err(LoadError::NewerVersion { .. })));
+
+        for count in 0..6 {
+            let saved = store.save(&Counter::new(count));
+
+            assert!(
+                matches!(&saved, Err(StoreError::NewerVersion { path, found: 2, supported: 1 })
+                    if fs::read_to_string(path).expect("read") == NEWER),
+                "{saved:?}"
+            );
+        }
+        let updated =
+            store.update(|_| -> Result<(Counter, ()), UpdateTestError> { unreachable!() });
+
+        assert!(matches!(
+            updated,
+            Err(UpdateTestError::Load(LoadError::NewerVersion { .. }))
+        ));
+        assert_eq!(
+            fs::read_to_string(store.path()).expect("read"),
+            "not = = toml"
+        );
+        assert_eq!(backups_of(&store), backups);
+    }
+
+    #[test]
+    fn a_typed_store_keeps_the_newer_backup_of_a_damaged_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+        let folder = sample_folder();
+        let path = store.entity_path(folder.id);
+        let stem = folder.id.0.to_string();
+        fs::write(&path, "schema_version = 99\n").expect("write");
+        store.rotator.rotate(&stem, &path).expect("back up");
+        fs::write(&path, "not = = toml").expect("damage");
+
+        let saved = store.save(&folder);
+
+        assert!(matches!(
+            saved,
+            Err(StoreError::NewerVersion { found: 99, .. })
+        ));
+        assert_eq!(fs::read_to_string(&path).expect("read"), "not = = toml");
+        assert_eq!(store.rotator.list_backups(&stem).expect("backups").len(), 1);
+    }
+
+    #[test]
+    fn a_damaged_file_with_a_readable_backup_is_written_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The newer backup lies behind a readable one, so loading does not report it.
+        let store = damaged_over_a_newer_backup(dir.path());
+        std::thread::sleep(Duration::from_millis(2));
+        fs::write(store.path(), "count = 5\nschema_version = 1\n").expect("write");
+        store
+            .rotator
+            .rotate(&store.name, store.path())
+            .expect("back up");
+        fs::write(store.path(), "not = = toml").expect("damage");
+
+        store.save(&Counter::new(6)).expect("save");
+        fs::write(store.path(), "not = = toml").expect("damage");
+        store
+            .update(|current| {
+                assert!(current.is_some_and(|loaded| loaded.used_backup()));
+                Ok::<_, UpdateTestError>((Counter::new(7), ()))
+            })
+            .expect("update");
+
+        assert_eq!(store.load().expect("load").value().count, 7);
+    }
+
+    #[test]
+    fn a_missing_file_is_written_whatever_its_backups_hold() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = damaged_over_a_newer_backup(dir.path());
+        fs::remove_file(store.path()).expect("remove");
+
+        store.save(&Counter::new(3)).expect("save");
+
+        assert_eq!(store.load().expect("load").value().count, 3);
+    }
+
+    #[test]
+    fn a_store_replacing_newer_files_writes_over_a_damaged_file_with_a_newer_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = damaged_over_a_newer_backup(dir.path()).replacing_newer();
+
+        store
+            .update(|current| {
+                assert!(current.is_none());
+                Ok::<_, UpdateTestError>((Counter::new(3), ()))
+            })
+            .expect("update");
+        fs::write(store.path(), "not = = toml").expect("damage");
+        store.save(&Counter::new(4)).expect("save");
+
+        assert_eq!(store.load().expect("load").value().count, 4);
+    }
+
+    #[test]
+    fn a_newer_file_can_still_be_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: TypedStore<Folder> = TypedStore::open(dir.path(), 5).expect("open");
+        let folder = sample_folder();
+        for remove in [TypedStore::delete, TypedStore::purge] {
+            fs::write(store.entity_path(folder.id), "schema_version = 99\n").expect("write");
+
+            remove(&store, folder.id).expect("removed");
+
+            assert!(!store.entity_path(folder.id).exists());
+        }
     }
 
     #[test]

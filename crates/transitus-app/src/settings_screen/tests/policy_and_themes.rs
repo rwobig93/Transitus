@@ -292,6 +292,26 @@ fn an_unreadable_settings_file_disables_every_field_and_reports_why() {
 }
 
 #[test]
+fn a_newer_settings_file_keeps_the_admin_policy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join(settings::SETTINGS_FILE_NAME),
+        "schema_version = 99\n",
+    )
+    .expect("write");
+    let policy = AdminPolicy {
+        theme: Some(ThemeChoice::Light),
+        ..AdminPolicy::default()
+    };
+
+    let model = SettingsModel::load_with(dir.path(), || (policy, Vec::new()));
+
+    assert!(model.load_error.is_some());
+    assert_eq!(model.effective().theme, ThemeChoice::Light);
+    assert!(model.locked().theme);
+}
+
+#[test]
 fn an_edit_is_saved_and_reflected_in_the_effective_settings() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut model = SettingsModel::load(dir.path());

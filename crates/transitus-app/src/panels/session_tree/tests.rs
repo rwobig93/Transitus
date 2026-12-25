@@ -2148,7 +2148,10 @@ fn every_state_of_the_panel_builds_a_view() {
         LoadState::NotOpened,
         LoadState::Loading,
         LoadState::Failed("x".into()),
-        LoadState::Ready { skipped: 2 },
+        LoadState::Ready {
+            skipped: 2,
+            newer: 1,
+        },
     ] {
         h.tree.load = state;
         drop(h.tree.content());
@@ -2278,8 +2281,44 @@ fn unreadable_files_are_counted_not_fatal() {
 
     let _ = tree.update(Message::Loaded(Arc::new(Ok(snapshot))));
 
-    assert!(matches!(tree.load, LoadState::Ready { skipped: 1 }));
+    assert!(matches!(
+        tree.load,
+        LoadState::Ready {
+            skipped: 1,
+            newer: 0
+        }
+    ));
     assert_eq!(tree.rows.len(), 3);
+}
+
+#[test]
+fn the_session_list_counts_files_from_a_newer_version_apart() {
+    let (lab, core, a, _) = lab_fixture();
+    let h = Harness::new(&[lab, core], std::slice::from_ref(&a));
+    let sessions = h.dir.path().join("sessions");
+    for text in ["garbage = [", "schema_version = 99\n"] {
+        let name = format!("{}.toml", SessionId::random().0);
+        std::fs::write(sessions.join(name), text).expect("write");
+    }
+    let mut tree = SessionTree::new();
+    tree.attach(h.dir.path(), Duration::from_millis(20))
+        .expect("attach");
+    let snapshot = tree.repo.as_ref().expect("repo").load_all().expect("load");
+
+    let _ = tree.update(Message::Loaded(Arc::new(Ok(snapshot))));
+
+    assert!(matches!(
+        tree.load,
+        LoadState::Ready {
+            skipped: 1,
+            newer: 1
+        }
+    ));
+    assert_eq!(
+        strings::newer_items(1),
+        "1 file was written by a newer version of Transitus and is not shown. Update Transitus \
+         to use it"
+    );
 }
 
 #[test]
@@ -2383,6 +2422,7 @@ fn a_debug_print_of_a_load_does_not_list_names() {
         folders: vec![lab],
         sessions: vec![a],
         skipped: 0,
+        newer: 0,
     };
 
     let printed = format!("{:?}", Message::Loaded(Arc::new(Ok(snapshot))));

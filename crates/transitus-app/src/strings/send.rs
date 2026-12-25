@@ -509,6 +509,18 @@ pub fn button_bars_read_error(error: &dyn Display) -> String {
     format!("The button bars could not be read: {error}")
 }
 
+/// What the panel says about the files it left out: `unread` describes the unreadable ones,
+/// `newer` counts those of a newer version.
+pub fn button_bars_left_out(unread: Option<&str>, newer: usize) -> String {
+    let unread = unread.map(|unread| button_bars_read_error(&unread));
+    let newer = (newer > 0).then(|| super::newer_items(newer));
+    unread
+        .into_iter()
+        .chain(newer)
+        .collect::<Vec<_>>()
+        .join(". ")
+}
+
 pub fn button_bars_export_error(error: &dyn Display) -> String {
     format!("The button bar could not be exported: {error}")
 }

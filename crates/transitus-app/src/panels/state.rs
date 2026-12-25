@@ -584,7 +584,8 @@ impl LayoutStore {
         let migrator = Migrator::new().register(1, migrate_v1_to_v2);
         Ok(Self {
             store: SingletonStore::open(config_dir, LAYOUT_FILE_NAME, MAX_LAYOUT_BACKUPS)?
-                .with_migrator(migrator),
+                .with_migrator(migrator)
+                .replacing_newer(),
         })
     }
 

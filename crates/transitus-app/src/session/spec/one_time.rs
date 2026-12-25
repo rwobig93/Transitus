@@ -220,6 +220,10 @@ impl OneTimeConnect {
         saved: Session,
         profiles: &ProtocolProfileSet,
     ) -> Result<(PlanTarget, Option<Session>), SpecError> {
+        // Before the units are copied to another protocol, which forgets the profile.
+        if let Some(reason) = profiles.newer_version_block(&saved) {
+            return Err(SpecError::Chain(reason.to_owned()));
+        }
         let own = ProfileProtocol::of(&saved.protocol);
         let to = self.with.protocol.unwrap_or(own);
         let (quick, scp) = quick_protocol(to).ok_or(SpecError::Unsupported(to.label()))?;

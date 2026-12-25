@@ -556,7 +556,7 @@ pub fn saved_stop(stop: &SavedStop) -> String {
         SavedStop::ProtocolChanged(kind) => {
             format!("The saved session is now a {kind} session, so the tab stopped reconnecting")
         }
-        SavedStop::Unreadable(reason) => format!(
+        SavedStop::Unreadable(reason) | SavedStop::Newer(reason) => format!(
             "The saved session could not be read, so the tab stopped reconnecting: {reason}"
         ),
         SavedStop::Invalid(reason) => format!(

@@ -265,8 +265,9 @@ impl UpdateStateStore {
 
     /// Opens the store in `download_dir`, creating the directory (owner-only on Unix).
     pub fn open(download_dir: &Path) -> io::Result<Self> {
+        // It must stay writable, or a failed update would be forgotten and tried again.
         Ok(Self {
-            store: SingletonStore::open(download_dir, STATE_FILE, STATE_BACKUPS)?,
+            store: SingletonStore::open(download_dir, STATE_FILE, STATE_BACKUPS)?.replacing_newer(),
         })
     }
 
@@ -604,6 +605,20 @@ mod tests {
             fs::write(store.path(), text).expect("write");
             assert_eq!(store.load(), UpdateState::default(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_failed_version_is_recorded_over_a_newer_state_file() {
+        let (_temp, store) = store();
+        fs::write(
+            store.path(),
+            "schema_version = 2\ndeferred_install = true\n",
+        )
+        .expect("write");
+
+        store.record_failed_version(&v("1.2.0")).expect("record");
+
+        assert_eq!(store.load().failed_versions, [v("1.2.0")]);
     }
 
     #[test]

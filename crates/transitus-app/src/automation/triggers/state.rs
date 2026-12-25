@@ -125,7 +125,8 @@ impl TriggerStateStore {
     /// Opens the store in `dir`, creating it, and reads the records; an unusable file is an
     /// empty state.
     pub fn open(dir: &Path) -> io::Result<Self> {
-        let store = SingletonStore::open(dir, STATE_FILE, NO_BACKUPS)?;
+        // It must stay writable, or a trigger would run again after every restart.
+        let store = SingletonStore::open(dir, STATE_FILE, NO_BACKUPS)?.replacing_newer();
         let records = Self::read(&store);
         Ok(Self { store, records })
     }
@@ -500,11 +501,13 @@ pub(crate) mod trigger_state {
              day = \"2026-11-05\"\nattempts = 1\nstarted_at = 1\n",
         )
         .expect("write");
-        assert!(
-            store(dir.path())
-                .get(&key("a.lua", "every_unlock"))
-                .is_none()
-        );
+        let mut state = store(dir.path());
+        let key = key("a.lua", "every_unlock");
+        assert!(state.get(&key).is_none());
+
+        state.record_start(&key, Local::now());
+
+        assert!(store(dir.path()).get(&key).is_some());
     }
 
     #[test]

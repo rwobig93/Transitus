@@ -97,10 +97,13 @@ impl SessionTree {
             }
             None => view = view.push(self.row_list()),
         }
-        if let LoadState::Ready { skipped } = self.load
-            && skipped > 0
-        {
-            view = view.push(text(strings::skipped_items(skipped)).size(SMALL_TEXT_SIZE));
+        if let LoadState::Ready { skipped, newer } = self.load {
+            if skipped > 0 {
+                view = view.push(text(strings::skipped_items(skipped)).size(SMALL_TEXT_SIZE));
+            }
+            if newer > 0 {
+                view = view.push(text(strings::newer_items(newer)).size(SMALL_TEXT_SIZE));
+            }
         }
         view.into()
     }

@@ -249,12 +249,12 @@ impl SessionTree {
         let result = Arc::try_unwrap(result).unwrap_or_else(|shared| (*shared).clone());
         match result {
             Ok(snapshot) => {
-                let skipped = snapshot.skipped;
+                let (skipped, newer) = (snapshot.skipped, snapshot.newer);
                 self.model.replace_all(snapshot.folders, snapshot.sessions);
                 if let Some(startup) = self.folders.take_startup() {
                     startup.apply(&mut self.model);
                 }
-                self.load = LoadState::Ready { skipped };
+                self.load = LoadState::Ready { skipped, newer };
                 Outcome::task(self.refresh_rows())
             }
             Err(reason) => {

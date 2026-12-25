@@ -58,7 +58,7 @@ impl KeyFileHistory {
     pub fn open(data_dir: &Path) -> Self {
         let store: SingletonStore<KeyHistoryFile> =
             match SingletonStore::open(data_dir, FILE_NAME, MAX_BACKUPS) {
-                Ok(store) => store,
+                Ok(store) => store.replacing_newer(),
                 Err(err) => {
                     tracing::warn!(error = %err, "the key file history could not be opened");
                     return Self::default();

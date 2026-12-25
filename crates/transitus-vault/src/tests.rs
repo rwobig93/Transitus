@@ -70,6 +70,27 @@ fn entry_file(dir: &Path, id: CredentialRef) -> PathBuf {
     dir.join("entries").join(format!("{}.toml", id.0))
 }
 
+#[test]
+fn saving_a_secret_over_a_newer_entry_file_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = vault_with_entries(dir.path(), 1)[0];
+    let path = entry_file(dir.path(), id);
+    let newer = "schema_version = 99\n";
+    fs::write(&path, newer).expect("write");
+    let mut vault = Vault::open(dir.path()).expect("open");
+    vault.unlock(&password_kek("master")).expect("unlock");
+    let mut entry = password_entry("replacement");
+    entry.id = id;
+
+    let saved = vault.put_entry(&entry);
+
+    assert!(
+        matches!(saved, Err(VaultError::Load(LoadError::NewerVersion { .. }))),
+        "{saved:?}"
+    );
+    assert_eq!(fs::read_to_string(&path).expect("read"), newer);
+}
+
 /// Acceptance: switching KEK source (master password -> mock keyring) is only a DEK
 /// re-wrap - identical DEK bytes before and after, entry files untouched.
 #[test]

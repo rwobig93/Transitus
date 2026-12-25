@@ -64,7 +64,9 @@ impl From<LoadError> for RepoError {
     fn from(err: LoadError) -> Self {
         match err {
             LoadError::NotFound(_) => Self::Gone,
-            other @ LoadError::CorruptNoBackup { .. } => Self::Load(other),
+            other @ (LoadError::CorruptNoBackup { .. } | LoadError::NewerVersion { .. }) => {
+                Self::Load(other)
+            }
         }
     }
 }
@@ -76,6 +78,8 @@ pub struct Snapshot {
     pub sessions: Vec<Session>,
     /// Files that could not be read (corrupt with no usable backup); they are left on disk.
     pub skipped: usize,
+    /// Files a newer version of the app wrote; they are left on disk too.
+    pub newer: usize,
 }
 
 /// Counts only: a snapshot travels inside messages, and a debug print of a message must not
@@ -86,6 +90,7 @@ impl fmt::Debug for Snapshot {
             .field("folders", &self.folders.len())
             .field("sessions", &self.sessions.len())
             .field("skipped", &self.skipped)
+            .field("newer", &self.newer)
             .finish()
     }
 }
@@ -162,6 +167,10 @@ impl SessionRepo {
             match self.folders.load(id) {
                 Ok(loaded) => snapshot.folders.push(loaded.into_value()),
                 Err(LoadError::NotFound(_)) => {}
+                Err(err @ LoadError::NewerVersion { .. }) => {
+                    tracing::warn!(error = %err, "a folder file is from a newer version");
+                    snapshot.newer += 1;
+                }
                 Err(err) => {
                     tracing::warn!(error = %err, "a folder file could not be read");
                     snapshot.skipped += 1;
@@ -172,6 +181,10 @@ impl SessionRepo {
             match self.sessions.load(id) {
                 Ok(loaded) => snapshot.sessions.push(loaded.into_value()),
                 Err(LoadError::NotFound(_)) => {}
+                Err(err @ LoadError::NewerVersion { .. }) => {
+                    tracing::warn!(error = %err, "a session file is from a newer version");
+                    snapshot.newer += 1;
+                }
                 Err(err) => {
                     tracing::warn!(error = %err, "a session file could not be read");
                     snapshot.skipped += 1;

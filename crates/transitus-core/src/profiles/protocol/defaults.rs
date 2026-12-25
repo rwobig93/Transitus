@@ -109,25 +109,26 @@ impl ProtocolDefaultsStore {
     }
 
     /// The default of every protocol under `data_root`, from one read of the file; none when it
-    /// cannot be read.
-    pub(crate) fn read_all(data_root: &Path) -> ProtocolDefaults {
+    /// cannot be read. The text says so when that is because a newer version wrote it.
+    pub(crate) fn read_all(data_root: &Path) -> (ProtocolDefaults, Option<String>) {
         match Self::open(data_root) {
             Ok(store) => store.read(),
             Err(err) => {
                 tracing::warn!(error = %err, "the protocol default profiles could not be read");
-                ProtocolDefaults::default()
+                (ProtocolDefaults::default(), None)
             }
         }
     }
 
-    fn read(&self) -> ProtocolDefaults {
+    fn read(&self) -> (ProtocolDefaults, Option<String>) {
         // Read each time: another handle or process may have changed it since this one opened.
         match self.store.load() {
-            Ok(loaded) => loaded.into_value(),
-            Err(LoadError::NotFound(_)) => ProtocolDefaults::default(),
+            Ok(loaded) => (loaded.into_value(), None),
+            Err(LoadError::NotFound(_)) => (ProtocolDefaults::default(), None),
             Err(err) => {
                 tracing::warn!(error = %err, "the protocol default profiles could not be read");
-                ProtocolDefaults::default()
+                let newer = matches!(err, LoadError::NewerVersion { .. }).then(|| err.to_string());
+                (ProtocolDefaults::default(), newer)
             }
         }
     }
@@ -139,7 +140,7 @@ impl<P: ProtocolKind> DefaultFor<P> for ProtocolDefaultsStore {
     }
 
     fn get(&self) -> Option<ProtocolProfileId> {
-        self.read().get(P::PROTOCOL)
+        self.read().0.get(P::PROTOCOL)
     }
 
     fn set(&mut self, id: Option<ProtocolProfileId>) -> Result<(), DefaultsError> {
@@ -149,12 +150,38 @@ impl<P: ProtocolKind> DefaultFor<P> for ProtocolDefaultsStore {
             next.set(P::PROTOCOL, id);
             Ok::<_, DefaultsError>((next, ()))
         });
-        if updated.is_err() {
+        if let Err(err) = updated {
+            // A file of a newer version is not damaged.
+            if matches!(self.store.load(), Err(LoadError::NewerVersion { .. })) {
+                return Err(err);
+            }
             // A damaged file with no backup cannot be merged with; write over it.
             let mut next = ProtocolDefaults::default();
             next.set(P::PROTOCOL, id);
             self.store.save(&next)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::SshProtocolProfile;
+
+    #[test]
+    fn setting_a_default_does_not_replace_a_newer_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store =
+            <ProtocolDefaultsStore as DefaultFor<SshProtocolProfile>>::open_for(dir.path())
+                .expect("open");
+        let path = store.store.path().to_owned();
+        let newer = "schema_version = 2\n";
+        std::fs::write(&path, newer).expect("write");
+
+        let set = DefaultFor::<SshProtocolProfile>::set(&mut store, None);
+
+        assert!(set.is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), newer);
     }
 }

@@ -470,8 +470,11 @@ fn serial_again<B: PortBackend>(
     let profiles = ProtocolProfileSet::load(saved.dir(), &PolicyBaseline::default());
     let saved = saved
         .read()
-        .map_err(|stop| crate::strings::saved_stop(&stop))?
-        .resolved(&profiles);
+        .map_err(|stop| crate::strings::saved_stop(&stop))?;
+    if let Some(reason) = profiles.newer_version_block(&saved.session) {
+        return Err(reason.to_owned());
+    }
+    let saved = saved.resolved(&profiles);
     let serial = saved
         .serial()
         .map_err(|stop| crate::strings::saved_stop(&stop))?;

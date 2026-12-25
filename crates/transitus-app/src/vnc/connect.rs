@@ -258,6 +258,9 @@ impl VncTarget {
         if request.protocol != QuickProtocol::Vnc {
             return None;
         }
+        if let Some(reason) = defaults.newer_version_block() {
+            return Some(Err(reason.to_owned()));
+        }
         let port = defaults.port(request.port);
         let chain = match quick_chain(&request.host, port, proxy) {
             Ok(chain) => chain,
@@ -403,6 +406,9 @@ impl RemoteTarget for VncTarget {
             proxy,
             locked_proxy,
         )?;
+        if let Some(reason) = resolved.newer_version_block() {
+            return Some(Err(reason.to_owned()));
+        }
         Some(target.map(|target| target.inheriting(resolved.inherited_login.clone())))
     }
 

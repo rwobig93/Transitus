@@ -171,6 +171,9 @@ impl RdpTarget {
         if request.protocol != QuickProtocol::Rdp {
             return None;
         }
+        if let Some(reason) = defaults.newer_version_block() {
+            return Some(Err(reason.to_owned()));
+        }
         let port = defaults.port(request.port);
         let chain = match quick_chain(&request.host, port, proxy) {
             Ok(chain) => chain,
@@ -353,6 +356,9 @@ impl RemoteTarget for RdpTarget {
             proxy,
             locked_proxy,
         )?;
+        if let Some(reason) = resolved.newer_version_block() {
+            return Some(Err(reason.to_owned()));
+        }
         let inherited =
             InheritedCredentialPolicy::decide(Transport::Rdp, resolved.inherited_login.clone());
         Some(target.map(|mut target| {

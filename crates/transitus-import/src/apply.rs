@@ -363,7 +363,10 @@ impl EntityVisitor for Classifier<'_> {
             let status = match store.load(item.id()) {
                 Ok(existing) if existing.value() == item => ItemStatus::Identical,
                 Err(LoadError::NotFound(_)) => ItemStatus::New,
-                Ok(_) | Err(LoadError::CorruptNoBackup { .. }) => ItemStatus::Conflict,
+                // Overwriting a file of a newer version fails when the import writes it.
+                Ok(_) | Err(LoadError::CorruptNoBackup { .. } | LoadError::NewerVersion { .. }) => {
+                    ItemStatus::Conflict
+                }
             };
             self.items.push(PreviewItem {
                 item: item.item(),

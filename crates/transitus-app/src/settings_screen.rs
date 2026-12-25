@@ -471,18 +471,26 @@ pub struct SettingsModel {
 impl SettingsModel {
     /// Loads the settings for `config_dir`.
     pub fn load(config_dir: &Path) -> Self {
+        Self::load_with(config_dir, AdminPolicy::load)
+    }
+
+    /// [`load`](Self::load) with `policy` as what applies when the user's file cannot be read.
+    fn load_with(
+        config_dir: &Path,
+        policy: impl FnOnce() -> (AdminPolicy, Vec<PolicyIssue>),
+    ) -> Self {
         match settings::load_effective(config_dir) {
             Ok((effective, locked, issues)) => {
                 Self::from_resolved(config_dir.to_owned(), effective, locked, issues)
             }
             Err(err) => {
                 tracing::error!(error = %err, "settings could not be loaded");
-                let mut model = Self::from_resolved(
-                    config_dir.to_owned(),
-                    resolve_defaults(),
-                    LockedFields::default(),
-                    Vec::new(),
-                );
+                // The administrator's policy applies without the user's file.
+                let (policy, issues) = policy();
+                let (effective, locked) =
+                    settings::resolve_settings(&policy, None, &UserSettings::default());
+                let mut model =
+                    Self::from_resolved(config_dir.to_owned(), effective, locked, issues);
                 model.load_error = Some(err.to_string());
                 model
             }
@@ -899,7 +907,8 @@ fn path_text(path: Option<&Path>) -> String {
     path.map(|p| p.display().to_string()).unwrap_or_default()
 }
 
-/// Resolved settings when nothing could be loaded: the schema defaults, no policy.
+/// The schema defaults under no policy.
+#[cfg(test)]
 fn resolve_defaults() -> EffectiveSettings {
     let default = UserSettings::default();
     settings::resolve_settings(&AdminPolicy::default(), None, &default).0

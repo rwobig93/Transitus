@@ -97,7 +97,9 @@ impl Install {
     }
 
     fn applied(&self) -> Vec<u32> {
-        read_record(&self.runner().record_store().expect("record")).applied
+        read_record(&self.runner().record_store().expect("record"))
+            .expect("a record of this version")
+            .applied
     }
 
     fn default_of<P: ProtocolKind>(&self) -> Option<P> {
@@ -514,6 +516,25 @@ fn an_unreadable_session_file_is_left_as_it_is() {
         "schema_version = 1\nname = "
     );
     assert_eq!(install.stored(id).schema_version, 2);
+}
+
+#[test]
+fn a_newer_migration_record_runs_no_step() {
+    let install = Install::new();
+    let id = install.write_session(SSH_V1);
+    let folder = install.data().join("profiles").join("protocol");
+    fs::create_dir_all(&folder).expect("dir");
+    let record = "applied = []\nschema_version = 2\n";
+    fs::write(folder.join(RECORD_FILE), record).expect("write");
+
+    let outcome = install.runner().run();
+
+    assert_eq!(outcome, MigrationOutcome::default());
+    assert_eq!(install.session_text(id), SSH_V1);
+    assert_eq!(
+        fs::read_to_string(folder.join(RECORD_FILE)).expect("read"),
+        record
+    );
 }
 
 #[test]

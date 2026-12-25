@@ -16,7 +16,7 @@ use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitle;
 
 use crate::credential_origin::{InheritedCredentialPolicy, InheritedLogin, Transport};
-use crate::session::spec::{ResolvingLookup, SavedSession, folder_for_title};
+use crate::session::spec::{ResolvingLookup, SavedSession, SavedStop, folder_for_title};
 use crate::session_lock::VaultSlot;
 use crate::vnc::connect::SecurityChoice;
 
@@ -150,7 +150,13 @@ impl ProfileInputs {
         locked_proxy: bool,
     ) -> Option<Result<T, String>> {
         let dir = dir?;
-        let resolved = self.resolve(dir, SavedSession::found(dir, id)?);
+        let saved = match SavedSession::read(dir, id) {
+            Ok(saved) => saved,
+            // Not a missing session: the tab says why.
+            Err(SavedStop::Newer(reason)) => return Some(Err(reason)),
+            Err(_) => return None,
+        };
+        let resolved = self.resolve(dir, saved);
         let mut target = T::from_resolved(&resolved, proxy, locked_proxy)?;
         if let Ok(target) = &mut target {
             target.set_folder(folder_for_title(dir, &resolved.saved.session));
@@ -217,6 +223,11 @@ impl ResolvedSession {
     pub fn lookup(&self) -> ResolvingLookup<'_, TypedStore<Session>> {
         ResolvingLookup::new(&self.saved.store, &self.profiles)
     }
+
+    /// Why the session must not be connected ([`ProtocolProfileSet::newer_version_block`]).
+    pub fn newer_version_block(&self) -> Option<&str> {
+        self.profiles.newer_version_block(&self.saved.session)
+    }
 }
 
 /// A login a quick connect takes from its default profile.
@@ -233,6 +244,7 @@ pub struct QuickLogin {
 pub struct QuickProfile {
     effective: Effective<'static>,
     port_typed: bool,
+    newer: Option<String>,
 }
 
 impl QuickProfile {
@@ -240,6 +252,7 @@ impl QuickProfile {
         Self {
             effective: profiles.resolve_new(protocol),
             port_typed,
+            newer: profiles.newer_default_block(protocol).map(str::to_owned),
         }
     }
 
@@ -251,6 +264,11 @@ impl QuickProfile {
             protocol,
             true,
         )
+    }
+
+    /// Why a quick connect must not be made ([`ProtocolProfileSet::newer_default_block`]).
+    pub fn newer_version_block(&self) -> Option<&str> {
+        self.newer.as_deref()
     }
 
     /// The port to dial: the one typed, else the default profile's.

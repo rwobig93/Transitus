@@ -407,10 +407,14 @@ impl ButtonBarPanel {
                 return;
             }
         };
-        let mut skipped = 0;
+        let (mut skipped, mut newer) = (0, 0);
         for id in repo.bars.list().unwrap_or_default() {
             match repo.bars.load(id) {
                 Ok(loaded) => self.bars.push(loaded.into_value()),
+                Err(err @ LoadError::NewerVersion { .. }) => {
+                    newer += 1;
+                    tracing::warn!(error = %err, "a button bar file is from a newer version");
+                }
                 Err(err) => {
                     skipped += 1;
                     tracing::warn!(error = %err, "a button bar file could not be read");
@@ -420,15 +424,18 @@ impl ButtonBarPanel {
         match repo.assignments.load() {
             Ok(loaded) => self.assignments = loaded.into_value(),
             Err(LoadError::NotFound(_)) => {}
+            Err(err @ LoadError::NewerVersion { .. }) => {
+                newer += 1;
+                tracing::warn!(error = %err, "the button bar assignments are from a newer version");
+            }
             Err(err) => {
                 tracing::warn!(error = %err, "the button bar assignments could not be read");
                 skipped += 1;
             }
         }
-        if skipped > 0 {
-            self.show_unreadable(strings::button_bars_read_error(&format_args!(
-                "{skipped} file(s) could not be read"
-            )));
+        if skipped > 0 || newer > 0 {
+            let unread = (skipped > 0).then(|| format!("{skipped} file(s) could not be read"));
+            self.show_unreadable(strings::button_bars_left_out(unread.as_deref(), newer));
         }
         self.sort_bars();
         self.repo = Some(repo);
@@ -617,7 +624,7 @@ impl ButtonBarPanel {
         let Some(repo) = &self.repo else {
             return;
         };
-        let mut unreadable = 0;
+        let (mut unreadable, mut newer) = (0, 0);
         let mut clean = false;
         for change in changes {
             match change {
@@ -635,6 +642,10 @@ impl ButtonBarPanel {
                         tracing::warn!("a changed button bar file could not be read");
                     }
                     Err(LoadError::NotFound(_)) => self.bars.retain(|known| known.id != id),
+                    Err(LoadError::NewerVersion { .. }) => {
+                        newer += 1;
+                        tracing::warn!("a changed button bar file is from a newer version");
+                    }
                 },
                 StoreChange::Removed(id) => self.bars.retain(|known| known.id != id),
             }
@@ -650,13 +661,17 @@ impl ButtonBarPanel {
                     unreadable += 1;
                     tracing::warn!("the changed button bar assignments could not be read");
                 }
+                Err(LoadError::NewerVersion { .. }) => {
+                    newer += 1;
+                    tracing::warn!("the changed button bar assignments are from a newer version");
+                }
             }
         }
         self.sort_bars();
-        if unreadable > 0 {
-            self.show_unreadable(strings::button_bars_read_error(&format_args!(
-                "{unreadable} changed file(s) could not be read"
-            )));
+        if unreadable > 0 || newer > 0 {
+            let unread =
+                (unreadable > 0).then(|| format!("{unreadable} changed file(s) could not be read"));
+            self.show_unreadable(strings::button_bars_left_out(unread.as_deref(), newer));
         } else if clean {
             self.clear_unreadable();
         }

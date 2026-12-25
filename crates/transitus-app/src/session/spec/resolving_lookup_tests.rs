@@ -1,7 +1,9 @@
 use std::collections::HashMap;
+use std::path::Path;
 
 use transitus_core::model::{
-    CredentialRef, ProxyRef, SshProtocolProfile, SshSessionConfig, TerminalSettings,
+    CredentialRef, ProtocolProfileId, ProxyRef, SshProtocolProfile, SshSessionConfig,
+    TerminalSettings,
 };
 use transitus_core::profiles::{PolicyBaseline, Profiles};
 use transitus_ssh::jump::MAX_CHAIN_HOPS;
@@ -133,4 +135,65 @@ fn core_and_the_ssh_engine_share_the_hop_limit() {
         transitus_core::profiles::protocol::MAX_CHAIN_HOPS,
         transitus_ssh::jump::MAX_CHAIN_HOPS
     );
+}
+
+/// Gives the stored SSH profile `id` the schema version of a later build.
+fn make_newer(dir: &Path, id: ProtocolProfileId) {
+    let path = dir
+        .join("profiles/protocol/ssh")
+        .join(format!("{}.toml", id.0));
+    std::fs::write(path, "schema_version = 99\n").expect("write");
+}
+
+fn refusal(session: &Session, dir: &Path, sessions: &HashMap<SessionId, Session>) -> String {
+    let profiles = ProtocolProfileSet::load(dir, &PolicyBaseline::default());
+    match ConnectSpec::from_session(session, &profiles, sessions, &ProxyMode::System, false) {
+        Err(SpecError::Chain(reason)) => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_session_whose_profile_is_newer_is_not_connected() {
+    let profile = SshProtocolProfile::empty("Newer".into());
+    let (dir, _) = default_profile(&profile);
+    let mut session = ssh("A", None);
+    session.protocol_profile = Some(profile.id);
+    make_newer(dir.path(), profile.id);
+
+    let reason = refusal(&session, dir.path(), &lookup(&[&session]));
+
+    assert!(reason.contains("newer version of Transitus"), "{reason}");
+}
+
+#[test]
+fn a_newer_defaults_file_refuses_a_session_without_a_named_profile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = dir.path().join("profiles/protocol");
+    std::fs::create_dir_all(&folder).expect("dir");
+    std::fs::write(folder.join("defaults.toml"), "schema_version = 99\n").expect("write");
+    let session = ssh("A", None);
+
+    let reason = refusal(&session, dir.path(), &lookup(&[&session]));
+
+    assert!(reason.contains("defaults.toml"), "{reason}");
+}
+
+#[test]
+fn a_newer_jump_host_profile_refuses_the_whole_chain() {
+    let profile = SshProtocolProfile::empty("Newer".into());
+    let dir = tempfile::tempdir().expect("tempdir");
+    Profiles::<SshProtocolProfile>::open(dir.path())
+        .expect("profiles")
+        .store
+        .save(&profile)
+        .expect("save");
+    make_newer(dir.path(), profile.id);
+    let mut jump = ssh("S", None);
+    jump.protocol_profile = Some(profile.id);
+    let target = ssh("A", Some(via(&jump)));
+
+    let reason = refusal(&target, dir.path(), &lookup(&[&jump, &target]));
+
+    assert!(reason.contains("newer version of Transitus"), "{reason}");
 }

@@ -412,6 +412,9 @@ impl ConnectSpec {
         proxy: &ProxyMode,
         locked_proxy: bool,
     ) -> Result<Self, SpecError> {
+        if let Some(reason) = profiles.newer_version_block(session) {
+            return Err(SpecError::Chain(reason.to_owned()));
+        }
         let effective = profiles.resolve(session);
         let input = input_of(&effective);
         let inherited = InheritedLogin::of(&effective);
@@ -479,6 +482,9 @@ impl ConnectSpec {
         proxy: &ProxyMode,
     ) -> Result<Self, SpecError> {
         let QuickSession { session, inherited } = quick_session(request, profiles)?;
+        if let Some(reason) = profiles.newer_version_block(&session) {
+            return Err(SpecError::Chain(reason.to_owned()));
+        }
         let cleartext = profiles
             .resolve_new(ProfileProtocol::of(&session.protocol))
             .cleartext
@@ -1296,10 +1302,13 @@ impl<'a, L: ?Sized> ResolvingLookup<'a, L> {
 
 impl<L: SessionLookup + ?Sized> SessionLookup for ResolvingLookup<'_, L> {
     fn session(&self, id: SessionId) -> Result<Option<Session>, ChainError> {
-        Ok(self
-            .inner
-            .session(id)?
-            .map(|session| self.profiles.materialise(&session)))
+        let Some(session) = self.inner.session(id)? else {
+            return Ok(None);
+        };
+        if let Some(reason) = self.profiles.newer_version_block(&session) {
+            return Err(ChainError::Store(reason.to_owned()));
+        }
+        Ok(Some(self.profiles.materialise(&session)))
     }
 }
 
@@ -1598,6 +1607,8 @@ pub enum SavedStop {
     ProtocolChanged(&'static str),
     /// The store or the session's file could not be read.
     Unreadable(String),
+    /// A newer version of the app wrote the session's file (the text says so).
+    Newer(String),
     /// The saved settings cannot be connected (the text says why).
     Invalid(&'static str),
 }
@@ -1607,7 +1618,7 @@ impl From<SavedStop> for SpecError {
         match stop {
             SavedStop::Gone => Self::NotFound,
             SavedStop::ProtocolChanged(kind) => Self::Unsupported(kind),
-            SavedStop::Unreadable(reason) => Self::Chain(reason),
+            SavedStop::Unreadable(reason) | SavedStop::Newer(reason) => Self::Chain(reason),
             SavedStop::Invalid(reason) => Self::Chain(reason.to_owned()),
         }
     }
@@ -1631,6 +1642,7 @@ impl SavedSession {
                 store,
             }),
             Err(LoadError::NotFound(_)) => Err(SavedStop::Gone),
+            Err(err @ LoadError::NewerVersion { .. }) => Err(SavedStop::Newer(err.to_string())),
             Err(err) => Err(SavedStop::Unreadable(err.to_string())),
         }
     }
@@ -1640,7 +1652,7 @@ impl SavedSession {
     pub fn found(dir: &Path, id: SessionId) -> Option<Self> {
         match Self::read(dir, id) {
             Ok(saved) => Some(saved),
-            Err(SavedStop::Unreadable(error)) => {
+            Err(SavedStop::Unreadable(error) | SavedStop::Newer(error)) => {
                 tracing::warn!(%error, "a saved session could not be read");
                 None
             }

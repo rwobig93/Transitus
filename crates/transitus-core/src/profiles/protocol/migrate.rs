@@ -247,7 +247,10 @@ impl MigrationRunner {
                 return outcome;
             }
         };
-        let mut applied = read_record(&record);
+        // A newer version has run its own steps; running these again could undo its changes.
+        let Some(mut applied) = read_record(&record) else {
+            return outcome;
+        };
         let mut copied = false;
         for step in STEPS {
             if applied.applied.contains(&step) {
@@ -456,7 +459,11 @@ impl MigrationRunner {
             let Ok(mut table) = toml::from_str::<toml::Table>(&text) else {
                 continue;
             };
-            if !adopt_legacy_reconnect_attempts(&mut table) {
+            let newer = table
+                .get("schema_version")
+                .and_then(toml::Value::as_integer)
+                .is_some_and(|version| version > i64::from(RdpProtocolProfile::SCHEMA_VERSION));
+            if newer || !adopt_legacy_reconnect_attempts(&mut table) {
                 continue;
             }
             match table.try_into::<RdpProtocolProfile>() {
@@ -746,14 +753,18 @@ fn fill<T>(unit: &mut Option<T>, value: Option<T>) -> bool {
 }
 
 /// The steps applied so far; an unreadable record counts as none, since every step is safe to
-/// repeat.
-fn read_record(store: &SingletonStore<Record>) -> Record {
+/// repeat. `None` when a newer version wrote the record: then no step runs.
+fn read_record(store: &SingletonStore<Record>) -> Option<Record> {
     match store.load() {
-        Ok(loaded) => loaded.into_value(),
-        Err(LoadError::NotFound(_)) => Record::default(),
+        Ok(loaded) => Some(loaded.into_value()),
+        Err(LoadError::NotFound(_)) => Some(Record::default()),
+        Err(err @ LoadError::NewerVersion { .. }) => {
+            tracing::info!(reason = %err, "no protocol profile migration step runs");
+            None
+        }
         Err(err) => {
             tracing::warn!(error = %err, "the protocol profile migration record could not be read");
-            Record::default()
+            Some(Record::default())
         }
     }
 }
@@ -882,10 +893,13 @@ fn ensure_default_with<P: ProtocolKind>(
         detail: err.to_string(),
     };
     let mut profiles = Profiles::<P>::open(data_root).map_err(|err| failed(&err))?;
-    if profiles
-        .default_id()
-        .is_some_and(|id| profiles.store.load(id).is_ok())
-    {
+    if profiles.default_id().is_some_and(|id| {
+        // A newer version's profile stays the default.
+        matches!(
+            profiles.store.load(id),
+            Ok(_) | Err(LoadError::NewerVersion { .. })
+        )
+    }) {
         return Ok(None);
     }
     let entries = profiles.store.list().map_err(|err| failed(&err))?;

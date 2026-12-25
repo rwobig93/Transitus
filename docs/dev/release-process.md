@@ -289,7 +289,7 @@ What the rollback relies on:
 - There is no revocation list: a genuinely signed manifest stays valid
 - The updater finds the newest release through `releases/permalink/latest`, so deleting the bad release changes what clients are offered (which release GitLab returns after a deletion is **unverified**)
 - The MSI refuses an in-place downgrade (`MajorUpgrade` with `DowngradeErrorMessage` and no `AllowDowngrades` in [`packaging/wix/main.wxs`](../../packaging/wix/main.wxs)): uninstall the newer version first, in the same scope
-- Reading data written by a newer version with an older one is **unverified**: back up the data directory before any rollback
+- An older version leaves files of a newer format alone and asks to be updated, see [files written by a newer build](compatibility.md#files-written-by-a-newer-build). Releases up to 1.7.0 load an older backup instead and can save over the newer file: back up the data directory before any rollback
 
 Steps, with B the bad version and G the last known-good one:
 

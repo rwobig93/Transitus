@@ -422,7 +422,7 @@ pub struct WindowStateStore {
 impl WindowStateStore {
     pub fn open(config_dir: &Path) -> io::Result<Self> {
         Ok(Self {
-            store: SingletonStore::open(config_dir, FILE_NAME, MAX_BACKUPS)?,
+            store: SingletonStore::open(config_dir, FILE_NAME, MAX_BACKUPS)?.replacing_newer(),
         })
     }
 

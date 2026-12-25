@@ -31,6 +31,16 @@ A change that the promise forbids is made in this order:
 
 A change to a persisted type adds or extends a frozen file of this kind in the same merge request
 
+## Files written by a newer build
+
+A build never reads a file whose `schema_version` is higher than the one it knows, and never loads an older backup in its place:
+
+- Settings, sessions, folders, profiles, protocol defaults, button bars and their assignments, send groups and preferences, credential sources, the migration record and vault files are not written over. The user is asked to update Transitus, and a connect that depends on a newer protocol profile or defaults file is refused. Deleting such a file still works
+- State the app can make again (panel layout, window state, workspace files, folder state, session history, key file history, trigger state and update state) starts from the defaults and is written again, keeping the newer file as a backup where that store keeps backups
+- A new field on a type with `deny_unknown_fields` needs a version step: without one an older build takes the file for a damaged one and may load a backup or overwrite it
+
+Releases up to 1.7.0 do not do this: they load an older backup and can save over the newer file. Raise a `SCHEMA_VERSION` with that in mind
+
 ## What is not covered
 
 - Features documented as experimental, for example RPC over HTTP for legacy RD Gateways in [Remote desktop](../user/remote-desktop.md)

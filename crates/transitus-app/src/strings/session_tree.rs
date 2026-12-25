@@ -209,6 +209,20 @@ pub fn skipped_items(count: usize) -> String {
     )
 }
 
+/// Files of a newer version are left out of a list; `count` is not zero.
+pub fn newer_items(count: usize) -> String {
+    let (was, is, them) = if count == 1 {
+        ("was", "is", "it")
+    } else {
+        ("were", "are", "them")
+    };
+    format!(
+        "{} {was} written by a newer version of Transitus and {is} not shown. Update Transitus \
+         to use {them}",
+        count_noun(count, "file")
+    )
+}
+
 /// The confirmation text of a delete. `name` is set when exactly one node is being deleted;
 /// `folders` counts every folder that goes, including that one.
 pub fn delete_prompt(name: Option<&str>, folders: usize, sessions: usize) -> String {

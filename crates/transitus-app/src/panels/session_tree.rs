@@ -345,6 +345,7 @@ enum LoadState {
     Loading,
     Ready {
         skipped: usize,
+        newer: usize,
     },
     Failed(String),
 }
@@ -582,7 +583,10 @@ impl SessionTree {
         sessions: Vec<Session>,
     ) {
         self.model.replace_all(folders, sessions);
-        self.load = LoadState::Ready { skipped: 0 };
+        self.load = LoadState::Ready {
+            skipped: 0,
+            newer: 0,
+        };
     }
 
     /// Sets how the folders start: with [`FolderMode::Remember`] it reads which folders the last

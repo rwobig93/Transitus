@@ -137,7 +137,7 @@ impl Vault {
         let keys = self.unlocked()?;
         let result = (|| {
             let _lock = self.links_flagged_lock()?;
-            let previous = self.entries.load(link.id).ok().map(Loaded::into_value);
+            let previous = self.previous_record(link.id)?;
             if previous.as_ref().is_some_and(|record| !record.is_link()) {
                 return Err(VaultError::LocalEntry(link.id));
             }

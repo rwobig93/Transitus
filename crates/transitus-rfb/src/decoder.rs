@@ -46,6 +46,15 @@ pub const RAW_ENCODING: i32 = 0;
 /// Wire value of the CopyRect encoding (RFC 6143 section 7.7.2).
 pub const COPY_RECT_ENCODING: i32 = 1;
 
+/// Copied area one update may ask for, in framebuffers. A CopyRect is 4 bytes
+/// on the wire whatever its size. TigerVNC sends copies that do not overlap (at
+/// most one framebuffer), x11vnc with `-ncache` or scroll detection sends
+/// several overlapping ones.
+const COPY_FRAMEBUFFERS: u64 = 8;
+/// Desktop size changes one update may carry. Each one reallocates the whole
+/// framebuffer, and a server has no reason to resize several times at once.
+const MAX_SIZE_CHANGES: u32 = 4;
+
 /// A single rectangle header, common to every encoding (RFC 6143 section
 /// 7.6.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,8 +241,10 @@ pub async fn read_framebuffer_update<S: AsyncRead + Unpin + Send>(
 /// [`read_framebuffer_update`] for a framebuffer of `framebuffer` size.
 /// Rectangles of a pixel encoding must lie inside it, and the decoded bytes of
 /// one update may not exceed twice its size, so a server cannot make the client
-/// allocate more than the framebuffer allows. DesktopSize and
-/// ExtendedDesktopSize rectangles update `framebuffer` as they are read.
+/// allocate more than the framebuffer allows. The area of its CopyRect
+/// rectangles may not exceed eight times that size, and at most four of its
+/// rectangles may change the size. DesktopSize and ExtendedDesktopSize
+/// rectangles update `framebuffer` as they are read.
 pub async fn read_framebuffer_update_within<S: AsyncRead + Unpin + Send>(
     stream: &mut S,
     pixel_format: &PixelFormat,
@@ -251,8 +262,14 @@ pub async fn read_framebuffer_update_within<S: AsyncRead + Unpin + Send>(
             .saturating_mul(bytes_per_pixel)
             .saturating_mul(2)
     };
+    let copy_budget = |framebuffer: FramebufferSize| {
+        u64::from(framebuffer.width) * u64::from(framebuffer.height) * COPY_FRAMEBUFFERS
+    };
     let mut allowed = budget(*framebuffer);
     let mut used = 0usize;
+    let mut copy_allowed = copy_budget(*framebuffer);
+    let mut copied = 0u64;
+    let mut size_changes = 0u32;
     let mut rectangles = Vec::with_capacity(usize::from(rectangle_count).min(64));
     for _ in 0..rectangle_count {
         let x = stream.read_u16().await?;
@@ -292,14 +309,32 @@ pub async fn read_framebuffer_update_within<S: AsyncRead + Unpin + Send>(
                 "framebuffer update decodes to too much data".to_string(),
             ));
         }
+        if encoding == COPY_RECT_ENCODING {
+            copied = copied.saturating_add(u64::from(width) * u64::from(height));
+            if copied > copy_allowed {
+                return Err(RfbError::Protocol(
+                    "framebuffer update copies too much data".to_string(),
+                ));
+            }
+        }
         if encoding == DESKTOP_SIZE_ENCODING || encoding == EXTENDED_DESKTOP_SIZE_ENCODING {
             if width > MAX_DESKTOP_SIDE || height > MAX_DESKTOP_SIDE {
                 return Err(RfbError::Protocol(format!(
                     "{width}x{height} desktop is larger than this client supports"
                 )));
             }
-            *framebuffer = FramebufferSize { width, height };
+            let size = FramebufferSize { width, height };
+            if size != *framebuffer {
+                size_changes += 1;
+                if size_changes > MAX_SIZE_CHANGES {
+                    return Err(RfbError::Protocol(
+                        "framebuffer update resizes too often".to_string(),
+                    ));
+                }
+            }
+            *framebuffer = size;
             allowed = allowed.max(budget(*framebuffer));
+            copy_allowed = copy_allowed.max(copy_budget(*framebuffer));
         }
         rectangles.push(rectangle);
     }
@@ -497,5 +532,114 @@ mod tests {
         );
         let result = update_within(framebuffer, &mut decoders, &[full(), full(), full()]).await;
         assert!(matches!(result, Err(RfbError::Protocol(_))));
+    }
+
+    fn copy_rect(x: u16, y: u16, width: u16, height: u16) -> (RectangleHeader, Vec<u8>) {
+        (header(x, y, width, height, COPY_RECT_ENCODING), vec![0; 4])
+    }
+
+    fn desktop_size(side: u16) -> (RectangleHeader, Vec<u8>) {
+        (header(0, 0, side, side, DESKTOP_SIZE_ENCODING), Vec::new())
+    }
+
+    #[tokio::test]
+    async fn copy_rects_beyond_the_copy_budget_are_refused() {
+        let mut decoders = DecoderRegistry::with_baseline();
+        let framebuffer = FramebufferSize::clamped(16, 16);
+        let copies = vec![copy_rect(0, 0, 16, 16); 9];
+        assert!(
+            update_within(framebuffer, &mut decoders, &copies[..8])
+                .await
+                .is_ok()
+        );
+        let result = update_within(framebuffer, &mut decoders, &copies).await;
+        assert!(matches!(result, Err(RfbError::Protocol(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn the_copy_budget_follows_a_resize_within_one_update() {
+        let mut decoders = DecoderRegistry::with_extended();
+        let mut rectangles = vec![desktop_size(32)];
+        rectangles.extend(vec![copy_rect(0, 0, 32, 32); 8]);
+        // Shrinking again does not take back what the larger size allowed.
+        rectangles.push(desktop_size(16));
+        let framebuffer = FramebufferSize::clamped(16, 16);
+        assert!(
+            update_within(framebuffer, &mut decoders, &rectangles)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scroll_with_copies_and_new_pixels_is_accepted() {
+        let mut decoders = DecoderRegistry::with_baseline();
+        let framebuffer = FramebufferSize::clamped(64, 64);
+        let mut rectangles = vec![
+            copy_rect(0, 0, 64, 60),
+            (header(0, 60, 64, 4, RAW_ENCODING), vec![0; 64 * 4 * 4]),
+        ];
+        rectangles.extend(vec![copy_rect(8, 8, 48, 40); 6]);
+        assert!(
+            update_within(framebuffer, &mut decoders, &rectangles)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_that_keeps_resizing_is_refused() {
+        let mut decoders = DecoderRegistry::with_extended();
+        let framebuffer = FramebufferSize::clamped(16, 16);
+        let resizes: Vec<_> = [32, 16, 32, 16, 32].map(desktop_size).into();
+        assert!(
+            update_within(framebuffer, &mut decoders, &resizes[..4])
+                .await
+                .is_ok()
+        );
+        let result = update_within(framebuffer, &mut decoders, &resizes).await;
+        assert!(matches!(result, Err(RfbError::Protocol(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn repeating_the_current_size_is_not_counted() {
+        let mut decoders = DecoderRegistry::with_extended();
+        let framebuffer = FramebufferSize::clamped(16, 16);
+        let repeats = vec![desktop_size(16); 9];
+        assert!(
+            update_within(framebuffer, &mut decoders, &repeats)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_update_at_the_largest_size_is_accepted() {
+        const STRIP: u16 = 512;
+        let side = FramebufferSize::MAX.width;
+        let strips = side / STRIP;
+        // Every pixel sent new, then the whole desktop scrolled twice.
+        let count = strips + 2;
+        let mut wire = vec![0u8];
+        wire.extend_from_slice(&count.to_be_bytes());
+        for strip in 0..strips {
+            wire.extend(header_bytes(0, strip * STRIP, side, STRIP, RAW_ENCODING));
+            wire.resize(wire.len() + usize::from(side) * usize::from(STRIP) * 4, 0);
+        }
+        for _ in 0..2 {
+            wire.extend(header_bytes(0, 0, side, side, COPY_RECT_ENCODING));
+            wire.extend_from_slice(&[0; 4]);
+        }
+
+        let mut framebuffer = FramebufferSize::MAX;
+        let rectangles = read_framebuffer_update_within(
+            &mut wire.as_slice(),
+            &PixelFormat::rgb_888(),
+            &mut DecoderRegistry::with_baseline(),
+            &mut framebuffer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rectangles.len(), usize::from(count));
     }
 }

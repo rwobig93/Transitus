@@ -28,6 +28,8 @@ use transitus_rdp::{
 const STEP: Duration = Duration::from_secs(30);
 /// A little over the time a session that sent its password must stay up before it is reconnected.
 const SIGN_IN_PROOF: Duration = Duration::from_secs(61);
+/// A little over the time a connection must stay up before the attempt count starts over.
+const STABLE: Duration = Duration::from_secs(31);
 
 struct Env {
     host: String,
@@ -735,7 +737,9 @@ async fn rdp_e2e_a_killed_link_reconnects_with_backoff_up_to_the_limit() {
         "an accepted certificate is not asked again"
     );
 
-    // Now it dies for good: three attempts with backoff, then the session fails.
+    // Once the connection was stable the count starts over. Then it dies for good: three attempts
+    // with backoff, then the session fails.
+    tokio::time::sleep(STABLE).await;
     link.block(true);
     link.kill();
     let events = drain(&mut s.events).await;

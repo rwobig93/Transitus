@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use transitus_proto::attempts::ConnectAttempts;
 use transitus_proto::lifecycle::{LadderStep, ReconnectLadder};
 use transitus_proto::supervisor::{Cycle, Supervised, supervise};
@@ -320,6 +321,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervised for Supervisor<S> {
         {
             return Cycle::Done;
         }
+        let up_since = Instant::now();
         match session
             .run(self.sink.as_mut(), &mut self.commands, &self.events)
             .await
@@ -329,7 +331,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervised for Supervisor<S> {
                 Cycle::Done
             }
             Ok(Ended::OwnerGone) => Cycle::Done,
-            Err(error) => Cycle::Failed { error, ran: true },
+            Err(error) => {
+                self.ladder.ran(up_since.elapsed());
+                Cycle::Failed { error, ran: true }
+            }
         }
     }
 

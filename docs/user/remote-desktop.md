@@ -89,7 +89,7 @@ A first connect makes the **Connect attempts** of the session, each limited to i
 - A failed attempt is tried again only when another attempt may help: the server refused or did not answer, or the connection broke off while connecting. A refused sign-in, an untrusted certificate or identity, a cancelled question and a server that answered in a way Transitus does not support are not tried again, so a wrong password cannot lock the account. A connection that broke off after the sign-in, before the desktop showed, is not tried again either
 - When every attempt failed the tab says so, for example `Could not connect after 5 attempts (30s each, 158s in total): the server did not answer in time`. The total includes the pauses. **Details** shows the complete error of the last attempt
 
-A connection that was up and is lost is reconnected with the same number of attempts, each limited to the connect timeout. Between those tries the delay grows from 1 second up to 30 seconds instead of the fixed 2 second pause, and the tab shows `reconnect attempt n of N` with **Cancel**
+A connection that was up and is lost is reconnected with the same number of attempts, each limited to the connect timeout. Between those tries the delay grows from 1 second up to 30 seconds instead of the fixed 2 second pause, and the tab shows `reconnect attempt n of N` with **Cancel**. The number of tries starts over once a connection has stayed up for 30 seconds
 
 ### When the connection fails
 
@@ -244,7 +244,7 @@ A first connect makes the **Connect attempts** of the session, each limited to i
 - A failed attempt is tried again only when the server refused or did not answer, or the connection broke off while connecting. A refused password, a rejected server identity, a cancelled question and a server that answered in a way Transitus does not support are not tried again
 - When every attempt failed the tab says so, for example `Could not connect after 5 attempts (30s each, 158s in total)`, followed by a short sentence on why. The total includes the pauses. **Details** shows the complete error of the last attempt
 
-A connection that was up and is lost is reconnected with the same number of attempts, each limited to the connect timeout. Between those tries the delay grows from 1 second up to 30 seconds instead of the fixed 2 second pause
+A connection that was up and is lost is reconnected with the same number of attempts, each limited to the connect timeout. Between those tries the delay grows from 1 second up to 30 seconds instead of the fixed 2 second pause. The number of tries starts over once a connection has stayed up for 30 seconds
 
 ### Server identities
 

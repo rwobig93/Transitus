@@ -1400,6 +1400,56 @@ async fn dropping_the_task_sends_no_failure() {
     assert_eq!(link_states(&mut events).await, []);
 }
 
+#[tokio::test(start_paused = true)]
+async fn accept_then_drop_is_retried_up_to_the_cap() {
+    let policy = ReconnectPolicy {
+        max_attempts: 3,
+        ..ReconnectPolicy::default()
+    };
+    let (mut connection, mut accepted, count, _) = spawn(None, SessionOptions::default(), policy);
+    for _ in 0..4 {
+        let server = Server::accept(accepted.recv().await.unwrap(), 1, 8, 8).await;
+        connected(&mut connection).await;
+        drop(server);
+    }
+    let states = link_states(&mut connection.events).await;
+    let Some(LinkState::Closed { error: Some(error) }) = states.last() else {
+        panic!("closed with a reason: {states:?}");
+    };
+    assert!(
+        error.detail.contains("gave up after 3 reconnect attempts"),
+        "{error}"
+    );
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_stayed_up_gets_all_attempts_again() {
+    let policy = ReconnectPolicy {
+        max_attempts: 1,
+        ..ReconnectPolicy::default()
+    };
+    let (mut connection, mut accepted, count, _) = spawn(None, SessionOptions::default(), policy);
+    for _ in 0..3 {
+        let server = Server::accept(accepted.recv().await.unwrap(), 1, 8, 8).await;
+        connected(&mut connection).await;
+        tokio::time::advance(Duration::from_secs(30)).await;
+        drop(server);
+        let lost = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Link(_))
+        })
+        .await;
+        assert!(
+            matches!(
+                lost,
+                SessionEvent::Link(LinkState::Reconnecting { attempt: 1, .. })
+            ),
+            "{lost:?}"
+        );
+    }
+    assert!(count.load(Ordering::SeqCst) >= 3);
+}
+
 #[test]
 fn legacy_cut_text_is_latin1() {
     assert_eq!(latin1("aé€"), vec![b'a', 0xE9, b'?']);

@@ -235,15 +235,16 @@ impl Reconnector {
         self.connect = connect;
     }
 
-    /// A connection came up, showed the desktop and `lasted` this long: the attempt count starts
-    /// over.
+    /// A connection came up, showed the desktop and `lasted` this long: a stable one starts the
+    /// attempt count over.
     pub fn connected(&mut self, lasted: Duration) {
         self.ladder.up();
+        self.ladder.ran(lasted);
         self.established = true;
         self.signed_in |= !self.sends_password || lasted >= SIGN_IN_PROOF;
     }
 
-    /// Whether the next attempt is a reconnect after a lost connection.
+    /// Whether reconnects were made since the connection was last stable.
     pub fn is_reconnecting(&self) -> bool {
         self.ladder.is_reconnecting()
     }
@@ -412,7 +413,7 @@ mod tests {
             Next::Retry { attempt: 1, .. }
         ));
         assert!(r.is_reconnecting());
-        r.connected(Duration::ZERO);
+        r.connected(Duration::from_secs(30));
         assert!(!r.is_reconnecting());
         assert!(matches!(
             r.on_failure(&lost()),
@@ -692,8 +693,22 @@ mod tests {
         r.connected(Duration::from_secs(1));
         assert!(matches!(
             r.on_failure(&lost()),
-            Next::Retry { attempt: 1, .. }
+            Next::Retry { attempt: 2, .. }
         ));
+    }
+
+    #[test]
+    fn a_server_that_drops_at_once_is_given_up() {
+        let mut r = attempts(3);
+        for expected in 1..=3 {
+            r.connected(Duration::from_secs(1));
+            assert!(matches!(
+                r.on_failure(&lost()),
+                Next::Retry { attempt, .. } if attempt == expected
+            ));
+        }
+        r.connected(Duration::from_secs(1));
+        assert_eq!(r.on_failure(&lost()), Next::GiveUp);
     }
 
     #[test]

@@ -72,10 +72,10 @@ impl Drop for TaskGuard {
 /// inherit reconnect-by-default for free.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReconnectPolicy {
-    /// Reconnects in a row before giving up; 0 disables reconnecting. In a
-    /// [`ConnectionLifecycle`], a connection that stayed up for 30 s starts
-    /// the count again; one the peer drops sooner (a peer that accepts and
-    /// closes at once) does not.
+    /// Reconnects in a row before giving up; 0 disables reconnecting. A
+    /// connection that stayed up for 30 s starts the count again; one the
+    /// peer drops sooner (a peer that accepts and closes at once) does not.
+    /// [`ConnectionLifecycle`] and the RDP and VNC sessions share this rule.
     pub max_attempts: u32,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -157,7 +157,7 @@ pub struct ReconnectLadder {
     policy: ReconnectPolicy,
     connect_attempts: u32,
     pause: Duration,
-    /// Reconnects made since the connection was last up.
+    /// Reconnects made since the connection was last stable.
     attempt: u32,
     /// First-connect attempts made, the one in flight included.
     connects: u32,
@@ -192,10 +192,17 @@ impl ReconnectLadder {
         self.pause = attempts.pause();
     }
 
-    /// The connection came up: the reconnect count starts over.
+    /// The connection came up.
     pub fn up(&mut self) {
-        self.attempt = 0;
         self.was_up = true;
+    }
+
+    /// The connection that came up `lasted` this long before it ended: after 30 s the
+    /// reconnect count starts over.
+    pub fn ran(&mut self, lasted: Duration) {
+        if lasted >= STABLE_CONNECTION {
+            self.attempt = 0;
+        }
     }
 
     /// Whether a connection has come up.
@@ -203,7 +210,7 @@ impl ReconnectLadder {
         self.was_up
     }
 
-    /// Whether the next attempt is a reconnect after a lost connection.
+    /// Whether reconnects were made since the connection was last stable.
     pub fn is_reconnecting(&self) -> bool {
         self.attempt > 0
     }
@@ -836,15 +843,29 @@ mod tests {
     }
 
     #[test]
-    fn coming_up_starts_the_reconnect_count_over() {
+    fn a_short_connection_does_not_restart_the_count() {
         let mut l = ladder(1, 1);
         l.up();
         assert!(matches!(
             l.failed(true),
             LadderStep::Reconnect { attempt: 1, .. }
         ));
-        assert!(l.is_reconnecting());
         l.up();
+        l.ran(STABLE_CONNECTION - Duration::from_millis(1));
+        assert!(l.is_reconnecting());
+        assert_eq!(l.failed(true), LadderStep::GiveUp);
+    }
+
+    #[test]
+    fn a_stable_connection_restarts_the_count() {
+        let mut l = ladder(1, 1);
+        l.up();
+        assert!(matches!(
+            l.failed(true),
+            LadderStep::Reconnect { attempt: 1, .. }
+        ));
+        l.up();
+        l.ran(STABLE_CONNECTION);
         assert!(!l.is_reconnecting());
         assert!(matches!(
             l.failed(true),

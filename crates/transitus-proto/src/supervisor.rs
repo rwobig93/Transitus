@@ -169,6 +169,7 @@ mod tests {
                 Script::Refused(error) => Cycle::Failed { error, ran: false },
                 Script::Lost(error) => {
                     self.ladder.up();
+                    self.ladder.ran(Duration::from_secs(60));
                     self.seen.push(Seen::Up);
                     Cycle::Failed { error, ran: true }
                 }

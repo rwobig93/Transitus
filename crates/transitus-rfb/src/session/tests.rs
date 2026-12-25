@@ -1348,6 +1348,58 @@ async fn a_forwarded_layout_does_not_replace_an_unread_layout() {
     );
 }
 
+/// A sink that panics on the first step it gets.
+struct Panicking;
+
+impl FramebufferSink for Panicking {
+    fn apply(&mut self, _: &[DrawOp]) -> Result<(), String> {
+        panic!("the sink failed");
+    }
+}
+
+#[tokio::test]
+async fn a_panicking_sink_closes_the_link_with_a_failure() {
+    let (connect, mut accepted, count) = pipes();
+    let mut connection = RfbConnection::spawn(
+        connect,
+        negotiator(None),
+        SessionOptions::default(),
+        five_reconnects(),
+        Box::new(Panicking),
+    );
+    let _server = Server::accept(accepted.recv().await.unwrap(), 1, 8, 8).await;
+
+    // The channel closes with the task, so this is every event there is.
+    let states = link_states(&mut connection.events).await;
+    assert_eq!(
+        states.last(),
+        Some(&LinkState::Closed {
+            error: Some(RfbFailure::message(
+                FailureKind::Protocol,
+                "the VNC session stopped after an internal error"
+            ))
+        })
+    );
+    assert_eq!(connection.events.recv().await, None);
+    assert_eq!(count.load(Ordering::SeqCst), 1, "no reconnect");
+}
+
+#[tokio::test]
+async fn dropping_the_task_sends_no_failure() {
+    let (mut connection, mut accepted, _, _) =
+        spawn(None, SessionOptions::default(), five_reconnects());
+    let _server = Server::accept(accepted.recv().await.unwrap(), 1, 8, 8).await;
+    connected(&mut connection).await;
+
+    let RfbConnection {
+        handle: _handle,
+        mut events,
+        task,
+    } = connection;
+    drop(task);
+    assert_eq!(link_states(&mut events).await, []);
+}
+
 #[test]
 fn legacy_cut_text_is_latin1() {
     assert_eq!(latin1("aé€"), vec![b'a', 0xE9, b'?']);

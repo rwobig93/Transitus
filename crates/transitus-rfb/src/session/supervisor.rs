@@ -190,6 +190,27 @@ struct Supervisor<S> {
     events: Events,
 }
 
+impl<S> Supervisor<S> {
+    fn closed(&self, error: Option<RfbFailure>) {
+        let _ = self
+            .events
+            .send(SessionEvent::Link(LinkState::Closed { error }));
+    }
+}
+
+/// A panic unwinds the task without an end of its own, and the owner's event channel may stay
+/// open, so it is told here. Nothing reconnects.
+impl<S> Drop for Supervisor<S> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.closed(Some(RfbFailure::message(
+                FailureKind::Protocol,
+                "the VNC session stopped after an internal error",
+            )));
+        }
+    }
+}
+
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
     async fn run(mut self) {
         supervise(&mut self).await;
@@ -267,12 +288,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
             let _ = self.events.send(SessionEvent::ErrorSource { io, at });
         }
         self.closed(Some(failure));
-    }
-
-    fn closed(&self, error: Option<RfbFailure>) {
-        let _ = self
-            .events
-            .send(SessionEvent::Link(LinkState::Closed { error }));
     }
 }
 

@@ -82,7 +82,7 @@ use self::connect::{Follow, Recipe, Stored, VncTarget};
 use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit_to_monitors};
 use self::pins::FilePinStore;
 use self::prompt::{IdentityAsk, LoginAsk, LoginConsent, Outcome, PromptQueue};
-use self::tab::{TabState, VncTab};
+use self::tab::{TabState, Taken, VncTab};
 use crate::credential_origin::InheritedUse;
 use crate::dialogs::{self, home::DialogOwner};
 use crate::hub::HubReader;
@@ -1075,18 +1075,19 @@ impl VncSessions {
                 generation, event, ..
             } => {
                 let current = vnc.is_current(generation);
-                let layout_changed = matches!(event, SessionEvent::DesktopLayout(_));
+                let layout_changed = event == SessionEvent::DesktopLayout;
                 let follow = layout_changed || event == SessionEvent::Redraw;
                 let changed = current && matches!(event, SessionEvent::Redraw | SessionEvent::Bell);
-                let cursor = match &event {
-                    SessionEvent::Cursor(cursor) if current => Some(cursor.clone()),
-                    _ => None,
-                };
                 let redraw = event == SessionEvent::Redraw;
                 let connected = current && matches!(event, SessionEvent::Connected(_));
                 let ended =
                     current && matches!(event, SessionEvent::Link(LinkState::Closed { .. }));
-                let task = vnc.on_session_event(display, generation, event);
+                let taken = vnc.take(generation, event);
+                let cursor = match &taken {
+                    Taken::Cursor(cursor) => Some(cursor.clone()),
+                    _ => None,
+                };
+                let task = vnc.on_session_event(display, generation, taken);
                 // The server needs a password nobody stored: the dialog asks for it.
                 let task = if ended {
                     Task::batch([task, self.ask_password(tab, generation, windows)])

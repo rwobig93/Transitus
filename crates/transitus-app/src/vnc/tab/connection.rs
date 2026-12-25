@@ -323,17 +323,62 @@ impl VncTab {
         self.connect_with(Some(&password));
     }
 
+    /// Takes what `event` of connection `generation` announced, exactly once per event, so that
+    /// the connection sends the next of its kind. An older connection is gone with its data.
+    pub fn take(&self, generation: u64, event: SessionEvent) -> Taken {
+        let Some(handle) = self.handle().filter(|_| self.is_current(generation)) else {
+            return event.into();
+        };
+        match event {
+            SessionEvent::Cursor => handle
+                .take_cursor()
+                .map_or(Taken::Event(event), Taken::Cursor),
+            SessionEvent::DesktopLayout => Taken::Layouts(handle.take_layouts()),
+            SessionEvent::ClipboardText => handle
+                .take_clipboard_text()
+                .map_or(Taken::Event(event), Taken::ClipboardText),
+            SessionEvent::ClipboardOffered => {
+                handle.offer_taken();
+                event.into()
+            }
+            SessionEvent::Bell => {
+                handle.bell_taken();
+                event.into()
+            }
+            _ => event.into(),
+        }
+    }
+
     /// Applies an event of connection `generation`, which may set the pointer shape of the tab's
     /// `display`; events of older connections are dropped.
     pub fn on_session_event(
         &mut self,
         display: &mut RemoteDisplay,
         generation: u64,
-        event: SessionEvent,
+        event: impl Into<Taken>,
     ) -> Task<Message> {
         if generation != self.generation {
             return Task::none();
         }
+        let event = match event.into() {
+            Taken::Event(event) => event,
+            Taken::Cursor(cursor) => {
+                if let Some(image) = cursor_image(cursor) {
+                    self.last_cursor = Some(image.clone());
+                    display.set_cursor(image);
+                }
+                return Task::none();
+            }
+            Taken::Layouts(layouts) => {
+                for layout in layouts {
+                    self.apply_layout(layout);
+                }
+                return Task::none();
+            }
+            Taken::ClipboardText(text) => {
+                return self.receive_clipboard(async move { Ok::<_, String>(text) });
+            }
+        };
         match event {
             SessionEvent::Link(LinkState::Connecting {
                 attempt,
@@ -385,29 +430,10 @@ impl VncTab {
                     handle.redraw_taken();
                 }
             }
-            SessionEvent::Cursor(cursor) => {
-                if let Some(image) = cursor_image(cursor) {
-                    self.last_cursor = Some(image.clone());
-                    display.set_cursor(image);
-                }
-            }
-            SessionEvent::DesktopLayout(layout) => {
-                if layout.is_refusal() {
-                    self.layout_note = Some(strings::vnc_layout_refused(&layout.status));
-                } else if layout.status == LayoutStatus::Forwarded {
-                    // Passed on (a hypervisor to its guest): a later layout tells the outcome.
-                } else {
-                    if layout.reason == LayoutReason::ThisClient {
-                        self.layout_note = None;
-                    }
-                    self.layout = Some(layout.layout);
-                }
-            }
+            // Their data arrives taken, above.
+            SessionEvent::Cursor | SessionEvent::DesktopLayout | SessionEvent::ClipboardText => {}
             SessionEvent::Features(features) => self.features = features,
             SessionEvent::Bell => {}
-            SessionEvent::ClipboardText(text) => {
-                return self.receive_clipboard(async move { Ok::<_, String>(text) });
-            }
             SessionEvent::ClipboardOffered => {
                 if let Some(handle) = self.handle() {
                     let request = handle.request_clipboard();
@@ -416,6 +442,19 @@ impl VncTab {
             }
         }
         Task::none()
+    }
+
+    fn apply_layout(&mut self, layout: ExtendedDesktopSize) {
+        if layout.is_refusal() {
+            self.layout_note = Some(strings::vnc_layout_refused(&layout.status));
+        } else if layout.status == LayoutStatus::Forwarded {
+            // Passed on (a hypervisor to its guest): a later layout tells the outcome.
+        } else {
+            if layout.reason == LayoutReason::ThisClient {
+                self.layout_note = None;
+            }
+            self.layout = Some(layout.layout);
+        }
     }
 
     /// Brings remote clipboard text home through the bridge (timeout, size cap), when the

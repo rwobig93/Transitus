@@ -7,6 +7,7 @@ use std::io;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+use super::mailbox::Mailbox;
 use super::{
     Command, DrawOp, Events, FramebufferSink, PREFERRED_PIXEL_FORMAT, Reply, SessionEvent,
     SessionInfo, SessionOptions,
@@ -253,10 +254,10 @@ where
                     alive &= events.redraw();
                 }
                 if let Some(cursor) = cursor {
-                    alive &= events.send(SessionEvent::Cursor(cursor));
+                    alive &= events.post(|mailbox| mailbox.put_cursor(cursor));
                 }
                 for layout in layouts {
-                    alive &= events.send(SessionEvent::DesktopLayout(layout));
+                    alive &= events.post(|mailbox| mailbox.put_layout(layout));
                 }
                 if resized {
                     self.after_resize().await?;
@@ -273,10 +274,10 @@ where
                     .request_updates(0, 0, self.width, self.height)
                     .await?;
             }
-            ServerMessage::Bell => alive &= events.send(SessionEvent::Bell),
+            ServerMessage::Bell => alive &= events.post(Mailbox::put_bell),
             ServerMessage::ServerCutText(bytes) => {
                 let text = bytes.iter().map(|byte| char::from(*byte)).collect();
-                alive &= events.send(SessionEvent::ClipboardText(text));
+                alive &= events.post(|mailbox| mailbox.put_clipboard_text(text));
             }
             ServerMessage::ExtendedClipboard(message) => {
                 alive &= self.clipboard(message, events).await?;
@@ -307,7 +308,7 @@ where
             }
             ExtendedClipboardMessage::Notify(formats) => {
                 if formats.contains(ClipboardFormat::Text) {
-                    return Ok(events.send(SessionEvent::ClipboardOffered));
+                    return Ok(events.post(Mailbox::put_offer));
                 }
             }
             ExtendedClipboardMessage::Request(formats) => {
@@ -338,7 +339,7 @@ where
                     Some(reply) => {
                         let _ = reply.send(Ok(text));
                     }
-                    None => return Ok(events.send(SessionEvent::ClipboardText(text))),
+                    None => return Ok(events.post(|mailbox| mailbox.put_clipboard_text(text))),
                 }
             }
         }

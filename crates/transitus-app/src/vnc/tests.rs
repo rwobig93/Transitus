@@ -952,7 +952,12 @@ async fn serve_positions(
     io.read_exact(&mut encodings).await?;
     let mut request = [0u8; 10];
     io.read_exact(&mut request).await?;
-    let mut update = vec![0u8, 0, 0, 1, 0, 0, 0, 0, 0, 32, 0, 16, 0, 0, 0, 0];
+    // A 2x2 pointer shape, then the pixels.
+    let mut update = vec![0u8, 0, 0, 2, 0, 1, 0, 0, 0, 2, 0, 2];
+    update.extend_from_slice(&(-239i32).to_be_bytes());
+    update.extend_from_slice(&[200; 2 * 2 * 4]);
+    update.extend_from_slice(&[0xC0, 0xC0]);
+    update.extend_from_slice(&[0, 0, 0, 0, 0, 32, 0, 16, 0, 0, 0, 0]);
     for y in 0..16u8 {
         for x in 0..32u8 {
             update.extend_from_slice(&[x, y, 7, 0]);
@@ -1052,7 +1057,11 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
             })
     };
     pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
-        state(windows, tab) == TabState::Connected && painted(windows)
+        state(windows, tab) == TabState::Connected
+            && painted(windows)
+            && windows
+                .display_tab_mut::<VncTab>(tab)
+                .is_some_and(|(_, vnc)| vnc.last_cursor().is_some())
     })
     .await;
 
@@ -1062,23 +1071,9 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         height: 2,
         hotspot_x: 1,
         hotspot_y: 0,
-        rgba: vec![200; 2 * 2 * 4],
+        rgba: [200, 200, 200, 255].repeat(2 * 2),
     };
-    let expected = super::tab::cursor_image(shape.clone()).expect("a valid shape");
-    assert!(
-        windows
-            .display_tab_mut::<VncTab>(tab)
-            .is_some_and(|(_, vnc)| vnc.is_current(1)),
-        "the first connection is generation 1"
-    );
-    let _ = vnc.update(
-        Message::Session {
-            tab,
-            generation: 1,
-            event: transitus_rfb::session::SessionEvent::Cursor(shape),
-        },
-        &mut windows,
-    );
+    let expected = super::tab::cursor_image(shape).expect("a valid shape");
     let _ = vnc.update(
         Message::Monitors {
             tab,

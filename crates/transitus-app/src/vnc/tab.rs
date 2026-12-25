@@ -31,7 +31,7 @@ use transitus_display::{
     SharedFramebuffer,
 };
 use transitus_rfb::multimonitor::{
-    LayoutError, LayoutReason, LayoutStatus, ScreenLayout, SetDesktopSize,
+    ExtendedDesktopSize, LayoutError, LayoutReason, LayoutStatus, ScreenLayout, SetDesktopSize,
 };
 use transitus_rfb::pseudo::ServerFeatures;
 use transitus_rfb::security::{
@@ -69,6 +69,21 @@ pub const KIND: &str = "vnc";
 
 /// Longest desktop name shown.
 const MAX_NAME: usize = 80;
+
+/// A connection event with the server data it announced, taken from the connection
+/// ([`VncTab::take`]).
+pub enum Taken {
+    Event(SessionEvent),
+    Cursor(transitus_rfb::pseudo::cursor::CursorImage),
+    Layouts(Vec<ExtendedDesktopSize>),
+    ClipboardText(String),
+}
+
+impl From<SessionEvent> for Taken {
+    fn from(event: SessionEvent) -> Self {
+        Self::Event(event)
+    }
+}
 
 /// A message for the VNC tab whose display has [`id`](TabMessage::id).
 #[derive(Clone, Debug)]

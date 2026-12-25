@@ -1,7 +1,7 @@
 use super::established::latin1;
 use super::*;
 use crate::error::FailureKind;
-use crate::multimonitor::{EXTENDED_DESKTOP_SIZE_ENCODING, LayoutReason, Screen};
+use crate::multimonitor::{EXTENDED_DESKTOP_SIZE_ENCODING, LayoutReason, LayoutStatus, Screen};
 use crate::pseudo::extended_clipboard::{
     ClipboardFormats, ClipboardItem, ExtendedClipboardMessage,
 };
@@ -506,7 +506,7 @@ async fn a_clipboard_request_the_server_never_answers_times_out_in_the_bridge_pa
         .await;
     server.io.write_all(&[2]).await.unwrap();
     let after = until(&mut connection.events, |e| {
-        matches!(e, SessionEvent::Bell | SessionEvent::ClipboardText(_))
+        matches!(e, SessionEvent::Bell | SessionEvent::ClipboardText)
     })
     .await;
     assert_eq!(
@@ -514,6 +514,7 @@ async fn a_clipboard_request_the_server_never_answers_times_out_in_the_bridge_pa
         SessionEvent::Bell,
         "the late answer is not delivered"
     );
+    assert_eq!(connection.handle.take_clipboard_text(), None);
     let answered = connection.handle.request_clipboard();
     let _ = server.client_message().await;
     server
@@ -979,14 +980,12 @@ async fn screen_layouts_are_reported_and_only_a_new_size_resizes_and_refreshes()
         .write_all(&layout_update(0, 0, 16, 8, &screens))
         .await
         .unwrap();
-    let SessionEvent::DesktopLayout(layout) = until(&mut connection.events, |e| {
-        matches!(e, SessionEvent::DesktopLayout(_))
+    until(&mut connection.events, |e| {
+        *e == SessionEvent::DesktopLayout
     })
-    .await
-    else {
-        unreachable!()
-    };
-    assert_eq!(layout.layout.screens(), &screens);
+    .await;
+    let layouts = connection.handle.take_layouts();
+    assert_eq!(layouts[0].layout.screens(), &screens);
     let features = until(&mut connection.events, |e| {
         matches!(e, SessionEvent::Features(_))
     })
@@ -1004,11 +1003,12 @@ async fn screen_layouts_are_reported_and_only_a_new_size_resizes_and_refreshes()
         .write_all(&layout_update(1, 0, 20, 8, request.layout().screens()))
         .await
         .unwrap();
-    until(
-        &mut connection.events,
-        |e| matches!(e, SessionEvent::DesktopLayout(l) if l.reason == LayoutReason::ThisClient),
-    )
+    until(&mut connection.events, |e| {
+        *e == SessionEvent::DesktopLayout
+    })
     .await;
+    let layouts = connection.handle.take_layouts();
+    assert_eq!(layouts[0].reason, LayoutReason::ThisClient);
     assert_eq!(server.client_message().await[..2], [3, 0], "a full refresh");
     assert_eq!(
         recorder.0.lock().unwrap().last(),
@@ -1024,13 +1024,11 @@ async fn screen_layouts_are_reported_and_only_a_new_size_resizes_and_refreshes()
         .write_all(&layout_update(1, 3, 99, 99, &[head(0, 0, 99, 99)]))
         .await
         .unwrap();
-    let SessionEvent::DesktopLayout(refused) = until(&mut connection.events, |e| {
-        matches!(e, SessionEvent::DesktopLayout(_))
+    until(&mut connection.events, |e| {
+        *e == SessionEvent::DesktopLayout
     })
-    .await
-    else {
-        unreachable!()
-    };
+    .await;
+    let refused = connection.handle.take_layouts().remove(0);
     assert!(refused.is_refusal());
     assert_eq!(server.client_message().await[..2], [3, 1]);
     assert_eq!(recorder.0.lock().unwrap().len(), 2);
@@ -1199,7 +1197,179 @@ async fn stop_closes_with_its_reason_and_makes_no_further_attempt() {
     assert!(accepted.try_recv().is_err());
 }
 
+/// A legacy cut text message holding `text` (ASCII).
+fn cut_text(text: &str) -> Vec<u8> {
+    let mut bytes = vec![3, 0, 0, 0];
+    bytes.extend_from_slice(&(text.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(text.as_bytes());
+    bytes
+}
+
+/// A connected session over a `width` x `height` server with Extended Clipboard.
+async fn open(width: u16, height: u16) -> (RfbConnection, Server) {
+    let (mut connection, mut accepted, _, _) =
+        spawn(None, SessionOptions::default(), five_reconnects());
+    let far = accepted.recv().await.unwrap();
+    let mut server = Server::accept(far, 1, width, height).await;
+    connected(&mut connection).await;
+    server
+        .extended_clipboard(&ExtendedClipboardMessage::Caps {
+            formats: ClipboardFormats::text(),
+            max_sizes: vec![0],
+        })
+        .await;
+    until(&mut connection.events, |e| {
+        matches!(e, SessionEvent::Features(_))
+    })
+    .await;
+    (connection, server)
+}
+
+/// The events left unread once the session has handled everything the server wrote so far: the
+/// answer to a clipboard request made now comes after all of it.
+async fn unread(connection: &mut RfbConnection, server: &mut Server) -> Vec<SessionEvent> {
+    let answer = connection.handle.request_clipboard();
+    let request = ExtendedClipboardMessage::Request(ClipboardFormats::text());
+    loop {
+        let message = server.client_message().await;
+        if message[0] == 6 && ExtendedClipboardMessage::parse(&message[8..]).unwrap() == request {
+            break;
+        }
+    }
+    server
+        .extended_clipboard(&ExtendedClipboardMessage::Provide(vec![
+            ClipboardItem::from_text("done"),
+        ]))
+        .await;
+    assert_eq!(answer.await.unwrap(), "done");
+    std::iter::from_fn(|| connection.events.try_recv().ok()).collect()
+}
+
+#[tokio::test]
+async fn a_flood_of_cut_text_leaves_one_unread_event() {
+    let (mut connection, mut server) = open(8, 8).await;
+    for number in 0..100 {
+        let bytes = cut_text(&format!("copy {number}"));
+        server.io.write_all(&bytes).await.unwrap();
+    }
+    server.io.write_all(&[2, 2, 2]).await.unwrap();
+    assert_eq!(
+        unread(&mut connection, &mut server).await,
+        [SessionEvent::ClipboardText, SessionEvent::Bell]
+    );
+    assert_eq!(
+        connection.handle.take_clipboard_text().as_deref(),
+        Some("copy 99")
+    );
+}
+
+#[tokio::test]
+async fn a_taken_slot_notifies_again() {
+    let (mut connection, mut server) = open(8, 8).await;
+    let offer = ExtendedClipboardMessage::Notify(ClipboardFormats::text());
+    for round in ["first", "second"] {
+        server.io.write_all(&cut_text(round)).await.unwrap();
+        server.io.write_all(&[2]).await.unwrap();
+        server.extended_clipboard(&offer).await;
+        server.extended_clipboard(&offer).await;
+        assert_eq!(
+            unread(&mut connection, &mut server).await,
+            [
+                SessionEvent::ClipboardText,
+                SessionEvent::Bell,
+                SessionEvent::ClipboardOffered
+            ],
+            "{round}"
+        );
+        assert_eq!(
+            connection.handle.take_clipboard_text().as_deref(),
+            Some(round)
+        );
+        connection.handle.bell_taken();
+        connection.handle.offer_taken();
+    }
+}
+
+/// An update holding one 1x1 cursor shape of `shade`.
+fn cursor_update(shade: u8) -> Vec<u8> {
+    let mut bytes = vec![0u8, 0, 0, 1];
+    for value in [0u16, 0, 1, 1] {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+    bytes.extend_from_slice(&(-239i32).to_be_bytes());
+    bytes.extend_from_slice(&[shade, shade, shade, 0, 0x80]);
+    bytes
+}
+
+#[tokio::test]
+async fn cursor_and_layout_floods_keep_the_latest_value() {
+    let (mut connection, mut server) = open(16, 8).await;
+    for shade in 1..=20 {
+        server.io.write_all(&cursor_update(shade)).await.unwrap();
+    }
+    let refusal = layout_update(1, 3, 99, 99, &[head(0, 0, 99, 99)]);
+    server.io.write_all(&refusal).await.unwrap();
+    for width in 17..=36 {
+        let update = layout_update(0, 0, width, 8, &[head(1, 0, width, 8)]);
+        server.io.write_all(&update).await.unwrap();
+    }
+    let events = unread(&mut connection, &mut server).await;
+    for wanted in [SessionEvent::Cursor, SessionEvent::DesktopLayout] {
+        assert_eq!(events.iter().filter(|e| **e == wanted).count(), 1);
+    }
+    let cursor = connection.handle.take_cursor().expect("a shape");
+    assert_eq!(cursor.rgba[0], 20);
+    let layouts = connection.handle.take_layouts();
+    assert_eq!(layouts.len(), 2);
+    assert!(layouts[0].is_refusal(), "the refusal came first");
+    assert_eq!(layouts[1].layout.width(), 36);
+}
+
+#[tokio::test]
+async fn a_forwarded_layout_does_not_replace_an_unread_layout() {
+    let (mut connection, mut server) = open(16, 8).await;
+    let accepted = layout_update(1, 0, 20, 8, &[head(1, 0, 20, 8)]);
+    let forwarded = layout_update(1, 4, 20, 8, &[head(1, 0, 20, 8)]);
+    let refusal = layout_update(1, 3, 99, 99, &[head(0, 0, 99, 99)]);
+    for update in [&accepted, &forwarded, &refusal] {
+        server.io.write_all(update).await.unwrap();
+    }
+    unread(&mut connection, &mut server).await;
+    let statuses: Vec<_> = connection
+        .handle
+        .take_layouts()
+        .iter()
+        .map(|layout| layout.status)
+        .collect();
+    assert_eq!(
+        statuses,
+        [LayoutStatus::Ok, LayoutStatus::InvalidLayout],
+        "the layout, then its later refusal"
+    );
+}
+
 #[test]
 fn legacy_cut_text_is_latin1() {
     assert_eq!(latin1("aé€"), vec![b'a', 0xE9, b'?']);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_connection_drops_the_unread_layouts_of_the_old_one() {
+    let (mut connection, mut accepted, _, _) =
+        spawn(None, SessionOptions::default(), five_reconnects());
+    let far = accepted.recv().await.unwrap();
+    let mut server = Server::accept(far, 1, 16, 8).await;
+    connected(&mut connection).await;
+    let update = layout_update(0, 0, 16, 8, &[head(1, 0, 16, 8)]);
+    server.io.write_all(&update).await.unwrap();
+    until(&mut connection.events, |e| {
+        *e == SessionEvent::DesktopLayout
+    })
+    .await;
+
+    drop(server);
+    let far = accepted.recv().await.unwrap();
+    let _server = Server::accept(far, 1, 16, 8).await;
+    connected(&mut connection).await;
+    assert_eq!(connection.handle.take_layouts(), []);
 }

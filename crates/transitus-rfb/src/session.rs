@@ -30,24 +30,30 @@
 //!   same-size layout never triggers the full refresh, which would make the server answer with
 //!   another layout forever). [`SessionHandle::set_desktop_size`] is sent only once the server
 //!   has sent a layout, and never in view-only.
+//! - **Backlog**: an owner that reads late holds at most one value of each kind. Clipboard text,
+//!   cursor shape, layout and layout refusal wait in a mailbox the handle takes them from, and a
+//!   newer one replaces an unread one; their events, the clipboard offer and the bell are not
+//!   repeated while one is unread.
 //! - **Flushing**: [`RfbClient`] never flushes, so the loop flushes before every wait.
 //!
 //! [`RfbClient`]: crate::client::RfbClient
 
 mod established;
+mod mailbox;
 mod policy;
 mod supervisor;
 
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use transitus_proto::attempts::ConnectAttempts;
 
 pub use self::established::RfbSession;
+use self::mailbox::Mailbox;
 pub use self::policy::{ReconnectPolicy, is_transient};
 pub use self::supervisor::{Connect, ConnectionTask, Respec, RespecHook, RfbConnection};
 use crate::decoders::{
@@ -322,18 +328,23 @@ pub enum SessionEvent {
     /// Updates reached the sink since the owner last called
     /// [`SessionHandle::redraw_taken`]; at most one is outstanding at a time.
     Redraw,
-    Cursor(CursorImage),
+    /// The server sent a pointer shape: take it with [`SessionHandle::take_cursor`].
+    Cursor,
     /// The server confirmed optional extensions (QEMU key events, ContinuousUpdates, ...).
     Features(ServerFeatures),
+    /// Not repeated until the owner calls [`SessionHandle::bell_taken`].
     Bell,
-    /// Clipboard text the server pushed (legacy cut text, or an unrequested `Provide`).
-    ClipboardText(String),
-    /// The server announced clipboard text (Extended Clipboard `Notify`); fetch it with
+    /// The server pushed clipboard text (legacy cut text, or an unrequested `Provide`): take it
+    /// with [`SessionHandle::take_clipboard_text`].
+    ClipboardText,
+    /// The server announced clipboard text (Extended Clipboard `Notify`); call
+    /// [`SessionHandle::offer_taken`], then fetch it with
     /// [`SessionHandle::request_clipboard`] if policy allows.
     ClipboardOffered,
-    /// The server's screen layout, or its answer to [`SessionHandle::set_desktop_size`].
-    /// A size change in it already reached the sink as a [`DrawOp::Resize`].
-    DesktopLayout(ExtendedDesktopSize),
+    /// The server sent its screen layout, or its answer to
+    /// [`SessionHandle::set_desktop_size`]: take them with [`SessionHandle::take_layouts`].
+    /// A size change in one already reached the sink as a [`DrawOp::Resize`].
+    DesktopLayout,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, String>>;
@@ -366,6 +377,7 @@ const COMMAND_QUEUE: usize = 4096;
 pub struct SessionHandle {
     tx: mpsc::Sender<Command>,
     redraw: Arc<AtomicBool>,
+    mailbox: Arc<Mutex<Mailbox>>,
 }
 
 impl fmt::Debug for SessionHandle {
@@ -439,6 +451,37 @@ impl SessionHandle {
     pub fn redraw_taken(&self) {
         self.redraw.store(false, Ordering::Release);
     }
+
+    /// The newest unread clipboard text (after [`SessionEvent::ClipboardText`]).
+    pub fn take_clipboard_text(&self) -> Option<String> {
+        lock(&self.mailbox).clipboard_text.take()
+    }
+
+    /// The newest unread pointer shape (after [`SessionEvent::Cursor`]).
+    pub fn take_cursor(&self) -> Option<CursorImage> {
+        lock(&self.mailbox).cursor.take()
+    }
+
+    /// The unread screen layout and layout refusal, the older first (after
+    /// [`SessionEvent::DesktopLayout`]).
+    pub fn take_layouts(&self) -> Vec<ExtendedDesktopSize> {
+        lock(&self.mailbox).take_layouts()
+    }
+
+    /// Acknowledges a [`SessionEvent::ClipboardOffered`], so the next offer sends another.
+    pub fn offer_taken(&self) {
+        lock(&self.mailbox).offered = false;
+    }
+
+    /// Acknowledges a [`SessionEvent::Bell`], so the next bell sends another.
+    pub fn bell_taken(&self) {
+        lock(&self.mailbox).bell = false;
+    }
+}
+
+fn lock(mailbox: &Mutex<Mailbox>) -> MutexGuard<'_, Mailbox> {
+    // Every update leaves the slots whole, so a poisoned lock is still usable.
+    mailbox.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn settle<T>(
@@ -453,10 +496,11 @@ async fn settle<T>(
     })
 }
 
-/// Sends events, collapsing redraw notifications until the owner takes the last one.
+/// Sends events, collapsing the repeatable ones until the owner takes the last one.
 struct Events {
     deliver: Box<dyn Fn(SessionEvent) -> bool + Send + Sync>,
     redraw: Arc<AtomicBool>,
+    mailbox: Arc<Mutex<Mailbox>>,
 }
 
 impl Events {
@@ -470,6 +514,21 @@ impl Events {
             return true;
         }
         self.send(SessionEvent::Redraw)
+    }
+
+    /// Stores into the mailbox and sends the event `put` returns, if the owner needs one. False
+    /// when the owner is gone.
+    fn post(&self, put: impl FnOnce(&mut Mailbox) -> Option<SessionEvent>) -> bool {
+        // The lock is released before the event goes out.
+        let event = put(&mut lock(&self.mailbox));
+        event.is_none_or(|event| self.send(event))
+    }
+
+    /// Drops the unread layouts of an earlier connection: an event still queued for them would
+    /// otherwise take this connection's before the owner handles its
+    /// [`SessionEvent::Connected`].
+    fn forget_layouts(&self) {
+        lock(&self.mailbox).take_layouts();
     }
 }
 

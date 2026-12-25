@@ -4,8 +4,8 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::ops::ControlFlow;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -141,9 +141,11 @@ impl RfbConnection {
     {
         let (tx, rx) = mpsc::channel(COMMAND_QUEUE);
         let redraw = Arc::new(AtomicBool::new(false));
+        let mailbox = Arc::<Mutex<_>>::default();
         let handle = SessionHandle {
             tx,
             redraw: redraw.clone(),
+            mailbox: Arc::clone(&mailbox),
         };
         let ladder = ReconnectLadder::new(policy, &options.connect);
         let supervisor = Supervisor {
@@ -157,6 +159,7 @@ impl RfbConnection {
             events: Events {
                 deliver: Box::new(deliver),
                 redraw,
+                mailbox,
             },
         };
         let task = tokio::spawn(supervisor.run());
@@ -295,6 +298,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervised for Supervisor<S> {
             Err(error) => return Cycle::Failed { error, ran: false },
         };
         self.ladder.up();
+        self.events.forget_layouts();
         if self
             .send(SessionEvent::Connected(session.info().clone()))
             .is_break()

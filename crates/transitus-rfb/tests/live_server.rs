@@ -566,7 +566,7 @@ async fn pump_until(
         };
         match event {
             SessionEvent::Redraw => connection.handle.redraw_taken(),
-            SessionEvent::DesktopLayout(layout) => layouts.push(layout),
+            SessionEvent::DesktopLayout => layouts.extend(connection.handle.take_layouts()),
             SessionEvent::Link(LinkState::Closed { error }) => panic!("closed: {error:?}"),
             _ => {}
         }

@@ -515,7 +515,7 @@ async fn vnc_e2e_split_crops_a_live_desktop() {
         while let Ok(event) = tokio::time::timeout_at(deadline, connection.events.recv()).await {
             match event.expect("the connection task is alive") {
                 SessionEvent::Redraw => connection.handle.redraw_taken(),
-                SessionEvent::DesktopLayout(layout) => layouts.push(layout),
+                SessionEvent::DesktopLayout => layouts.extend(connection.handle.take_layouts()),
                 SessionEvent::Link(LinkState::Closed { error }) => {
                     panic!("{error:?}")
                 }

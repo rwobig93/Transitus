@@ -1,7 +1,7 @@
 //! The version that last started here: `{data}/updates/installed.toml`, from which the start of
 //! a newer one knows that an update happened.
 //!
-//! It is kept apart from `state.toml` because releases up to 1.7.0 rewrite that file with their
+//! It is kept apart from `state.toml` because releases up to 1.8.0 rewrite that file with their
 //! own fields only, and they never touch this one. The file is same-user data and treated as
 //! untrusted input: it is size-bounded and its version has to parse, otherwise there is none.
 

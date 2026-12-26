@@ -17,7 +17,7 @@
 # release unavailable so the GitLab fallback answers, a download cut half way and resumed, a new
 # version that never starts and `--rollback-update`), two running copies installing at once and a
 # portable swap cut off halfway. The NEW release carries Markdown notes, which only the NEW build
-# embeds. The two-copies and swap cases are skipped when --old-dist holds 1.7.0 or older, which
+# embeds. The two-copies and swap cases are skipped when --old-dist holds 1.8.0 or older, which
 # has neither feature. --window runs none of this: it hands the install to a tester.
 #
 # The hooks builds only talk to the loopback server and trust only the key it generated for this
@@ -99,7 +99,7 @@ NOTES_FILE=""
 # The last line of the notes, which only a build that embeds them holds.
 NOTES_MARKER=""
 # The newest release without the two-copies lock and the swap recovery.
-LAST_WITHOUT_RECOVERY="1.7.0"
+LAST_WITHOUT_RECOVERY="1.8.0"
 
 # Set up by main (or passed into the deb container by path).
 WORK=""

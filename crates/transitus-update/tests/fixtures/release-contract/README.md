@@ -20,7 +20,7 @@ public keys whose secret keys were deleted right after signing; they are unrelat
   The `release_notes` field holds them after cleaning (LF only, BEL removed, trimmed). The
   client tests check it verifies, yields exactly those notes, and that one changed byte of the
   notes fails the signature. The Markdown in `release_notes_markdown` is checked the same way,
-  and the manifest still parses with only the fields releases up to 1.7.0 know.
+  and the manifest still parses with only the fields releases up to 1.8.0 know.
 - `*.minisig` - made by the real `minisign` 0.11 CLI (Debian bookworm), trusted comment
   `timestamp:1700000000 file:release-manifest.json tag:v<version>`:
   - `*.primary.minisig` - key `test-primary` (1.2.3, 1.2.2 and 1.2.4)

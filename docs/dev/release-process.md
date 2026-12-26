@@ -98,7 +98,7 @@ The manifest carries the version so the update client can refuse a version lower
 
 The notes the update dialog shows come from the signed manifest, not from the unsigned GitLab release description, so they are as trustworthy as the version and the hashes. They are shown as plain text
 
-The manifest has two notes fields. `release_notes` is plain text and read by every client. `release_notes_markdown` is the same release in Markdown, without commit links; clients up to 1.7.0 ignore it, since they skip fields they do not know and the schema version stays 1
+The manifest has two notes fields. `release_notes` is plain text and read by every client. `release_notes_markdown` is the same release in Markdown, without commit links; clients up to 1.8.0 ignore it, since they skip fields they do not know and the schema version stays 1
 
 - `--markdown-notes-file <file>` embeds `release_notes_markdown`. The file must exist, be UTF-8, hold text and be at most 16 KiB. It is never cut here: `release-notes --app-output` leaves off whole entries itself. A client drops a longer or non-string value and keeps the plain notes
 - `xtask release-manifest --notes-file <file>` reads `release-notes.txt`, turns CRLF into LF, drops control characters other than newline and tab, trims it and cuts it to 16 KiB at a character boundary, ending a cut text with a `...` line. The result is the `release_notes` string of the manifest, which stays schema version 1 (an optional, additive field, so older clients ignore it). In a tag pipeline (`CI_COMMIT_TAG` set) a missing flag, a missing file or empty notes fail the command. Elsewhere the field is left out with a warning

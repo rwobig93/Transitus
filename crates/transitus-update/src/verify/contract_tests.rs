@@ -243,7 +243,7 @@ fn markdown_notes_are_read_from_the_signed_manifest() {
     );
 }
 
-/// The manifest fields every release up to 1.7.0 reads, with the same leniency: unknown fields
+/// The manifest fields every release up to 1.8.0 reads, with the same leniency: unknown fields
 /// are ignored there, so a new one must not change anything they see.
 #[derive(serde::Deserialize)]
 struct PublishedRawManifest {

@@ -39,7 +39,7 @@ Two more cases run on the portable archive:
 - two running copies: the new package is placed in the app's download folder, then two `--e2e-update install` start at once. Exactly one installs (`restart_required`), the other ends `failed` or `up_to_date`, the rollback copy is the old version and `data/` is unchanged
 - interrupted portable swap: the script lays out a swap cut off halfway (moved entries, a cut-off copy of the program and `applying.json`). The next start (`--e2e-crash-on-start`) puts the old files back, and the update then installs
 
-Both are skipped when `--old-dist` holds 1.7.0 or older, which has neither feature
+Both are skipped when `--old-dist` holds 1.8.0 or older, which has neither feature
 
 The new release carries Markdown notes, embedded in the new build only; the tarball and zip update case checks that the installed program holds their last line. `--markdown-notes-file <file>` uses your own notes, and `--new-dist` needs the file those packages were built with
 

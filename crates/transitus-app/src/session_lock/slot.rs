@@ -51,6 +51,15 @@ impl VaultSlot {
         self.vault.read_recover().clone()
     }
 
+    /// Whether there is a vault and it is unlocked; `None` while something else holds it. Never
+    /// waits, so the UI thread can ask during a key derivation or a rotation.
+    pub fn try_unlocked(&self) -> Option<bool> {
+        let Some(vault) = self.get() else {
+            return Some(false);
+        };
+        super::try_guard(&vault).map(|vault| vault.is_unlocked())
+    }
+
     /// Puts `vault` in the slot when it is empty; `false` when it already held one (which
     /// stays).
     pub fn fill(&self, vault: Arc<Mutex<Vault>>) -> bool {

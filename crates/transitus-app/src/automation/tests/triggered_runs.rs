@@ -272,6 +272,68 @@ async fn a_bound_secret_of_an_unlocked_vault_is_read_unattended_before_the_run_s
     assert!(asked.try_recv().is_err());
 }
 
+/// Holds the vault of `slot` on another thread, as a key rotation does, while `work` runs.
+/// Fails instead of hanging when `work` waits for the vault.
+fn while_the_vault_is_held<T>(slot: &VaultSlot, work: impl FnOnce() -> T) -> T {
+    let vault = slot.get().expect("vault");
+    let (held, is_held) = std::sync::mpsc::channel();
+    let (done, is_done) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _guard = vault.lock().expect("lock");
+        held.send(()).expect("send");
+        is_done.recv_timeout(StdDuration::from_secs(10)).is_ok()
+    });
+    is_held.recv().expect("held");
+    let result = work();
+    let _ = done.send(());
+    assert!(holder.join().expect("thread"), "it waited for the vault");
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lock_while_the_vault_is_busy_skips_the_on_lock_run_without_waiting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut rig, slot, mut asked) = rig_with_vault(dir.path(), false);
+    write_bound_login(&rig);
+    ScriptSettings::in_config_dir(rig.h.dir.path())
+        .set_triggers(
+            &identity("login.lua"),
+            ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::OnVaultLock)]),
+        )
+        .expect("triggers");
+    rig.automation.trigger_event(TriggerEvent::VaultUnlocked);
+
+    while_the_vault_is_held(&slot, || {
+        rig.automation.trigger_event(TriggerEvent::VaultLocked);
+        let _ = rig.automation.pump_triggers(&mut rig.panels);
+    });
+
+    assert_eq!(
+        rig.trigger_record("login.lua", TriggerKind::OnVaultLock)
+            .and_then(|record| record.outcome),
+        Some(SkipReason::VaultLockedAtRun.outcome())
+    );
+    assert!(rig.nothing_started());
+    assert!(asked.try_recv().is_err(), "no unlock dialog was asked for");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timed_run_due_while_an_unlocked_vault_is_busy_reads_it_afterwards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut rig, slot, _asked) = rig_with_vault(dir.path(), false);
+    write_bound_login(&rig);
+    rig.automation.trigger_event(TriggerEvent::VaultUnlocked);
+
+    let (launch, task) = while_the_vault_is_held(&slot, || {
+        rig.trigger("login.lua", TriggerKind::DailyAt { hour: 8, minute: 0 })
+    });
+
+    assert_eq!(launch, TriggerLaunch::Binding, "not held for an unlock");
+    rig.deliver(task);
+    let (succeeded, lines) = rig.finished().await;
+    assert!(succeeded, "{lines:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_script_that_is_gone_is_skipped_without_a_record() {
     let mut rig = Rig::new(no_tab());

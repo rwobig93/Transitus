@@ -135,6 +135,50 @@ async fn trigger_events_follow_the_vault_unlocking_and_locking() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lock_during_a_rotation_does_not_wait_for_it() {
+    use transitus_core::model::TriggerKind;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vault_dir = dir.path().join("vault");
+    let created = vault_setup::CreateAttempt {
+        dir: vault_dir.clone(),
+        chosen: vault_setup::Chosen::Password(transitus_core::logging::Secret::new(
+            "master password".to_owned(),
+        )),
+        keks: vault_setup::Keks::for_tests(transitus_vault::KeyringKek::new),
+        request: transitus_vault::LockRequest::default(),
+    }
+    .run();
+    let mut app = app_with_triggers(&dir, &[("on_lock.lua", TriggerKind::OnVaultLock)]);
+    app.session_lock.set_dirs(
+        dir.path(),
+        dir.path(),
+        dir.path().join("scripts"),
+        vault_dir,
+    );
+    let _ = app.update(Message::VaultSetup(vault_setup::Message::Finished(created)));
+    let vault = app.session_lock.vault().expect("vault");
+    let (held, is_held) = std::sync::mpsc::channel();
+    let (done, is_done) = std::sync::mpsc::channel::<()>();
+    let rotation = std::thread::spawn(move || {
+        let _guard = vault.lock().expect("lock");
+        held.send(()).expect("send");
+        is_done
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok()
+    });
+    is_held.recv().expect("held");
+
+    let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+    let _ = app.update(Message::SessionLock(session_lock::Message::Tick));
+
+    let _ = done.send(());
+    assert!(rotation.join().expect("thread"), "the window waited");
+    assert_eq!(app.session_lock.state(), session_lock::VaultState::Locked);
+    assert_eq!(due_scripts(&mut app), ["on_lock.lua on_vault_lock"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_periodic_tick_reaches_the_triggers() {
     use transitus_core::model::TriggerKind;
 

@@ -234,6 +234,11 @@ impl TriggerPlanner {
         self.pending.clear();
     }
 
+    /// The vault's state as of the last event about it.
+    pub fn vault(&self) -> VaultState {
+        self.vault
+    }
+
     #[cfg(test)]
     pub fn set_vault(&mut self, vault: VaultState) {
         self.vault = vault;

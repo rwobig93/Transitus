@@ -19,6 +19,8 @@ use std::time::{Instant, SystemTime};
 use chrono::{DateTime, Local};
 use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp, TriggerSpec};
 
+use crate::session_lock::VaultState;
+
 pub mod events;
 pub mod exit;
 pub mod failures;
@@ -182,6 +184,11 @@ impl TriggerHub {
         self.planner.set_needs_vault(needs_vault);
     }
 
+    /// Whether the vault was unlocked as of the last event about it.
+    pub fn saw_vault_unlocked(&self) -> bool {
+        self.planner.vault() == VaultState::Unlocked
+    }
+
     /// Holds `run` until the next unlock.
     pub fn hold(&mut self, run: DueRun) {
         self.planner.hold(run);
@@ -299,7 +306,6 @@ mod trigger_events_hub {
     use transitus_core::model::{ScriptIdentity, ScriptTriggers, TriggerKind, TriggerSpec};
 
     use super::*;
-    use crate::session_lock::VaultState;
 
     fn id(text: &str) -> ScriptIdentity {
         ScriptIdentity::parse(text).expect("identity")

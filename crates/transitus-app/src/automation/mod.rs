@@ -888,9 +888,15 @@ impl Automation {
         std::mem::take(&mut self.refused_triggers)
     }
 
-    /// Whether the vault is unlocked now.
+    /// Whether the vault is unlocked now, so a run nobody attends can read it. While other work
+    /// holds the vault this is the state the triggers were last told, which is locked from the
+    /// moment a lock is asked for: the UI thread must not wait for that work.
     fn vault_unlocked(&self) -> bool {
-        self.host.as_ref().is_some_and(|host| host.vault_unlocked())
+        self.host.as_ref().is_some_and(|host| {
+            host.vault_slot()
+                .try_unlocked()
+                .unwrap_or_else(|| self.triggers.saw_vault_unlocked())
+        })
     }
 
     /// Which scripts read the vault; `None` before [`Self::open`] or without a script host.

@@ -418,12 +418,11 @@ impl FtpFs {
         };
         let mut lease = self.lease().await?;
         let parent = if parent.is_empty() { "/" } else { parent };
-        let listed = lease.client().list(parent).await;
+        let listed = lease.client().find(parent, name).await;
         lease.finish(&listed);
         match listed {
-            Ok(entries) => Ok(entries
-                .into_iter()
-                .find(|entry| entry.name == name && entry.kind == ListedKind::File)
+            Ok(entry) => Ok(entry
+                .filter(|entry| entry.kind == ListedKind::File)
                 .and_then(|entry| entry.mode)),
             // A folder that can be written but not listed.
             Err(err) if err.keeps_connection() => Ok(None),

@@ -107,6 +107,17 @@ pub struct Options {
     pub await_download_close: bool,
     /// Answer `SITE CHMOD` (off: `502`).
     pub chmod: bool,
+    pub dotfiles: Dotfiles,
+}
+
+/// When a listing has the names that start with a dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dotfiles {
+    Listed,
+    /// Only `LIST -a`, like vsftpd.
+    OnRequest,
+    /// Never; the server takes `-a` for a path.
+    Hidden,
 }
 
 impl Options {
@@ -120,6 +131,7 @@ impl Options {
             stall_downloads: false,
             await_download_close: false,
             chmod: true,
+            dotfiles: Dotfiles::Listed,
         }
     }
 
@@ -690,7 +702,9 @@ impl Session {
     }
 
     async fn listing(&mut self, arg: &str, mlsd: bool) -> std::io::Result<()> {
-        let dir = self.path(arg);
+        let dotfiles = self.shared.options.dotfiles;
+        let all = !mlsd && arg == "-a" && dotfiles == Dotfiles::OnRequest;
+        let dir = self.path(if all { "" } else { arg });
         let Ok(entries) = self.shared.fs.list(&dir).await else {
             return self.reply("550 no such directory").await;
         };
@@ -699,6 +713,9 @@ impl Session {
         };
         let mut text = String::new();
         for entry in entries {
+            if entry.name.starts_with('.') && !all && dotfiles != Dotfiles::Listed {
+                continue;
+            }
             if mlsd {
                 text.push_str(&format!("{} {}\r\n", Self::facts(&entry), entry.name));
             } else {

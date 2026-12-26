@@ -134,7 +134,7 @@ Implemented in `crates/transitus-term` (`SecurityGate`)
 - A transfer never replaces a file unless the user agreed to it for that job, and it writes to a temporary sibling with a random tag first (`crates/transitus-ssh/src/sftp/backend.rs`, `transfer/place.rs`, `scp/stage.rs`). SCP on a device without a POSIX shell is the exception: it has no temporary file, so a stopped upload can leave a partial file
 - Replacing a file never makes it more readable than it was. The temporary file is created with mode `0600` and takes the old file's mode just before the rename. An SFTP or FTP server that refuses the mode fails the upload when the new file would be more open. SCP sends no `-p` to the sink, which would give existing files the modes sent for new ones, and writes new contents into the existing file
 - The owner is kept over SFTP only when the server lets the account change it, else the group alone when the account may set it. Without the owner the set-ID bits are cleared, and a changed group gets no more than everyone else
-- Not kept over SFTP and FTP: access lists, extended attributes and hard links. An FTP server without `SITE CHMOD` leaves the temporary file with its default mode, and one that tells no mode gives the new file its default
+- Not kept over SFTP and FTP: access lists, extended attributes and hard links. An FTP server without `SITE CHMOD` leaves the temporary file with its default mode, and one that tells no mode, also not in `LIST` (`LIST -a` for names with a leading dot), gives the new file its default, which the row says
 - On Windows a downloaded file takes the access list of its folder
 
 ## Protocol profiles and inherited credentials

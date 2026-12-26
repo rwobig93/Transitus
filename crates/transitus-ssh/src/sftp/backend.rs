@@ -25,7 +25,8 @@
 //!   the owner the set-ID bits go, and a changed group gets no more than everyone else;
 //! - when the server refuses the mode, the upload fails unless the new file is no more open than
 //!   the old one;
-//! - a server that does not tell the mode of the old file gives the new one its default;
+//! - a server that does not tell the mode of the old file gives the new one its default, and the
+//!   job says so;
 //! - a download does it on Unix; on Windows the folder's access list applies as always.
 //!
 //! Progress counts bytes handed to the file system. Over SFTP an upload keeps up to 16 write
@@ -62,6 +63,8 @@ const PRIVATE_MODE: u32 = 0o600;
 
 const NOT_PRIVATE_NOTE: &str = "The temporary file could not be made private";
 const MODE_NOTE: &str = "Permissions could not be set";
+const UNKNOWN_MODE_NOTE: &str =
+    "The permissions of the old file are unknown; the new one has the server's default";
 const OWNER_NOTE: &str =
     "The file now belongs to your account; its owner or group could not be kept";
 
@@ -446,6 +449,7 @@ impl FsTransferBackend {
     ) -> Result<(), TransferError> {
         let dest = job.remote_path.as_str();
         let Some(mut mode) = self.known_mode(dest, old).await? else {
+            ctx.progress.set_note(UNKNOWN_MODE_NOTE);
             return Ok(());
         };
         if let (Some(theirs), Some(ours)) = (self.fs.owner(dest).await?, self.fs.owner(part).await?)

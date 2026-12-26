@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use common::{CutAfter, FtpServer, Options, PASSWORD, Security, TestCert, USER, bounded, noise};
+use common::{
+    CutAfter, Dotfiles, FtpServer, Options, PASSWORD, Security, TestCert, USER, bounded, noise,
+};
 use transitus_core::logging::Secret;
 use transitus_ftp::{
     CertificateTrust, ChainDialer, DataMode, Dialed, Dialer, FtpConnectConfig, FtpError, FtpFs,
@@ -542,17 +544,17 @@ async fn a_connection_the_server_closes_with_421_is_not_used_again() {
     assert_eq!(server.count("USER"), 2, "{:?}", server.log());
 }
 
-/// Replaces `/srv/f`, which has `mode`, over a server with `options`.
-async fn replace_over_ftp(options: Options, mode: u32) -> (FtpServer, TransferJob) {
+/// Replaces `path`, which has `mode`, over a server with `options`.
+async fn replace_over_ftp(options: Options, path: &str, mode: u32) -> (FtpServer, TransferJob) {
     let (server, fs) = start(&options).await;
-    server.fs.add_file("/srv/f", b"old");
-    (server.fs.set_permissions("/srv/f", mode).await).expect("chmod");
+    server.fs.add_file(path, b"old");
+    (server.fs.set_permissions(path, mode).await).expect("chmod");
     let local = tempfile::tempdir().expect("temp dir");
     let source = local.path().join("f");
     std::fs::write(&source, b"new").expect("write");
     let queue = TransferQueue::current();
     fs.register_transfers(&queue);
-    let request = TransferRequest::upload(TransferProtocol::Ftp, &source, "/srv/f")
+    let request = TransferRequest::upload(TransferProtocol::Ftp, &source, path)
         .with_options(TransferOptions::default().agreed_to_replace());
     let (id, _) = run(&queue, request).await;
     (server, queue.job(id).expect("job"))
@@ -567,7 +569,7 @@ async fn replacing_over_ftp_restores_the_mode() {
                 ..Options::plain()
             };
 
-            let (server, job) = replace_over_ftp(options, mode).await;
+            let (server, job) = replace_over_ftp(options, "/srv/f", mode).await;
 
             assert_eq!(job.state, TransferState::Completed, "{job:?}");
             assert_eq!(job.note, None);
@@ -578,8 +580,51 @@ async fn replacing_over_ftp_restores_the_mode() {
 }
 
 #[tokio::test]
+async fn replacing_a_dotfile_that_listings_hide_never_opens_it_up_silently() {
+    for (dotfiles, mode, note) in [
+        (Dotfiles::OnRequest, 0o600, None),
+        (
+            Dotfiles::Hidden,
+            0o644,
+            Some(
+                "The permissions of the old file are unknown; the new one has the server's default",
+            ),
+        ),
+    ] {
+        let options = Options {
+            dotfiles,
+            ..without_mlst()
+        };
+
+        let (server, job) = replace_over_ftp(options, "/srv/.env", 0o600).await;
+
+        assert_eq!(job.state, TransferState::Completed, "{job:?}");
+        assert_eq!(job.note.as_deref(), note);
+        assert_eq!(server.fs.contents("/srv/.env"), Some(b"new".to_vec()));
+        let now = server.fs.mode_of("/srv/.env").unwrap_or(0o644);
+        assert_eq!(now, mode, "{dotfiles:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_dotfile_is_found_without_size_and_mlst() {
+    let options = Options {
+        dotfiles: Dotfiles::OnRequest,
+        ..without_mlst()
+    };
+    let (server, fs) = start(&options).await;
+    server.fs.add_file("/srv/.env", b"theirs");
+    server.answer("SIZE", "502 not implemented");
+
+    let there = bounded(fs.stat("/srv/.env")).await.expect("stat");
+    assert_eq!(there.expect("exists").kind, EntryKind::File);
+    let missing = bounded(fs.stat("/srv/.none")).await.expect("stat");
+    assert_eq!(missing, None);
+}
+
+#[tokio::test]
 async fn the_part_is_made_private_before_data_is_written() {
-    let (server, job) = replace_over_ftp(Options::plain(), 0o640).await;
+    let (server, job) = replace_over_ftp(Options::plain(), "/srv/f", 0o640).await;
 
     let part = job.remote_part();
     let log = server.log();
@@ -606,7 +651,7 @@ async fn a_server_without_site_chmod_never_opens_up_a_private_file() {
         ..Options::plain()
     };
 
-    let (server, public) = replace_over_ftp(options.clone(), 0o644).await;
+    let (server, public) = replace_over_ftp(options.clone(), "/srv/f", 0o644).await;
     assert_eq!(public.state, TransferState::Completed, "{public:?}");
     assert_eq!(
         public.note.as_deref(),
@@ -614,7 +659,7 @@ async fn a_server_without_site_chmod_never_opens_up_a_private_file() {
     );
     assert_eq!(server.fs.contents("/srv/f"), Some(b"new".to_vec()));
 
-    let (server, private) = replace_over_ftp(options, 0o600).await;
+    let (server, private) = replace_over_ftp(options, "/srv/f", 0o600).await;
     assert!(
         matches!(&private.state, TransferState::Failed(why) if why.contains("would expose it")),
         "{private:?}"

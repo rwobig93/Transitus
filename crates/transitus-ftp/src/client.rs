@@ -299,6 +299,29 @@ impl FtpClient {
         self.read_listing("LIST", None, ListingFormat::List).await
     }
 
+    /// The entry `name` of the directory `dir`. Many servers leave names that start with a dot
+    /// out of a listing unless they are asked for them.
+    pub async fn find(&mut self, dir: &str, name: &str) -> Result<Option<ListedEntry>, FtpError> {
+        let named = |entries: Vec<ListedEntry>| entries.into_iter().find(|e| e.name == name);
+        let found = named(self.list(dir).await?);
+        if found.is_some() || !name.starts_with('.') {
+            return Ok(found);
+        }
+        let cwd = self.control.command("CWD", Some(dir)).await?;
+        if !cwd.is_positive() {
+            return Err(FtpError::reply(&cwd));
+        }
+        match self
+            .read_listing("LIST", Some("-a"), ListingFormat::List)
+            .await
+        {
+            Ok(entries) => Ok(named(entries)),
+            // The server knows no such option.
+            Err(err) if err.keeps_connection() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     async fn read_listing(
         &mut self,
         verb: &str,
@@ -390,11 +413,7 @@ impl FtpClient {
             Some((parent, _)) => parent.to_owned(),
             None => return Ok(None),
         };
-        Ok(self
-            .list(&parent)
-            .await?
-            .into_iter()
-            .find(|entry| entry.name == name))
+        self.find(&parent, &name).await
     }
 
     /// The size of the file at `path`, `None` when `SIZE` gives none.

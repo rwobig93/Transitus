@@ -82,6 +82,8 @@ Settings shows your install type under **Updates** ([Settings](settings.md#updat
 
 An update installs in the scope of the installed MSI, and no setting or policy changes that scope
 
+With several Transitus windows open, only one of them installs a portable or AppImage update at a time. The others report that a restart is needed once it is installed
+
 If an install fails part way, Transitus undoes the change. If it cannot fully undo it, the message names the folder that holds the previous files
 
 ## Notify or automatic

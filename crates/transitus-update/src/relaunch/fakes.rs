@@ -294,8 +294,12 @@ impl PortableInstall {
                     walk(&path, root, out);
                 } else {
                     let relative = path.strip_prefix(root).expect("relative").to_path_buf();
-                    // The marker itself changes with every counted start.
-                    if relative.file_name() != Some(std::ffi::OsStr::new("pending.json")) {
+                    // The marker changes with every counted start; the lock file stays behind.
+                    let ignored = ["pending.json", ".lock"].map(std::ffi::OsStr::new);
+                    if !relative
+                        .file_name()
+                        .is_some_and(|name| ignored.contains(&name))
+                    {
                         out.push((relative, fs::read(&path).expect("file")));
                     }
                 }

@@ -23,6 +23,7 @@
 //! the `dpkg` and Windows Installer queries, the free-space and writability probes - sit behind
 //! [`InstallPlatform`], so tests run the whole pipeline against a fake.
 
+mod apply_guard;
 mod deb;
 mod msi;
 mod preflight;
@@ -44,6 +45,7 @@ use transitus_core::paths::AppPaths;
 use crate::check::{
     AvailableUpdate, DownloadError, DownloadObserver, UpdateCheckError, UpdateChecker,
 };
+use crate::health::SwapLayout;
 use crate::rollback::{RollbackError, RollbackGuard};
 use crate::verify::{
     AssetError, MAX_SIGNATURE_BYTES, TrustedAsset, TrustedKeys, VerifiedAsset, VerifiedManifest,
@@ -53,6 +55,7 @@ use crate::verify::{
 #[cfg(any(test, feature = "fuzzing"))]
 pub(crate) use zip_appimage::{extract_tar_gz, extract_zip, safe_relative_path};
 
+pub(crate) use apply_guard::ApplyGuard;
 pub use deb::DEB_EXECUTABLE;
 pub(crate) use msi::HeldFile;
 pub use msi::{
@@ -407,6 +410,9 @@ pub enum InstallError {
     ElevationDeclined,
     #[error("an update is already applied; restart Transitus to finish it")]
     RestartPending,
+    /// Another process holds the lock of this install; trying again later can succeed.
+    #[error("another Transitus window is installing an update")]
+    ApplyInProgress,
     #[error("the update could not be applied and was undone: {0}")]
     ApplyFailed(String),
     #[error(
@@ -802,7 +808,16 @@ impl UpdateInstaller {
             version, mut asset, ..
         } = prepared;
 
-        match &self.target.kind {
+        // Windows Installer serialises itself and a deb is installed by hand.
+        let swap = SwapLayout::of_target(&self.target)
+            .map(|layout| {
+                let lock = ApplyGuard::acquire(&layout.apply_dir(&self.download_dir))?;
+                lock.refuse_already_applied(self.guard.running(), &layout.executable())?;
+                Ok::<_, InstallError>((lock, layout.executable()))
+            })
+            .transpose()?;
+
+        let outcome = match &self.target.kind {
             InstallKind::PortableZip | InstallKind::PortableTarball => {
                 let format = if self.target.kind == InstallKind::PortableZip {
                     zip_appimage::ArchiveFormat::Zip
@@ -851,7 +866,13 @@ impl UpdateInstaller {
             InstallKind::Unknown => Err(InstallError::NotInstallable(
                 "the install type is not recognised",
             )),
+        };
+        if let (Some((lock, installed)), Ok(ApplyOutcome::RestartToFinish { version, .. })) =
+            (&swap, &outcome)
+        {
+            lock.record_applied(version, installed);
         }
+        outcome
     }
 }
 

@@ -357,6 +357,8 @@ pub const UPDATE_FAIL_NO_PACKAGE: &str =
 pub const UPDATE_FAIL_ELEVATION: &str = "Administrator approval was declined. Nothing was changed";
 pub const UPDATE_FAIL_RESTART_PENDING: &str =
     "An update is already installed. Restart Transitus to finish it";
+pub const UPDATE_FAIL_APPLY_IN_PROGRESS: &str =
+    "Another Transitus window is installing an update. Try again when it has finished";
 pub const UPDATE_FAIL_APPLY: &str =
     "The update could not be applied and was undone. Your installed version is unchanged";
 

@@ -380,6 +380,15 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     out
 }
 
+/// `before` plus the lock file an attempt leaves in the update folder.
+fn with_lock_file(
+    mut before: BTreeMap<PathBuf, Option<Vec<u8>>>,
+) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    before.insert(PathBuf::from(UPDATE_DIR_NAME), None);
+    before.insert(Path::new(UPDATE_DIR_NAME).join(".lock"), Some(Vec::new()));
+    before
+}
+
 struct Portable {
     _temp: tempfile::TempDir,
     exe: PathBuf,
@@ -458,13 +467,14 @@ fn a_portable_zip_update_is_verified_downloaded_and_swapped_keeping_the_previous
         fs::read(previous.join("python-runtime/lib/site.py")).unwrap(),
         b"old runtime"
     );
-    let work_entries: Vec<_> = fs::read_dir(app.join(UPDATE_DIR_NAME))
+    let mut work_entries: Vec<_> = fs::read_dir(app.join(UPDATE_DIR_NAME))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
+    work_entries.sort();
     assert_eq!(
         work_entries,
-        vec![OsString::from(format!("rollback-{RUNNING}"))]
+        [".lock", "installed.json", &format!("rollback-{RUNNING}")].map(OsString::from)
     );
     assert_eq!(platform.replaced.lock().unwrap().len(), 1);
 
@@ -782,7 +792,11 @@ fn a_failed_swap_undoes_every_step() {
         matches!(result, Err(InstallError::ApplyFailed(_))),
         "{result:?}"
     );
-    assert_eq!(snapshot(&fixture.app), before, "every moved entry is back");
+    assert_eq!(
+        snapshot(&fixture.app),
+        with_lock_file(before),
+        "every moved entry is back"
+    );
     assert!(!installer.restart_pending());
 }
 
@@ -821,8 +835,210 @@ fn a_package_without_the_app_or_touching_user_data_is_refused_untouched() {
             matches!(result, Err(InstallError::BadPackage(_))),
             "{result:?}"
         );
-        assert_eq!(snapshot(&fixture.app), before);
+        assert_eq!(snapshot(&fixture.app), with_lock_file(before));
     }
+}
+
+/// A release server offering one package, and installers of it that share one install the way
+/// several open copies of the running version do.
+struct Shared {
+    server: MockServer,
+    platform: Arc<FakePlatform>,
+    downloads: PathBuf,
+    kind: InstallKind,
+    os: &'static str,
+}
+
+impl Shared {
+    fn portable(fixture: &Portable) -> Self {
+        let package = zip_package(&as_refs(&new_portable_files()));
+        Self {
+            server: Release::signed(
+                NEW,
+                vec![asset("zip", "windows", "zip", package)],
+                &TestKey::new(1),
+            )
+            .serve(),
+            platform: Arc::new(platform_for(&fixture.exe)),
+            downloads: fixture.downloads.clone(),
+            kind: InstallKind::PortableZip,
+            os: "windows",
+        }
+    }
+
+    fn appimage(root: &Path) -> (Self, PathBuf) {
+        let image = root.join("Transitus.AppImage");
+        fs::write(&image, b"old appimage").unwrap();
+        let package = b"new appimage".to_vec();
+        let shared = Self {
+            server: Release::signed(
+                NEW,
+                vec![asset("appimage", "linux", "AppImage", package)],
+                &TestKey::new(1),
+            )
+            .serve(),
+            platform: Arc::new(platform_for(Path::new("/tmp/.mount_x/usr/bin/transitus"))),
+            downloads: root.join("downloads"),
+            kind: InstallKind::AppImage {
+                image: image.clone(),
+            },
+            os: "linux",
+        };
+        (shared, image)
+    }
+
+    fn installer(&self) -> UpdateInstaller {
+        installer(
+            checker(&self.server, RUNNING, true),
+            &self.downloads,
+            Arc::clone(&self.platform),
+            self.kind.clone(),
+            self.os,
+            (&TestKey::new(1), &TestKey::new(2)),
+        )
+    }
+
+    fn install(&self) -> Result<ApplyOutcome, InstallError> {
+        let update = available(&checker(&self.server, RUNNING, true));
+        self.installer().install(&update, ApplyTrigger::User)
+    }
+
+    fn apply_dir(&self) -> PathBuf {
+        SwapLayout::of_target(self.installer().target())
+            .expect("a swapped install")
+            .apply_dir(&self.downloads)
+    }
+}
+
+#[test]
+fn a_second_installer_cannot_apply_while_the_lock_is_held() {
+    let fixture = portable_fixture();
+    let before = snapshot(&fixture.app);
+    let shared = Shared::portable(&fixture);
+    let lock = ApplyGuard::acquire(&shared.apply_dir()).expect("lock");
+
+    assert_eq!(
+        shared.install().map(|_| ()),
+        Err(InstallError::ApplyInProgress)
+    );
+    assert!(shared.platform.replaced.lock().unwrap().is_empty());
+    drop(lock);
+    assert_eq!(snapshot(&fixture.app), with_lock_file(before));
+
+    shared.install().expect("the leftover lock file is no lock");
+}
+
+#[test]
+fn a_second_installer_running_the_old_version_gets_restart_pending_and_the_rollback_copy_is_unchanged()
+ {
+    let fixture = portable_fixture();
+    let shared = Shared::portable(&fixture);
+    shared.install().expect("installed");
+    let after_first = snapshot(&fixture.app);
+    let rollback = Path::new(UPDATE_DIR_NAME).join(format!("rollback-{RUNNING}"));
+    assert_eq!(
+        after_first[&rollback.join(exe_name())],
+        Some(b"old gui".to_vec())
+    );
+
+    assert_eq!(
+        shared.install().map(|_| ()),
+        Err(InstallError::RestartPending)
+    );
+
+    assert_eq!(snapshot(&fixture.app), after_first);
+    assert_eq!(shared.platform.replaced.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_second_appimage_installer_running_the_old_version_keeps_the_previous_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let (shared, image) = Shared::appimage(temp.path());
+    shared.install().expect("installed");
+
+    assert_eq!(
+        shared.install().map(|_| ()),
+        Err(InstallError::RestartPending)
+    );
+
+    assert_eq!(fs::read(&image).unwrap(), b"new appimage");
+    assert_eq!(
+        fs::read(temp.path().join("Transitus.AppImage.previous")).unwrap(),
+        b"old appimage"
+    );
+}
+
+#[test]
+fn a_stale_record_after_a_hand_downgrade_does_not_block_an_update() {
+    let fixture = portable_fixture();
+    let shared = Shared::portable(&fixture);
+    shared.install().expect("installed");
+    fs::write(&fixture.exe, b"old gui").unwrap();
+
+    shared.install().expect("the record is for another file");
+    assert_eq!(fs::read(&fixture.exe).unwrap(), b"new gui");
+}
+
+#[test]
+fn an_unusable_installed_record_does_not_block_an_update() {
+    let hash = crate::verify::sha256_hex(&mut &b"old gui"[..]).expect("hash");
+    let not_newer = json!({"version": RUNNING, "sha256": hash}).to_string();
+    let too_large = json!({"version": NEW, "sha256": hash, "pad": "x".repeat(5000)}).to_string();
+    for record in ["not json".to_string(), not_newer, too_large] {
+        let fixture = portable_fixture();
+        let shared = Shared::portable(&fixture);
+        fs::create_dir_all(shared.apply_dir()).unwrap();
+        fs::write(shared.apply_dir().join("installed.json"), &record).unwrap();
+
+        assert!(shared.install().is_ok(), "{record:.60}");
+    }
+}
+
+#[test]
+fn rolling_back_removes_the_installed_record() {
+    use crate::health::{PendingStart, UpdateHealth};
+
+    let fixture = portable_fixture();
+    let portable = Shared::portable(&fixture);
+    let temp = tempfile::tempdir().unwrap();
+    let (appimage, _) = Shared::appimage(temp.path());
+    for shared in [portable, appimage] {
+        shared.install().expect("installed");
+        let record = shared.apply_dir().join("installed.json");
+        assert!(record.is_file());
+        let layout = SwapLayout::of_target(shared.installer().target()).unwrap();
+        let pending = PendingStart::new(v(RUNNING), v(NEW), layout.rollback_for(&v(RUNNING)));
+        let health = UpdateHealth::new(layout, &shared.downloads)
+            .with_platform(Arc::clone(&shared.platform) as Arc<dyn InstallPlatform>);
+
+        let lock = ApplyGuard::acquire(&shared.apply_dir()).expect("lock");
+        assert!(
+            matches!(
+                health.revert(&pending, ExeState::Running),
+                Err(RestoreError::Refused(_))
+            ),
+            "not while another process installs"
+        );
+        assert!(record.is_file());
+        drop(lock);
+
+        health
+            .revert(&pending, ExeState::Running)
+            .expect("reverted");
+        assert!(!record.exists());
+    }
+}
+
+#[test]
+fn a_state_save_succeeds_while_an_appimage_apply_holds_its_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let (shared, _) = Shared::appimage(temp.path());
+    let _lock = ApplyGuard::acquire(&shared.apply_dir()).expect("lock");
+
+    crate::state::UpdateStateStore::open(&shared.downloads)
+        .expect("store")
+        .record_failed_version(&v(NEW))
+        .expect("saved");
 }
 
 #[test]

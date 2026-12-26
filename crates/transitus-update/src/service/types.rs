@@ -93,6 +93,7 @@ impl UpdateFailure {
                     | InstallError::InsufficientSpace { .. }
                     | InstallError::Io { .. }
                     | InstallError::ElevationDeclined
+                    | InstallError::ApplyInProgress
                     | InstallError::ApplyFailed(_)
             ),
         }

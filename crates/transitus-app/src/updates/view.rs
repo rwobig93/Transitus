@@ -309,6 +309,8 @@ pub enum FailureClass {
     Elevation,
     /// An update is already installed and waits for a restart.
     RestartPending,
+    /// Another Transitus window is installing an update.
+    ApplyInProgress,
     /// The update could not be applied and was undone.
     Apply,
     /// The update failed and could not be fully undone; the previous files are in the path.
@@ -373,6 +375,7 @@ impl FailureClass {
             InstallError::Io { .. } => Self::Storage,
             InstallError::ElevationNeedsUser | InstallError::ElevationDeclined => Self::Elevation,
             InstallError::RestartPending => Self::RestartPending,
+            InstallError::ApplyInProgress => Self::ApplyInProgress,
             InstallError::ApplyFailed(_) => Self::Apply,
             InstallError::RollbackIncomplete { rollback, .. } => {
                 Self::RollbackIncomplete(rollback.clone())
@@ -401,6 +404,7 @@ impl FailureClass {
             Self::NoPackage => strings::UPDATE_FAIL_NO_PACKAGE.to_owned(),
             Self::Elevation => strings::UPDATE_FAIL_ELEVATION.to_owned(),
             Self::RestartPending => strings::UPDATE_FAIL_RESTART_PENDING.to_owned(),
+            Self::ApplyInProgress => strings::UPDATE_FAIL_APPLY_IN_PROGRESS.to_owned(),
             Self::Apply => strings::UPDATE_FAIL_APPLY.to_owned(),
             Self::RollbackIncomplete(path) => strings::update_fail_rollback_incomplete(path),
             Self::Paused => strings::UPDATE_PAUSED_LINE.to_owned(),

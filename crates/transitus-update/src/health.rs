@@ -35,8 +35,9 @@ use serde::{Deserialize, Serialize};
 use transitus_core::paths::AppPaths;
 
 use crate::install::{
-    ExeState, InstallKind, InstallPlatform, InstallTarget, RestoreError, SystemPlatform,
-    UPDATE_DIR_NAME, executable_name, prune_failed_copies, restore_appimage, restore_portable,
+    ApplyGuard, ExeState, InstallError, InstallKind, InstallPlatform, InstallTarget, RestoreError,
+    SystemPlatform, UPDATE_DIR_NAME, executable_name, prune_failed_copies, restore_appimage,
+    restore_portable,
 };
 use crate::relaunch::{self, LaunchSpec, Relauncher};
 use crate::rollback_prompt::{Answer, NativePrompt, Question, ROLLBACK_COMMAND, RollbackPrompt};
@@ -46,6 +47,8 @@ use crate::state::UpdateStateStore;
 pub const MARKER_FILE: &str = "pending.json";
 /// Appended to the AppImage file name for its marker.
 pub const APPIMAGE_MARKER_SUFFIX: &str = ".pending.json";
+/// The folder under the download folder an AppImage install takes its apply lock in.
+const APPIMAGE_APPLY_DIR: &str = "apply";
 /// The start (counted since the last answer) at which the question is asked.
 pub const ASK_AT_START: u32 = 3;
 /// `transitus --rollback-update`: revert without asking (first argument only).
@@ -105,6 +108,16 @@ impl SwapLayout {
                 path.push(APPIMAGE_MARKER_SUFFIX);
                 PathBuf::from(path)
             }
+        }
+    }
+
+    /// The folder holding the lock and the record of applied updates. An AppImage keeps them in
+    /// the download folder, away from the user's image; a subfolder, because saves of the
+    /// update state lock the download folder itself.
+    pub(crate) fn apply_dir(&self, download_dir: &Path) -> PathBuf {
+        match self {
+            Self::Portable { install_dir } => install_dir.join(UPDATE_DIR_NAME),
+            Self::AppImage { .. } => download_dir.join(APPIMAGE_APPLY_DIR),
         }
     }
 
@@ -586,8 +599,20 @@ impl UpdateHealth {
     }
 
     /// Restores the previous version of `pending`, records `pending.to` as failed and deletes
-    /// the marker. On error the rollback copy is kept and the marker stays.
+    /// the marker. On error the rollback copy is kept and the marker stays. Refused while
+    /// another process installs an update.
     pub fn revert(&self, pending: &PendingStart, exe_state: ExeState) -> Result<(), RestoreError> {
+        let lock = match ApplyGuard::acquire(&self.layout.apply_dir(&self.download_dir)) {
+            Err(err @ InstallError::ApplyInProgress) => {
+                return Err(RestoreError::Refused(err.to_string()));
+            }
+            // A folder that cannot be locked must not keep a broken version in place.
+            Err(err) => {
+                tracing::warn!(error = %err, "rolling back without the install lock");
+                None
+            }
+            Ok(lock) => Some(lock),
+        };
         match &self.layout {
             SwapLayout::Portable { .. } => {
                 restore_portable(
@@ -599,6 +624,9 @@ impl UpdateHealth {
                 )?;
             }
             SwapLayout::AppImage { image } => restore_appimage(image, &pending.rollback)?,
+        }
+        if let Some(lock) = &lock {
+            lock.forget_applied();
         }
         let recorded = UpdateStateStore::open(&self.download_dir)
             .map_err(|err| err.to_string())

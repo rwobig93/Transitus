@@ -448,6 +448,10 @@ fn every_error_class_has_a_short_sentence_and_actions() {
             FailureClass::RestartPending,
         ),
         (
+            UpdateFailure::Install(InstallError::ApplyInProgress),
+            FailureClass::ApplyInProgress,
+        ),
+        (
             UpdateFailure::Install(InstallError::ApplyFailed("x".to_owned())),
             FailureClass::Apply,
         ),

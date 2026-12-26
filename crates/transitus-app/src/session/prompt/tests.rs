@@ -3,6 +3,7 @@ use transitus_ssh::prompt::PromptField;
 use super::credential_entry::EntryMethod;
 use super::*;
 use crate::session::test_support::bounded;
+use crate::session_lock::CredentialName;
 
 fn password_request() -> PromptRequest {
     PromptRequest {
@@ -1572,4 +1573,54 @@ fn the_saved_choice_lists_every_credential_of_an_unlocked_vault_and_hints_while_
         SavedCredentials::of(Some(vault.as_ref())),
         Some(SavedCredentials::Locked)
     ));
+}
+
+#[tokio::test]
+async fn a_locked_sign_in_prompt_offers_unlock() {
+    let (_dir, vault, _) = vault_with_password();
+    vault.lock().expect("vault").lock();
+    for request in [sign_in_request(true, true), account_request("bob")] {
+        let mut queue = PromptQueue::default();
+        queue.set_vault(VaultSlot::filled(vault.clone()));
+        let (_asking, _) = ask_sign_in(&mut queue, request).await;
+        queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Saved)));
+
+        let mut ui = Ui::new(queue.view().expect("dialog shown"));
+        ui.tab();
+        ui.tab();
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Unlock"]);
+    }
+}
+
+#[tokio::test]
+async fn unlocking_fills_the_saved_list_and_keeps_typed_text() {
+    let (_dir, vault, id) = vault_with_password();
+    vault.lock().expect("vault").lock();
+    let mut queue = PromptQueue::default();
+    queue.set_vault(VaultSlot::filled(vault));
+    // Also a prompt that waits behind another one is filled.
+    queue.notice("first".into());
+    let (asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
+    queue.refresh_saved(&SavedCredentials::Available(vec![CredentialName::new(
+        id, None,
+    )]));
+    queue.update(Message::Dismiss);
+    queue.update(Message::Entry(EntryMessage::Password("hunter2".into())));
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Saved)));
+    let lists = |queue: &PromptQueue| {
+        let mut ui = Ui::new(queue.view().expect("dialog shown"));
+        ui.focus(PROMPT_INPUT_ID);
+        ui.focused().is_some()
+    };
+    assert!(lists(&queue), "the list is there to choose from");
+
+    queue.refresh_saved(&SavedCredentials::Locked);
+    assert!(!lists(&queue), "and gone once the vault is locked again");
+
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Password)));
+    queue.update(Message::Submit);
+    let PromptResponse::Answers(answers) = bounded(asking).await.expect("task") else {
+        panic!("expected the typed password");
+    };
+    assert_eq!(answers[0].expose_secret(), "hunter2");
 }

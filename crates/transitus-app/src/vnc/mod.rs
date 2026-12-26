@@ -94,6 +94,7 @@ use crate::rdp_session::START_FALLBACK;
 use crate::remote_profiles::{ProfileInputs, QuickProfile};
 pub use crate::remote_prompt::Reply;
 use crate::session::ChainSource;
+use crate::session::prompt::SavedCredentials;
 use crate::session::spec::{OneTimePlan, PlanTarget, SavedResolver, remote_key};
 use crate::session_lock::ExternalSources;
 use crate::strings;
@@ -878,6 +879,11 @@ impl VncSessions {
     /// Whether a question dialog is waiting.
     pub fn has_prompt(&self) -> bool {
         !self.prompts.is_empty()
+    }
+
+    /// Lists `saved` at the password questions, as the vault stands now.
+    pub fn refresh_saved(&mut self, saved: &SavedCredentials) {
+        self.prompts.refresh_saved(saved);
     }
 
     /// Who the dialog on screen is for: the tab that asks.

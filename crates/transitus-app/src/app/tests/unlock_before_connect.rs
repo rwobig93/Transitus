@@ -500,3 +500,74 @@ async fn the_reconnect_of_a_vnc_tab_a_script_holds_does_nothing() {
     let _ = app.update(Message::Vnc(crate::vnc::Message::Reconnect { tab }));
     assert_eq!(vnc_generation(&mut app, tab), first + 1);
 }
+
+#[test]
+fn the_unlock_button_of_a_sign_in_prompt_opens_the_unlock_dialog_and_fills_the_prompt() {
+    use crate::dialogs::keys::harness::Ui;
+    use crate::session::prompt::{EntryMessage, EntryMethod};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, credential) = app_with_locked_vault(&dir);
+    let session = rdp_session(dir.path(), credential);
+    one_time_rdp(&mut app, session, None);
+    skip(&mut app);
+    let edit = |app: &mut App, message| {
+        let _ = app.update(Message::Rdp(rdp_session::Message::Prompt(message)));
+    };
+    edit(
+        &mut app,
+        prompt::Message::Entry(EntryMessage::Method(EntryMethod::Saved)),
+    );
+    let lists = |app: &App| {
+        let mut ui = Ui::new(app.view(app.windows.main_window()));
+        ui.focus(prompt::INPUT_ID);
+        ui.focused().is_some()
+    };
+    assert!(!lists(&app), "the vault is locked");
+
+    edit(&mut app, prompt::Message::Unlock);
+    assert!(app.session_lock.is_dialog_open());
+    assert!(app.rdp.has_prompt(), "the prompt waits under it");
+    skip(&mut app);
+    assert!(!lists(&app), "Skip leaves the vault locked");
+
+    edit(&mut app, prompt::Message::Unlock);
+    unlock(&mut app);
+    assert!(!app.session_lock.is_dialog_open());
+    assert!(lists(&app), "the credentials to choose from");
+
+    let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+    assert!(!lists(&app), "a lock takes them away again");
+}
+
+#[test]
+fn a_lock_asked_for_during_the_unlock_of_a_prompt_keeps_the_vault_and_the_list_locked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut app, credential) = app_with_locked_vault(&dir);
+    let session = rdp_session(dir.path(), credential);
+    one_time_rdp(&mut app, session, None);
+    skip(&mut app);
+    let _ = app.update(Message::Rdp(rdp_session::Message::Prompt(
+        prompt::Message::Unlock,
+    )));
+    let _ = app.update(Message::VaultUnlock(vault_unlock::Message::Input(
+        MASTER.into(),
+    )));
+    let _ = app.update(Message::VaultUnlock(vault_unlock::Message::Unlock));
+    let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+
+    let _ = app.update(Message::VaultUnlock(vault_unlock::Message::Finished(
+        Ok(()),
+    )));
+
+    assert_eq!(
+        app.session_lock.state(),
+        session_lock::VaultState::Locked,
+        "the lock wins"
+    );
+    assert!(matches!(
+        app.saved_credentials(),
+        crate::session::prompt::SavedCredentials::Locked
+    ));
+    assert!(app.session_lock.is_dialog_open(), "it says why");
+}

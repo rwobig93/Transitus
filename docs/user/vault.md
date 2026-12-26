@@ -207,6 +207,8 @@ When a connection needs a stored credential while the vault is locked, the dialo
 
 If several connections wait at once, one dialog answers all of them
 
+A sign-in prompt can unlock the vault too. Choose **Saved credential** under **Sign in with**, then **Unlock...**: the unlock dialog opens over the prompt, and once the vault is unlocked the prompt lists the credentials to choose from. What you typed in the prompt stays
+
 If the vault cannot be opened, for example because `vault.toml` is damaged or comes from a newer version of Transitus, a message says why and Transitus runs without the vault. Tagged sessions that may take their credential from it do not connect, see [Credentials applied by tag](#credentials-applied-by-tag). Nothing in the vault folder is changed or deleted
 
 ## How the vault protects secrets

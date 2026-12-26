@@ -903,6 +903,11 @@ impl Sessions {
         !self.prompts.is_empty()
     }
 
+    /// Lists `saved` at the sign-in prompts, as the vault stands now.
+    pub fn refresh_saved(&mut self, saved: &prompt::SavedCredentials) {
+        self.prompts.refresh_saved(saved);
+    }
+
     /// Ends the tab's connection and keeps the tab.
     pub fn disconnect(&mut self, tab: TabId) {
         if let Some(entry) = self.entries.get_mut(&tab) {

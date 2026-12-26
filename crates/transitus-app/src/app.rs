@@ -545,6 +545,7 @@ impl App {
         }
         if self.session_lock.state() != vault {
             self.refresh_editor_credentials();
+            self.refresh_saved_credentials();
             if self.session_lock.state() == session_lock::VaultState::Locked {
                 self.rdp.forget_resume();
             }

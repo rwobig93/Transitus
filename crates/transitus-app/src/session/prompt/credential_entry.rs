@@ -141,8 +141,8 @@ pub struct EntryCommands<M> {
     /// The Browse button; the embedder shows a file dialog ([`CredentialEntry::file_request`])
     /// and answers with [`CredentialEntry::picked`].
     pub browse: M,
-    /// The unlock button of a locked vault; none shows only the hint.
-    pub unlock: Option<M>,
+    /// The unlock button of a locked vault.
+    pub unlock: M,
     /// Id of the first field, which the embedder focuses.
     pub focus_id: &'static str,
 }
@@ -493,20 +493,17 @@ impl CredentialEntry {
         let choices = self.saved_choices();
         match &self.saved {
             SavedCredentials::Locked => {
-                let mut locked = row![
-                    text(strings::PROMPT_SAVED_LOCKED).size(13),
-                    space::horizontal()
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center);
-                if let Some(unlock) = &commands.unlock {
-                    locked = locked.push(
+                content = content.push(
+                    row![
+                        text(strings::PROMPT_SAVED_LOCKED).size(13),
+                        space::horizontal(),
                         ButtonKind::Secondary
                             .button(strings::PROMPT_SAVED_UNLOCK)
-                            .on_press(unlock.clone()),
-                    );
-                }
-                content = content.push(locked);
+                            .on_press(commands.unlock.clone()),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
             }
             SavedCredentials::Available(_) if choices.is_empty() => {
                 content = content.push(text(strings::PROMPT_SAVED_NONE).size(13));

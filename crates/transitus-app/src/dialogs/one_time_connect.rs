@@ -244,7 +244,7 @@ impl OneTimeConnectDialog {
                 EntryCommands {
                     submit: Message::Connect,
                     browse: Message::Browse,
-                    unlock: Some(Message::Unlock),
+                    unlock: Message::Unlock,
                     focus_id: ENTRY_FOCUS_ID,
                 },
             ));

@@ -329,7 +329,6 @@ impl App {
 
     fn route_vault_unlock(&mut self, message: vault_unlock::Message) -> Task<Message> {
         let (task, resumed) = self.session_lock.dialog_update(message);
-        self.refresh_one_time_credentials();
         // Connects that waited for the dialog go on, with the vault or without it; one
         // whose credential's source is locked waits for that source's dialog next.
         let mut tasks = vec![task.map(Message::VaultUnlock)];
@@ -766,6 +765,9 @@ impl App {
             session::Message::Prompt(session::prompt::Message::BrowseKey(id)) => {
                 self.browse_key_file(id)
             }
+            session::Message::Prompt(session::prompt::Message::Unlock) => {
+                self.route_session_lock(session_lock::Message::OpenUnlock)
+            }
             session::Message::Bar(tab, BarAction::Sftp) => {
                 let task = self.session_sftp.toggle(
                     tab,
@@ -856,6 +858,9 @@ impl App {
     }
 
     fn route_vnc(&mut self, message: crate::vnc::Message) -> Task<Message> {
+        if let crate::vnc::Message::Prompt(crate::vnc::prompt::Message::Unlock) = message {
+            return self.route_session_lock(session_lock::Message::OpenUnlock);
+        }
         if let crate::vnc::Message::Reconnect { tab } = message {
             return self.vnc_connection_action(tab, TabAction::Reconnect);
         }
@@ -888,6 +893,9 @@ impl App {
 
     fn route_rdp(&mut self, message: rdp_session::Message) -> Task<Message> {
         let waiting = match &message {
+            rdp_session::Message::Prompt(rdp_session::prompt::Message::Unlock) => {
+                return self.route_session_lock(session_lock::Message::OpenUnlock);
+            }
             rdp_session::Message::Bar(tab, BarAction::SetKeyboard(claim)) => {
                 return self.set_display_keyboard(*tab, *claim);
             }
@@ -1190,10 +1198,20 @@ impl App {
         }
     }
 
-    /// Gives the one-time connect dialog the vault credentials as the vault stands now, after
-    /// an unlock dialog closed.
-    fn refresh_one_time_credentials(&mut self) {
+    /// Gives the one-time connect dialog and every sign-in prompt the vault credentials as the
+    /// vault stands now, after it was unlocked or locked.
+    pub(super) fn refresh_saved_credentials(&mut self) {
+        let shown = self.one_time_dialog.is_some()
+            || self.sessions.has_prompt()
+            || self.rdp.has_prompt()
+            || self.vnc.has_prompt();
+        if !shown {
+            return;
+        }
         let saved = self.saved_credentials();
+        self.sessions.refresh_saved(&saved);
+        self.rdp.refresh_saved(&saved);
+        self.vnc.refresh_saved(&saved);
         if let Some(open) = self.one_time_dialog.as_mut() {
             open.dialog.set_saved(saved);
         }

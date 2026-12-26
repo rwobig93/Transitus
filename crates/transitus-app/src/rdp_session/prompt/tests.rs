@@ -765,3 +765,56 @@ fn a_new_kind_of_dialog_does_not_inherit_focus_from_the_one_before() {
     assert_eq!(ui.focused(), None, "until the app focuses the new dialog");
     assert!(ui.tap(Named::Space).is_empty());
 }
+
+/// An account dialog with the Saved choice open.
+fn saved_queue(saved: SavedCredentials) -> PromptQueue {
+    let mut queue = PromptQueue::default();
+    queue.ask_account(
+        AccountRequest {
+            target: target(),
+            tab: None,
+            needs_password: true,
+            card_sign_in: false,
+            gateway: None,
+            passwords: VaultPasswords::default(),
+        },
+        "alice".into(),
+        MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        Some(saved),
+    );
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Saved)));
+    queue
+}
+
+#[test]
+fn a_locked_sign_in_prompt_offers_unlock() {
+    let queue = saved_queue(SavedCredentials::Locked);
+    let mut ui = Ui::new(queue.view().expect("dialog"));
+    ui.tab();
+    ui.tab();
+    assert_eq!(names(&ui.tap(Named::Enter)), ["Unlock"]);
+}
+
+#[test]
+fn unlocking_fills_the_saved_list_and_keeps_typed_text() {
+    let mut queue = saved_queue(SavedCredentials::Locked);
+    queue.update(Message::Entry(EntryMessage::Password("hunter2".into())));
+    queue.refresh_saved(&SavedCredentials::Available(vec![
+        crate::session_lock::CredentialName::new(CredentialRef::random(), None),
+    ]));
+
+    let mut ui = Ui::new(queue.view().expect("dialog"));
+    ui.focus(INPUT_ID);
+    assert_eq!(ui.focused(), Some(focus_id()), "the list to choose from");
+    drop(ui);
+
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Password)));
+    let Outcome::Connect {
+        username, password, ..
+    } = queue.update(Message::Submit)
+    else {
+        panic!("a complete account connects");
+    };
+    assert_eq!(username, "alice");
+    assert_eq!(password.expect("typed").expose_secret(), "hunter2");
+}

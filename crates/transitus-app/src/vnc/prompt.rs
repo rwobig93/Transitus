@@ -196,6 +196,9 @@ pub enum Message {
     Login(LoginConsent),
     /// An edit of the account entry (may hold a secret: never printed, see `Debug`).
     Entry(EntryMessage),
+    /// Show the vault's unlock dialog for the saved credentials of the password question; the app
+    /// answers with [`PromptQueue::refresh_saved`].
+    Unlock,
     Submit,
     Cancel,
 }
@@ -206,6 +209,7 @@ impl fmt::Debug for Message {
             Self::Trust(decision) => f.debug_tuple("Trust").field(decision).finish(),
             Self::Login(consent) => f.debug_tuple("Login").field(consent).finish(),
             Self::Entry(edit) => write!(f, "Entry({edit:?})"),
+            Self::Unlock => f.write_str("Unlock"),
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
         }
@@ -354,6 +358,15 @@ impl PromptQueue {
                     summary,
                     entry,
                 }));
+            }
+        }
+    }
+
+    /// Lists `saved` at every password question, as the vault stands now; what was typed stays.
+    pub fn refresh_saved(&mut self, saved: &SavedCredentials) {
+        for item in &mut self.items {
+            if let Pending::Password(ask) = item {
+                ask.entry.set_saved(saved.clone());
             }
         }
     }
@@ -530,7 +543,7 @@ fn password_view(ask: &PasswordAsk) -> Element<'_, Message> {
             EntryCommands {
                 submit: Message::Submit,
                 browse: Message::Cancel,
-                unlock: None,
+                unlock: Message::Unlock,
                 focus_id: INPUT_ID,
             },
         ),
@@ -979,5 +992,61 @@ mod tests {
             queue.update(close);
             assert!(queue.is_empty());
         }
+    }
+
+    /// A password question with the Saved choice open, over a locked vault.
+    fn saved_queue(dir: &tempfile::TempDir) -> PromptQueue {
+        let kek = transitus_vault::MasterPasswordKek::for_tests(
+            transitus_core::logging::Secret::new("pw".to_owned()),
+        )
+        .expect("kek");
+        let mut vault = Vault::create(dir.path(), &kek).expect("vault");
+        vault.lock();
+        let mut queue = PromptQueue::default();
+        queue.ask_password(
+            TabId::test(5),
+            1,
+            "t".into(),
+            "s".into(),
+            "bob",
+            Some(&Mutex::new(vault)),
+        );
+        queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Saved)));
+        queue
+    }
+
+    #[test]
+    fn a_locked_sign_in_prompt_offers_unlock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let queue = saved_queue(&dir);
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.tab();
+        ui.tab();
+        assert_eq!(names(&ui.tap(Named::Enter)), ["Unlock"]);
+    }
+
+    #[test]
+    fn unlocking_fills_the_saved_list_and_keeps_typed_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut queue = saved_queue(&dir);
+        queue.update(Message::Entry(EntryMessage::Password("hunter2".into())));
+        queue.refresh_saved(&SavedCredentials::Available(vec![
+            crate::session_lock::CredentialName::new(CredentialRef::random(), None),
+        ]));
+
+        let mut ui = Ui::new(queue.view().expect("dialog"));
+        ui.focus(INPUT_ID);
+        assert!(ui.focused().is_some(), "the list to choose from");
+        drop(ui);
+
+        queue.update(Message::Entry(EntryMessage::Method(EntryMethod::Password)));
+        let Outcome::Connect {
+            username, password, ..
+        } = queue.update(Message::Submit)
+        else {
+            panic!("Connect");
+        };
+        assert_eq!(username.as_deref(), Some("bob"));
+        assert_eq!(password.as_slice(), b"hunter2");
     }
 }

@@ -115,6 +115,7 @@ use crate::remote_attempts::FirstConnect;
 use crate::remote_profiles::{ProfileInputs, QuickProfile};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectionState, SessionConnection};
+use crate::session::prompt::SavedCredentials;
 use crate::session::spec::{OneTimeLogin, OneTimePlan, PlanTarget, SavedResolver, SavedSession};
 use crate::session::status_bar::BarAction;
 use crate::session_lock::VaultSlot;
@@ -499,6 +500,11 @@ impl RdpSessions {
     /// Whether a prompt dialog is waiting.
     pub fn has_prompt(&self) -> bool {
         !self.prompts.is_empty()
+    }
+
+    /// Lists `saved` at the account dialogs, as the vault stands now.
+    pub fn refresh_saved(&mut self, saved: &SavedCredentials) {
+        self.prompts.refresh_saved(saved);
     }
 
     /// Whether a certificate question waits; the periodic update runs meanwhile so the question

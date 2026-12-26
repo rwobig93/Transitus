@@ -74,7 +74,7 @@ pub(super) fn view<'a>(
             EntryCommands {
                 submit: Message::Submit,
                 browse: Message::BrowseKey(id),
-                unlock: None,
+                unlock: Message::Unlock,
                 focus_id: PROMPT_INPUT_ID,
             },
         ),

@@ -428,6 +428,18 @@ async fn a_notice_goes_to_the_window_used_last_and_the_unlock_follows_the_same_r
     assert!(!app.modal_open());
 
     // The vault unlock, with the main window behind a focused session window.
+    give_locked_vault(&mut app, &dir);
+    focus_window(&mut app, bravo);
+    let _ = manage(&mut app);
+
+    assert!(app.session_lock.is_dialog_open());
+    assert!(shows_dialog(&app, bravo, &UNLOCK_IDS));
+    assert!(!shows_dialog(&app, alpha, &UNLOCK_IDS));
+    assert!(!shows_dialog(&app, main, &UNLOCK_IDS));
+}
+
+/// Gives `app` a locked vault that opens with a master password.
+fn give_locked_vault(app: &mut App, dir: &tempfile::TempDir) {
     let kek = transitus_vault::MasterPasswordKek::for_tests(transitus_core::logging::Secret::new(
         "master password".to_owned(),
     ))
@@ -443,13 +455,34 @@ async fn a_notice_goes_to_the_window_used_last_and_the_unlock_follows_the_same_r
         vault_dir,
     );
     app.session_lock.lock();
-    focus_window(&mut app, bravo);
-    let _ = manage(&mut app);
+}
 
-    assert!(app.session_lock.is_dialog_open());
-    assert!(shows_dialog(&app, bravo, &UNLOCK_IDS));
-    assert!(!shows_dialog(&app, alpha, &UNLOCK_IDS));
-    assert!(!shows_dialog(&app, main, &UNLOCK_IDS));
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unlocking_from_a_prompt_in_a_session_window_opens_over_it_and_takes_the_keyboard() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_links(&dir);
+    let main = app.windows.main_window();
+    let [(_, alpha), (_, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
+    give_locked_vault(&mut app, &dir);
+    let _asking = ask_trusted_x11(&mut app, "bravo").await;
+    assert!(shows_dialog(&app, bravo, &PROMPT_IDS));
+    focus_window(&mut app, bravo);
+
+    for unlock in [
+        Message::Session(session::Message::Prompt(session::prompt::Message::Unlock)),
+        Message::Vnc(crate::vnc::Message::Prompt(
+            crate::vnc::prompt::Message::Unlock,
+        )),
+    ] {
+        let _ = app.update(unlock);
+        assert!(shows_dialog(&app, bravo, &UNLOCK_IDS));
+        assert!(!shows_dialog(&app, alpha, &UNLOCK_IDS));
+        assert!(!shows_dialog(&app, main, &UNLOCK_IDS));
+        assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
+        let _ = app.update(Message::VaultUnlock(vault_unlock::Message::Skip));
+        assert!(app.sessions.has_prompt(), "the prompt is still there");
+        assert!(shows_dialog(&app, bravo, &PROMPT_IDS));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

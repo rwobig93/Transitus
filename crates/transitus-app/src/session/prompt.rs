@@ -427,6 +427,9 @@ pub enum Message {
     BrowseKey(PromptId),
     /// The file dialog's answer for sign-in prompt `PromptId` (`None` when cancelled).
     KeyPicked(PromptId, Option<PathBuf>),
+    /// Show the vault's unlock dialog for the saved credentials of a sign-in prompt; the app
+    /// answers with [`PromptQueue::refresh_saved`].
+    Unlock,
     Submit,
     Cancel,
     HostKey(HostKeyPromptResponse),
@@ -449,6 +452,7 @@ impl fmt::Debug for Message {
             Self::Entry(edit) => write!(f, "Entry({edit:?})"),
             Self::BrowseKey(id) => write!(f, "BrowseKey({id})"),
             Self::KeyPicked(id, path) => write!(f, "KeyPicked({id}, {})", path.is_some()),
+            Self::Unlock => f.write_str("Unlock"),
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
             Self::HostKey(answer) => write!(f, "HostKey({answer:?})"),
@@ -550,6 +554,19 @@ impl PromptQueue {
             } if *asked == id => Some(entry.file_request()),
             _ => None,
         })
+    }
+
+    /// Lists `saved` at every sign-in prompt, as the vault stands now; what was typed stays.
+    pub fn refresh_saved(&mut self, saved: &SavedCredentials) {
+        for (_, item) in &mut self.items {
+            if let Pending::Auth {
+                sign_in: Some(entry),
+                ..
+            } = item
+            {
+                entry.set_saved(saved.clone());
+            }
+        }
     }
 
     /// Takes the file dialog's answer into sign-in prompt `id`, wherever it is in the queue.

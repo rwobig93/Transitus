@@ -155,6 +155,9 @@ pub enum Message {
     GatewayUsername(String),
     /// The typed RD Gateway password: never printed, see `Debug`.
     GatewayPassword(String),
+    /// Show the vault's unlock dialog for the saved credentials of the account dialog; the app
+    /// answers with [`PromptQueue::refresh_saved`].
+    Unlock,
     Submit,
     Cancel,
     Trust(TrustDecision),
@@ -174,6 +177,7 @@ impl fmt::Debug for Message {
             Self::Entry(edit) => write!(f, "Entry({edit:?})"),
             Self::GatewayUsername(name) => f.debug_tuple("GatewayUsername").field(name).finish(),
             Self::GatewayPassword(_) => f.write_str("GatewayPassword(<redacted>)"),
+            Self::Unlock => f.write_str("Unlock"),
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
             Self::Trust(decision) => f.debug_tuple("Trust").field(decision).finish(),
@@ -273,6 +277,18 @@ impl PromptQueue {
             monitors,
             gateway,
         });
+    }
+
+    /// Lists `saved` at every account dialog, as the vault stands now; what was typed stays.
+    pub fn refresh_saved(&mut self, saved: &SavedCredentials) {
+        for item in &mut self.items {
+            if let Pending::Account {
+                entry: Some(entry), ..
+            } = item
+            {
+                entry.set_saved(saved.clone());
+            }
+        }
     }
 
     /// The request of the account dialog shown first, if that is one.
@@ -801,7 +817,7 @@ fn account_view<'a>(
             EntryCommands {
                 submit: Message::Submit,
                 browse: Message::Cancel,
-                unlock: None,
+                unlock: Message::Unlock,
                 focus_id: INPUT_ID,
             },
         ));

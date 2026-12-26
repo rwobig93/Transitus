@@ -54,6 +54,7 @@ import.apply result.conflicts
 import.apply result.counts
 import.apply result.credentials_not_imported
 import.apply result.locked
+import.apply result.names_saved_credentials
 import.apply result.script_changes
 import.apply result.settings_applied
 import.apply result.settings_changes

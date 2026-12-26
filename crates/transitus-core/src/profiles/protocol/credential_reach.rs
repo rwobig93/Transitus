@@ -7,12 +7,12 @@
 //! [`Protection`] says whether the far end proves itself before the login is sent. Where it does
 //! not, the hop the connection passes can read the login, so that hop is part of the destination.
 //!
-//! What a session only inherits from its protocol's default profile is left out of a session
-//! change: the user chose that login for every server of the protocol, and the connection
-//! withholds it from a server that does not prove its identity, unless the default profile allows
-//! sending it unencrypted too; then a change can take it to any server it names. A gateway or hop
-//! the session itself sets is not part of that choice, and neither is a change of the default, so
-//! both are reported.
+//! What a session only inherits from its protocol's default profile is left out of a change of a
+//! session or of an entry's tags: the user chose that login for every server of the protocol, and
+//! the connection withholds it from a server that does not prove its identity, unless the default
+//! profile allows sending it unencrypted too; then a change can take it to any server it names. A
+//! gateway or hop the session itself sets is not part of that choice, and neither is a change of
+//! the default, so both are reported.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -213,11 +213,11 @@ impl CredentialReach {
         let before = State::of(sessions, profiles.clone());
         let after = before.with(change);
         let changed = change.session();
+        let retags = matches!(change, ReachChange::EntryTags(_));
 
         let mut added = Added {
             uses: Self::added_to_profiles(change, &before, &after),
-            unknown_tags: matches!(change, ReachChange::EntryTags(_))
-                && !profiles.tag_credentials().is_known(),
+            unknown_tags: retags && !profiles.tag_credentials().is_known(),
         };
         let mut ids: Vec<SessionId> = after.sessions.keys().copied().collect();
         ids.sort_by_key(|id| (changed != Some(*id), id.0));
@@ -227,9 +227,10 @@ impl CredentialReach {
             let old = previous.map_or_else(Vec::new, |previous| before.uses_of(previous));
             for found in after.uses_of(next) {
                 let known = old.iter().any(|old| old.used.covers(&found.used));
-                let left_out = changed.is_some()
+                let left_out = (changed.is_some() || retags)
                     && found.inherited
-                    && !(changed == Some(id) && newly_carried(&found, &old));
+                    && !(changed.is_none_or(|changed| changed == id)
+                        && newly_carried(&found, &old));
                 if !known && !left_out && !added.uses.contains(&found.used) {
                     added.uses.push(found.used);
                 }

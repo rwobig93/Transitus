@@ -30,9 +30,11 @@ use transitus_core::model::{
 };
 use transitus_core::profiles::DefaultFor;
 use transitus_core::profiles::protocol::ProtocolDefaultsStore;
-use transitus_core::settings::{LockedFields, ThemeChoice, UserSettings, open_store};
+use transitus_core::settings::{
+    LockedFields, ProxyConfig, ProxyKind, ProxyMode, ThemeChoice, UserSettings, open_store,
+};
 use transitus_core::storage::{SingletonStore, TypedStore};
-use transitus_import::{ImportBundle, Importer, NativeImporter, Passphrase};
+use transitus_import::{ImportBundle, Importer, NativeImporter, Passphrase, PortableSettings};
 use transitus_script::api::{
     Api, ApiError, CallOrigin, ErrorKind, ExportCategory as ApiExportCategory, ExportJob, Host,
     ImportConflicts, ImportJob, ImportMode, ImportReport as ScriptReport, ImportScriptChange,
@@ -1063,6 +1065,7 @@ fn a_script_import_never_brings_credentials_and_clears_their_references() {
         .expect("imports without them");
 
     assert_eq!(report.credentials_not_imported, 1);
+    assert_eq!(report.names_saved_credentials, 0);
     assert!(!format!("{report:?}").contains("hunter2"));
     let imported = Inventory::of(&target.data());
     let credential = match &imported.sessions[0].protocol {
@@ -1073,6 +1076,87 @@ fn a_script_import_never_brings_credentials_and_clears_their_references() {
         !matches!(credential, Some(CredentialChoice::Use(_))),
         "the reference was cleared"
     );
+}
+
+#[test]
+fn a_script_import_counts_the_items_that_use_a_credential_saved_here() {
+    let [saved, gone] = [(); 2].map(|()| CredentialRef::random());
+    let source = Lab::new();
+    let planted = plant(&source.data());
+    let session = |name: &str, credential| {
+        let mut session = planted.web.clone();
+        session.id = SessionId::random();
+        session.name = name.to_owned();
+        session.protocol.ssh_mut().expect("ssh").credential =
+            Some(CredentialChoice::Use(credential));
+        session
+    };
+    let mut profile = SshProtocolProfile::empty("Lab".to_owned());
+    profile.login.credential = Some(CredentialChoice::Use(saved));
+    let bar = ButtonBar {
+        id: ButtonBarId::random(),
+        name: "Tools".to_owned(),
+        buttons: vec![Button {
+            label: "Login".to_owned(),
+            action: ButtonAction::SendString(
+                EscapedString::parse(&format!("{{vault:{}}}", saved.0)).expect("text"),
+            ),
+            hook_args: Default::default(),
+            hook_ask: false,
+        }],
+        schema_version: ButtonBar::SCHEMA_VERSION,
+    };
+    let settings = UserSettings {
+        proxy: ProxyMode::Custom(ProxyConfig {
+            kind: ProxyKind::Http,
+            host: "proxy.example".to_owned(),
+            port: 3128,
+            credential: Some(saved),
+            username: None,
+            socks_version: Default::default(),
+        }),
+        ..UserSettings::default()
+    };
+    let bundle = ImportBundle {
+        entities: transitus_import::Entities {
+            sessions: vec![session("mine", saved), session("dangling", gone)],
+            ssh_protocol_profiles: vec![profile],
+            button_bars: vec![bar],
+            settings: Some(PortableSettings::of(&settings)),
+            ..Default::default()
+        },
+        ..ImportBundle::default()
+    };
+    let file = source.file("naming.txexport");
+    std::fs::write(&file, bundle.seal(&passphrase(PASSPHRASE)).expect("seal")).expect("write");
+    let target = Lab::importing();
+    let import = target.script_import();
+    let job = |apply_settings| ImportJob {
+        apply_settings,
+        ..import_job(&file, ImportMode::Apply)
+    };
+    let count = |saved: Option<&[CredentialRef]>, apply_settings| {
+        let staged = import.stage(&job(apply_settings), saved).expect("staged");
+        staged.report().names_saved_credentials
+    };
+
+    assert_eq!(count(Some(&[saved]), false), 3);
+    assert_eq!(count(Some(&[saved]), true), 4, "with the proxy login");
+    assert_eq!(count(Some(&[]), true), 0);
+    assert_eq!(count(None, false), 4, "the vault cannot be listed");
+    let preview = target
+        .import_call(
+            target.script_import(),
+            false,
+            import_job(&file, ImportMode::Preview),
+        )
+        .expect("preview");
+    assert_eq!(preview.names_saved_credentials, 4, "a run without a vault");
+
+    let staged = import.stage(&job(true), Some(&[saved])).expect("staged");
+    let applied = import.apply(staged).expect("applied");
+    assert_eq!(applied.report.names_saved_credentials, 4);
+    assert_eq!(count(Some(&[saved]), true), 0, "nothing is written again");
 }
 
 #[test]

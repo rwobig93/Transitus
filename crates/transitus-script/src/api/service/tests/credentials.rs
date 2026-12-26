@@ -975,3 +975,344 @@ async fn a_defaults_file_of_a_newer_version_stops_changes_of_what_inherits_it() 
         .await
         .expect("a name");
 }
+
+fn button(label: &str, text: &str) -> Value {
+    json!({ "label": label, "action": { "SendString": text } })
+}
+
+fn vault_token(id: CredentialRef) -> String {
+    format!("{{vault:{}}}\\r", id.0)
+}
+
+fn bar(buttons: Value) -> Value {
+    json!({ "kind": "button_bar", "name": "Tools", "buttons": buttons })
+}
+
+#[tokio::test]
+async fn a_stored_button_cannot_gain_a_vault_token_without_the_grant() {
+    let id = CredentialRef::random();
+    let f = open(vault_of(&[id]));
+    let stored = f
+        .profile("button_bar", bar(json!([button("Ping", "ping {host}\\r")])))
+        .await;
+    let user_name = format!("{{vault-user:{}}}", id.0);
+    let label = format!("Lo\u{7}gin{}", "x".repeat(200));
+
+    for text in [vault_token(id), user_name] {
+        for caller in [script(&[], false), token(false)] {
+            let created = f
+                .call_by(
+                    &caller,
+                    "profiles.create",
+                    json!({ "kind": "button_bar", "profile": bar(json!([button("New", &text)])) }),
+                )
+                .await;
+            let updated = f
+                .profile_as(&caller, &stored, |p| {
+                    p["buttons"][0] = button(&label, &text);
+                })
+                .await;
+
+            assert!(denied(created, "create").contains("let button `New` type vault entry"));
+            let updated = denied(updated, "update");
+            assert!(updated.contains("`profiles.update`"), "{updated}");
+            assert!(updated.contains(&id.0.to_string()), "{updated}");
+            assert!(updated.contains("`credentials:assign`"), "{updated}");
+            assert!(updated.contains("`Loginx"), "{updated}");
+            assert!(!updated.contains(&"x".repeat(60)), "{updated}");
+        }
+    }
+    let kept = f
+        .call(
+            "profiles.get",
+            json!({ "kind": "button_bar", "id": stored["id"] }),
+        )
+        .await
+        .expect("get");
+    assert_eq!(kept, stored);
+    for (n, caller) in [script(&[id], false), script(&[], true), token(true)]
+        .iter()
+        .enumerate()
+    {
+        f.profile_as(caller, &stored, |p| {
+            p["buttons"][0] = button("Login", &format!("{n}{}", vault_token(id)));
+        })
+        .await
+        .expect("granted");
+    }
+}
+
+#[tokio::test]
+async fn a_button_is_held_to_the_scripts_the_entry_allows() {
+    let id = CredentialRef::random();
+    let other = ScriptIdentity::parse("other.lua").expect("identity");
+    let f = open(FakeHost {
+        entry_scripts: HashMap::from([(id, vec![other])]),
+        ..vault_of(&[id])
+    });
+
+    let refused = f
+        .call_by(
+            &script(&[id], true),
+            "profiles.create",
+            json!({ "kind": "button_bar", "profile": bar(json!([button("New", &vault_token(id))])) }),
+        )
+        .await;
+
+    assert!(denied(refused, "not allowed").contains("allows only the scripts"));
+}
+
+#[tokio::test]
+async fn moving_or_renaming_a_button_with_a_token_needs_no_grant() {
+    let id = CredentialRef::random();
+    let f = open(FakeHost {
+        vault_locked: true,
+        ..vault_of(&[id])
+    });
+    let hook = json!({
+        "label": "Hook", "action": { "RunScriptHook": "a.lua" }, "hook_args": [],
+    });
+    let stored = f
+        .call(
+            "profiles.create",
+            json!({ "kind": "button_bar", "profile": bar(json!([
+                button("Login", &vault_token(id)),
+                button("Ping", "ping {host}\\r"),
+            ])) }),
+        )
+        .await
+        .expect("the user's bar");
+
+    f.profile_as(&script(&[], false), &stored, |p| {
+        p["name"] = json!("Renamed");
+        p["buttons"] = json!([
+            hook,
+            button("Ping", "ping -c1 {host}\\r"),
+            button("Sign in", &vault_token(id)),
+        ]);
+        p["buttons"][0]["hook_args"] = json!([format!("entry={{vault:{}}}", id.0)]);
+    })
+    .await
+    .expect("no new text types an entry");
+
+    assert!(f.host.entry_checks.lock().expect("lock").is_empty());
+}
+
+fn tagged_as(entries: &[(CredentialRef, &[&str])]) -> Option<TagCredentials> {
+    Some(TagCredentials::known(
+        entries
+            .iter()
+            .map(|(id, tags)| TaggedCredential {
+                id: *id,
+                label: Some("lab".to_owned()),
+                tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            })
+            .collect(),
+    ))
+}
+
+#[tokio::test]
+async fn tagging_an_entry_needs_the_grant_as_well_as_the_write_scope() {
+    let id = CredentialRef::random();
+    let f = open(FakeHost {
+        tagged: tagged_as(&[(id, &["lab", "old"])]),
+        ..vault_of(&[id])
+    });
+    let set = |tags: Value| json!({ "id": id, "tags": tags });
+
+    for caller in [script(&[], false), token(false)] {
+        let refused = f
+            .call_by(&caller, "vault.set_tags", set(json!(["lab", "core"])))
+            .await;
+        let refused = denied(refused, "a new tag");
+        assert!(refused.contains("`vault.set_tags`"), "{refused}");
+        assert!(refused.contains(&id.0.to_string()), "{refused}");
+    }
+    assert!(f.host.tag_writes.lock().expect("lock").is_empty());
+
+    f.call_by(&script(&[], false), "vault.set_tags", set(json!(["lab"])))
+        .await
+        .expect("no new tag");
+    for caller in [script(&[id], false), script(&[], true), token(true)] {
+        f.call_by(&caller, "vault.set_tags", set(json!(["core"])))
+            .await
+            .expect("granted");
+    }
+}
+
+#[tokio::test]
+async fn tagging_is_held_to_the_allowed_scripts_and_an_unlocked_vault() {
+    let id = CredentialRef::random();
+    let other = ScriptIdentity::parse("other.lua").expect("identity");
+    let limited = open(FakeHost {
+        entry_scripts: HashMap::from([(id, vec![other])]),
+        ..vault_of(&[id])
+    });
+    let locked = open(FakeHost {
+        vault_locked: true,
+        ..vault_of(&[id])
+    });
+    let caller = script(&[id], true);
+    let params = json!({ "id": id, "tags": ["core"] });
+
+    let refused = limited
+        .call_by(&caller, "vault.set_tags", params.clone())
+        .await;
+    let unavailable = locked
+        .call_by(&caller, "vault.set_tags", params)
+        .await
+        .expect_err("locked");
+    let uncleared = locked
+        .call_by(&caller, "vault.clear_tags", json!({ "id": id }))
+        .await
+        .expect_err("locked");
+
+    denied(refused, "not allowed");
+    assert_eq!(unavailable.kind, ErrorKind::Unavailable);
+    assert_eq!(uncleared.kind, ErrorKind::Unavailable);
+    for f in [&limited, &locked] {
+        assert!(f.host.tag_writes.lock().expect("lock").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_tag_is_not_written_while_the_tags_in_the_vault_are_unknown() {
+    let id = CredentialRef::random();
+    let f = open(FakeHost {
+        tagged: None,
+        ..vault_of(&[id])
+    });
+
+    let cleared = f
+        .call_by(
+            &script(&[id], false),
+            "vault.clear_tags",
+            json!({ "id": id }),
+        )
+        .await
+        .expect_err("what it uncovers is not known");
+
+    assert_eq!(cleared.kind, ErrorKind::Unavailable);
+    assert!(f.host.tag_writes.lock().expect("lock").is_empty());
+}
+
+#[tokio::test]
+async fn clearing_a_tag_that_uncovers_a_tagged_login_is_checked() {
+    let (id, under) = (CredentialRef::random(), CredentialRef::random());
+    let mut tagged = tagged_as(&[(id, &["lab"]), (under, &["lab"])]).expect("known");
+    tagged = TagCredentials::known(
+        tagged
+            .iter()
+            .cloned()
+            .map(|entry| TaggedCredential {
+                label: Some(if entry.id == id { "a" } else { "b" }.to_owned()),
+                ..entry
+            })
+            .collect(),
+    );
+    let f = open(FakeHost {
+        tagged: Some(tagged),
+        ..vault_of(&[id, under])
+    });
+    f.call(
+        "sessions.create",
+        json!({ "name": "s", "tags": ["lab"], "protocol": ssh("h", None) }),
+    )
+    .await
+    .expect("session");
+    let clear = json!({ "id": id });
+
+    let refused = f
+        .call_by(&script(&[id], false), "vault.clear_tags", clear.clone())
+        .await;
+    let retagged = f
+        .call_by(
+            &script(&[id], false),
+            "vault.set_tags",
+            json!({ "id": id, "tags": ["core"] }),
+        )
+        .await;
+
+    let refused = denied(refused, "clear");
+    assert!(refused.contains(&under.0.to_string()), "{refused}");
+    assert!(refused.contains("`h:22`"), "{refused}");
+    denied(retagged, "another tag");
+    assert!(f.host.tag_writes.lock().expect("lock").is_empty());
+    f.call_by(&script(&[under], false), "vault.clear_tags", clear)
+        .await
+        .expect("the uncovered entry is listed");
+}
+
+#[tokio::test]
+async fn clearing_a_tag_that_leaves_only_the_default_login_is_not_checked() {
+    let (id, default) = (CredentialRef::random(), CredentialRef::random());
+    let f = open(FakeHost {
+        tagged: tagged_as(&[(id, &["lab"])]),
+        ..vault_of(&[id, default])
+    });
+    let profile = f
+        .profile("protocol_ssh", with_login("protocol_ssh", "Mine", default))
+        .await;
+    f.use_by_default(&profile).await;
+    f.call(
+        "sessions.create",
+        json!({ "name": "s", "tags": ["lab"], "protocol": ssh("h", None) }),
+    )
+    .await
+    .expect("session");
+
+    f.call_by(&script(&[], false), "vault.clear_tags", json!({ "id": id }))
+        .await
+        .expect("only the default is left");
+
+    let checks = f.host.entry_checks.lock().expect("lock").clone();
+    assert_eq!(checks, [Vec::new()], "only the unlock");
+}
+
+#[tokio::test]
+async fn a_live_socks_forward_checks_its_login() {
+    let id = CredentialRef::random();
+    let other = ScriptIdentity::parse("other.lua").expect("identity");
+    let host = || FakeHost {
+        open: vec![TabId(1)],
+        ..vault_of(&[id])
+    };
+    let f = open(host());
+    let limited = open(FakeHost {
+        entry_scripts: HashMap::from([(id, vec![other])]),
+        ..host()
+    });
+    let forward = json!({ "tab": 1, "forward": {
+        "kind": "dynamic", "socks_auth_required": true, "credential": id,
+    } });
+    let local = json!({ "tab": 1, "forward": {
+        "kind": "local", "remote_host": "db", "remote_port": 5432,
+    } });
+    let add = "tabs.add_forward";
+
+    for caller in [script(&[], false), token(false)] {
+        let refused = f.call_by(&caller, add, forward.clone()).await;
+        let refused = denied(refused, "no grant");
+        assert!(refused.contains(&id.0.to_string()), "{refused}");
+    }
+    let off_list = limited
+        .call_by(&script(&[id], true), add, forward.clone())
+        .await;
+
+    denied(off_list, "not allowed");
+    for f in [&f, &limited] {
+        assert!(f.host.forward_calls.lock().expect("lock").is_empty());
+    }
+    f.call_by(&script(&[], false), add, local)
+        .await
+        .expect("no login");
+    for caller in [
+        script(&[id], false),
+        script(&[], true),
+        CallOrigin::anonymous(),
+    ] {
+        f.call_by(&caller, add, forward.clone())
+            .await
+            .expect("granted");
+    }
+}

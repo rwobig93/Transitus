@@ -1,12 +1,13 @@
-//! Saving what sessions and profiles store: a caller that may not make any vault entry a login
+//! Putting a vault entry to use: saving what sessions, profiles and button bars store, tagging an
+//! entry and starting a forward with a login. A caller that may not use any entry that way
 //! ([`CredentialAccess`]) is held to the entries it lists, to its `credentials:assign` scope and
-//! to the scripts each entry allows, before anything is written.
+//! to the scripts each entry allows, before anything changes.
 
 use std::collections::HashSet;
 
 use serde_json::Value;
 use tokio::sync::MutexGuard;
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, PortForwardSpec};
 use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::profiles::protocol::credential_reach::{
     Added, CredentialUse, Destination, Protection, Service,
@@ -17,7 +18,8 @@ use crate::api::cancel::CancelToken;
 use crate::api::error::{ApiError, ErrorKind};
 use crate::api::host::{CallOrigin, CredentialAccess};
 use crate::api::policy::CleartextGuard;
-use crate::api::store::{ApiStore, PendingWrite};
+use crate::api::store::{ApiStore, ButtonEntry, PendingWrite};
+use crate::api::ui::PlainText;
 
 impl Api {
     /// Saves the write `prepare` builds from the store as it is, once nothing in it is refused to
@@ -37,24 +39,22 @@ impl Api {
             let question = {
                 let _saving = self.saving_turn(cancel).await?;
                 let write = prepare()?;
-                let question = match write.reach() {
-                    Some((change, stored)) => {
-                        CleartextGuard.check_move(&change, stored)?;
-                        if check.limits() {
-                            ApiStore::check_unread(&change, stored)?;
-                            let tagged = if self.store.depends_on_tags(&change, stored) {
-                                live(cancel, self.host.vault_tag_credentials()).await?
-                            } else {
-                                TagCredentials::unknown()
-                            };
-                            check.judge(&self.store.added(&change, stored, tagged))?
+                let mut uses = EntryUses::default();
+                if let Some((change, stored)) = write.reach() {
+                    CleartextGuard.check_move(&change, stored)?;
+                    if check.limits() {
+                        ApiStore::check_unread(&change, stored)?;
+                        let tagged = if self.store.depends_on_tags(&change, stored) {
+                            live(cancel, self.host.vault_tag_credentials()).await?
                         } else {
-                            None
-                        }
+                            TagCredentials::unknown()
+                        };
+                        uses = self.store.added(&change, stored, tagged).into();
                     }
-                    None => None,
-                };
-                match question {
+                }
+                let buttons = write.button_entries().iter().cloned();
+                uses.uses.extend(buttons.map(EntryUse::Button));
+                match check.judge(&uses)? {
                     None => return to_json(write.save(&self.store)?),
                     Some(question) => question,
                 }
@@ -62,6 +62,72 @@ impl Api {
             let ids = question.entries();
             let asked = self.host.check_vault_entries(origin.clone(), ids);
             check.answered(question, live(cancel, asked).await)?;
+        }
+    }
+
+    /// Gives the vault entry `id` exactly the tags `tags`, once the logins that changes for
+    /// sessions are not refused to `origin`. The turn, the answer of the vault and the second
+    /// look are the ones of [`save`](Self::save); the vault is unlocked before the turn that
+    /// writes.
+    pub(super) async fn save_tags(
+        &self,
+        method: &'static str,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+        id: CredentialRef,
+        tags: &[String],
+    ) -> Result<(), ApiError> {
+        let write = || self.host.set_vault_tags(origin.clone(), id, tags.to_vec());
+        let mut check = CredentialCheck::new(method, origin.credential_access());
+        if !check.limits() {
+            return live(cancel, write()).await;
+        }
+        let mut unlocked = false;
+        loop {
+            let question = {
+                let _saving = self.saving_turn(cancel).await?;
+                let tagged = live(cancel, self.host.vault_tag_credentials()).await?;
+                let retagged = self.store.retagged(id, tags, tagged)?;
+                let mut uses = EntryUses::from(retagged.added);
+                if retagged.gains {
+                    uses.uses.insert(0, EntryUse::Tagged(id));
+                }
+                match check.judge(&uses)? {
+                    None if unlocked => return live(cancel, write()).await,
+                    None => Question::Tags,
+                    Some(question) => question,
+                }
+            };
+            let ids = question.entries();
+            live(cancel, self.host.check_vault_entries(origin.clone(), ids)).await?;
+            check.answered(question, Ok(()))?;
+            unlocked = true;
+        }
+    }
+
+    /// Refuses a port forward whose clients sign in with a vault entry `origin` may not use.
+    pub(super) async fn admit_forward(
+        &self,
+        method: &'static str,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+        forward: &PortForwardSpec,
+    ) -> Result<(), ApiError> {
+        let Some(entry) = forward.socks_credential() else {
+            return Ok(());
+        };
+        let uses = EntryUses {
+            uses: vec![EntryUse::Forward(entry)],
+            unknown_tags: false,
+        };
+        match CredentialCheck::new(method, origin.credential_access()).judge(&uses)? {
+            Some(question) => {
+                let asked = self
+                    .host
+                    .check_vault_entries(origin.clone(), question.entries());
+                live(cancel, asked).await
+            }
+            None => Ok(()),
         }
     }
 
@@ -75,6 +141,46 @@ impl Api {
             Box::pin(async move { Ok(self.saving.lock().await) }),
         )
         .await
+    }
+}
+
+/// One way a call puts a vault entry to use.
+#[derive(Debug)]
+enum EntryUse {
+    /// As a login of a session or profile.
+    Login(CredentialUse),
+    /// Typed by a button.
+    Button(ButtonEntry),
+    /// By a new tag, as the login of the sessions with that tag.
+    Tagged(CredentialRef),
+    /// As the login a SOCKS forward asks of its clients.
+    Forward(CredentialRef),
+}
+
+impl EntryUse {
+    fn entry(&self) -> Option<CredentialRef> {
+        match self {
+            Self::Login(login) => login.credential,
+            Self::Button(button) => Some(button.entry),
+            Self::Tagged(id) | Self::Forward(id) => Some(*id),
+        }
+    }
+}
+
+/// What a call newly uses.
+#[derive(Debug, Default)]
+struct EntryUses {
+    uses: Vec<EntryUse>,
+    /// The vault has not named the entry the tags of a session pick.
+    unknown_tags: bool,
+}
+
+impl From<Added> for EntryUses {
+    fn from(added: Added) -> Self {
+        Self {
+            uses: added.uses.into_iter().map(EntryUse::Login).collect(),
+            unknown_tags: added.unknown_tags,
+        }
     }
 }
 
@@ -139,12 +245,15 @@ impl<'a> CredentialCheck<'a> {
 
     /// Refuses the first use in `added` the caller may not make; otherwise what the vault still
     /// has to say, `None` when nothing is open.
-    fn judge(&self, added: &Added) -> Result<Option<Question>, ApiError> {
+    fn judge(&self, added: &EntryUses) -> Result<Option<Question>, ApiError> {
+        if !self.limits() {
+            return Ok(None);
+        }
         for used in &added.uses {
             self.admit(used)?;
         }
         let mut open: Vec<CredentialRef> = Vec::new();
-        for id in added.uses.iter().filter_map(|used| used.credential) {
+        for id in added.uses.iter().filter_map(EntryUse::entry) {
             if !self.allowed.contains(&id) && !open.contains(&id) {
                 open.push(id);
             }
@@ -186,7 +295,28 @@ impl<'a> CredentialCheck<'a> {
         Ok(())
     }
 
-    fn admit(&self, used: &CredentialUse) -> Result<(), ApiError> {
+    fn admit(&self, used: &EntryUse) -> Result<(), ApiError> {
+        let (action, id) = match used {
+            EntryUse::Login(login) => return self.admit_login(login),
+            EntryUse::Button(button) => {
+                let label = PlainText::short(&button.button);
+                (format!("let button `{label}` type"), button.entry)
+            }
+            EntryUse::Tagged(id) => ("make sessions sign in by tag with".to_owned(), *id),
+            EntryUse::Forward(id) => ("check the clients of the forward with".to_owned(), *id),
+        };
+        if self.lists(id) || self.may_assign_any() {
+            return Ok(());
+        }
+        Err(ApiError::denied(format!(
+            "`{}` would {action} vault entry `{}`, which this script may not assign. {}",
+            self.method,
+            id.0,
+            self.advice(true)
+        )))
+    }
+
+    fn admit_login(&self, used: &CredentialUse) -> Result<(), ApiError> {
         let method = self.method;
         let Some(id) = used.credential else {
             if self.may_assign_any() {

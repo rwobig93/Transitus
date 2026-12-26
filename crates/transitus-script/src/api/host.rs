@@ -255,7 +255,8 @@ impl SecretGrant for VaultAccess {
     }
 }
 
-/// The vault entries a caller may make the login of a session or profile it saves. Apart from
+/// The vault entries a caller may make the login of a session or profile it saves, name in a
+/// button text, tag, or make the login of a forward. Apart from
 /// [`VaultAccess`], so a caller that may assign an entry does not gain having it typed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CredentialAccess {

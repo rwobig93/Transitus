@@ -5,8 +5,9 @@
 //! guard are the ones the profile editors use. The protocol kinds are also held to the admin
 //! locks, the connect-through loop check and the cleartext rule.
 
+use transitus_core::button_bar::{ButtonAction, EscapedString};
 use transitus_core::model::{
-    ButtonBar, ColorProfile, FtpProtocolProfile, HighlightProfile, KeepaliveProfile,
+    Button, ButtonBar, ColorProfile, FtpProtocolProfile, HighlightProfile, KeepaliveProfile,
     KeyMappingProfile, LocalShellProtocolProfile, ProfileProtocol, ProtocolProfileId,
     RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile,
     SshConfigProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
@@ -20,7 +21,7 @@ use transitus_core::profiles::{
 use transitus_core::storage::StoredEntity;
 use uuid::Uuid;
 
-use super::{ApiStore, PendingWrite, Stored, missing, valid_name, valid_tags};
+use super::{ApiStore, ButtonEntry, PendingWrite, Stored, missing, valid_name, valid_tags};
 use crate::api::error::{ApiError, ErrorKind};
 use crate::api::model::{Event, NewProfile, Profile, ProfileDeleted, ProfileKind, ProfileSummary};
 use crate::api::validators::ProfileValidators;
@@ -205,10 +206,16 @@ pub(in crate::api) struct ProfileWrite {
     profile: Profile,
     /// Set for the protocol kinds, which can hold logins.
     layer: Option<(ProfileLayer, Stored)>,
+    /// Filled for a button bar.
+    button_entries: Vec<ButtonEntry>,
 }
 
 impl PendingWrite for ProfileWrite {
     type Saved = Profile;
+
+    fn button_entries(&self) -> &[ButtonEntry] {
+        &self.button_entries
+    }
 
     fn reach(&self) -> Option<(ReachChange<'_>, &Stored)> {
         let (layer, stored) = self.layer.as_ref()?;
@@ -443,10 +450,38 @@ impl ApiStore {
             }
             None => None,
         };
+        let profile = profile.wrap();
+        let button_entries = match &profile {
+            Profile::ButtonBar(bar) => self.new_button_entries(bar)?,
+            _ => Vec::new(),
+        };
         Ok(ProfileWrite {
-            profile: profile.wrap(),
+            profile,
             layer,
+            button_entries,
         })
+    }
+
+    /// The vault entries the buttons of `bar` type with a text the stored bar does not have.
+    fn new_button_entries(&self, bar: &ButtonBar) -> Result<Vec<ButtonEntry>, ApiError> {
+        let stored = self.open_profiles::<ButtonBar>()?.store.load(bar.id).ok();
+        let stored: Vec<&EscapedString> = stored
+            .iter()
+            .flat_map(|stored| &stored.buttons)
+            .filter_map(sent_text)
+            .collect();
+        Ok(bar
+            .buttons
+            .iter()
+            .filter_map(|button| Some((button, sent_text(button)?)))
+            .filter(|(_, text)| !stored.contains(text))
+            .flat_map(|(button, text)| {
+                text.credentials().into_iter().map(|entry| ButtonEntry {
+                    button: button.label.clone(),
+                    entry,
+                })
+            })
+            .collect())
     }
 
     /// Saves `profile` as the store's save-time checks allow.
@@ -585,6 +620,14 @@ impl ApiStore {
             .map_err(|err| ApiError::new(ErrorKind::Storage, err.0))?;
         self.announce(Event::ProfileDefaultChanged { kind: P::KIND });
         Ok(())
+    }
+}
+
+/// The text a button types; the arguments of a script hook are taken as they are written.
+fn sent_text(button: &Button) -> Option<&EscapedString> {
+    match &button.action {
+        ButtonAction::SendString(text) => Some(text),
+        ButtonAction::RunScriptHook(_) => None,
     }
 }
 

@@ -7,11 +7,11 @@ use transitus_core::model::{
     AlgorithmChoice, BroadcastGroup, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId,
     CredentialChoice, CredentialRef, Folder, FtpProtocolProfile, GatewayCredential,
     HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, KeyMappingProfile,
-    KeyMappingProfileId, LocalShellProtocolProfile, ProfileChoice, ProfileProtocol,
-    ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile, ScpProtocolProfile,
-    ScriptIdentity, SerialProtocolProfile, Session, SessionId, SftpProtocolProfile,
-    SshConfigProfile, SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile,
-    VncProtocolProfile,
+    KeyMappingProfileId, LocalShellProtocolProfile, PortForwardSpec, ProfileChoice,
+    ProfileProtocol, ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile,
+    ScpProtocolProfile, ScriptIdentity, SerialProtocolProfile, Session, SessionId,
+    SftpProtocolProfile, SshConfigProfile, SshConfigProfileId, SshProtocolProfile,
+    TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::ProfileKind;
 use transitus_core::profiles::protocol::ProtocolDefaults;
@@ -529,6 +529,55 @@ impl Entities {
         visitor.visit::<ButtonBar>()?;
         visitor.visit::<Session>()?;
         visitor.visit::<BroadcastGroup>()
+    }
+
+    /// The items that name a vault entry `counts` picks: sessions, protocol profiles, button bars
+    /// and the proxy of the settings. A field added here belongs in
+    /// [`ImportBundle::without_credential_refs`] too.
+    pub fn naming_credentials(&self, counts: impl Fn(CredentialRef) -> bool) -> HashSet<ItemRef> {
+        let item = |kind, id| ItemRef { kind, id };
+        let mut naming = HashSet::new();
+        for session in &self.sessions {
+            let protocol = &session.protocol;
+            let forwards = protocol.ssh().and_then(|ssh| ssh.options.forwards.as_ref());
+            let named = protocol
+                .credential()
+                .into_iter()
+                .chain(protocol.proxy().and_then(ProxyRef::credential))
+                .chain(protocol.rdp_gateway().and_then(|it| it.credential.id()))
+                .chain(
+                    forwards
+                        .into_iter()
+                        .flatten()
+                        .filter_map(PortForwardSpec::socks_credential),
+                )
+                .any(&counts);
+            if named {
+                naming.insert(item(ItemKind::Session, session.id.0));
+            }
+        }
+        for profile in self.protocol_profiles() {
+            if profile.credentials().into_iter().any(&counts) {
+                naming.insert(item(ItemKind::ProtocolProfile, profile.profile_id().0));
+            }
+        }
+        for bar in &self.button_bars {
+            let named = bar.buttons.iter().any(|button| match &button.action {
+                ButtonAction::SendString(text) => text.credentials().into_iter().any(&counts),
+                ButtonAction::RunScriptHook(_) => false,
+            });
+            if named {
+                naming.insert(item(ItemKind::ButtonBar, bar.id.0));
+            }
+        }
+        let proxy = self
+            .settings
+            .as_ref()
+            .and_then(PortableSettings::credential);
+        if proxy.is_some_and(&counts) {
+            naming.insert(ItemRef::singleton(ItemKind::Settings));
+        }
+        naming
     }
 
     /// Every protocol profile of the bundle, of every kind.

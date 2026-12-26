@@ -85,10 +85,12 @@ pub enum Scope {
     /// signs in with; it never reads or writes a secret, a label or a user name.
     #[serde(rename = "credentials:write")]
     CredentialsWrite,
-    /// Use any vault entry as the login of the sessions and profiles the caller saves. A modifier
-    /// like `tabs:any`: no method needs it, it widens what `sessions:write` and `profiles:write`
-    /// may store (see [`crate::api::CredentialAccess`]). It never reads a secret, and an entry's
-    /// allowed scripts still apply.
+    /// Use any vault entry as the login of the sessions and profiles the caller saves, in the
+    /// button texts it saves, for the tags it sets and as the login of a forward it starts. A
+    /// modifier like `tabs:any`: no method needs it, it widens what `sessions:write`,
+    /// `profiles:write`, `credentials:write` and `tabs:forward` may do (see
+    /// [`crate::api::CredentialAccess`]). It never reads a secret, and an entry's allowed scripts
+    /// still apply.
     #[serde(rename = "credentials:assign")]
     CredentialsAssign,
     /// Read script secrets (`secrets.get`): only those the run's manifest lists under `secrets`

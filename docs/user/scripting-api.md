@@ -37,7 +37,7 @@ The port knock of an SSH, SFTP or SCP session is `options.knock`, a list of step
 
 ## Profiles
 
-`profiles.get` returns a profile in full, and `profiles.create` and `profiles.update` take one: an object with the same `kind` as the call, holding the fields the profile has when stored (see the typings for each kind). `profiles.create` may leave out `id` and `schema_version`: the API gives a new profile its own id and sets the schema version, and whatever a script sends for them is ignored (`update` still takes a full profile); `update` replaces the profile named by its `id` parameter. Reading profiles needs `sessions:read`; creating, changing, deleting and setting defaults need `profiles:write`
+`profiles.get` returns a profile in full, and `profiles.create` and `profiles.update` take one: an object with the same `kind` as the call, holding the fields the profile has when stored (see the typings for each kind). `profiles.create` may leave out `id` and `schema_version`: the API gives a new profile its own id and sets the schema version, and whatever a script sends for them is ignored (`update` still takes a full profile); `update` replaces the profile named by its `id` parameter. Reading profiles needs `sessions:read`; creating, changing, deleting and setting defaults need `profiles:write`. A button bar whose new or changed button text types a vault entry (`{vault:...}` or `{vault-user:...}`) also needs that entry, see [Scripts that assign credentials](scripting-capabilities.md#scripts-that-assign-credentials)
 
 A profile is checked as in the profile editors before it is saved: its name must be unused among the profiles of its kind (ignoring case) and at most 80 characters, keepalive intervals and payloads and key mapping bindings must be within the editor's limits, highlight rules must compile, and an SSH algorithm profile may list only algorithms Transitus supports and legacy ones only when it allows them. A rejected write changes nothing and fails with `invalid_request` naming each problem. A color with a channel outside 0 to 255 or a button with an invalid string is rejected the same way. A highlight rule color (`fg`, `bg`) is an RGB object `{ "r": 255, "g": 0, "b": 0 }`, an ANSI palette color `{ "palette": 9 }` (0 to 15, a higher number is refused naming the rule) or a theme role `{ "role": "danger" }` (`success`, `warning`, `danger` or `info`); palette and role colors follow the tab's color profile and high-contrast palette (API 1.2, see [palette and role colors](highlighting.md#palette-and-role-colors)). A highlight rule may also set `group` (a capture group number, 1 to 32) to color only that group of each match instead of the whole match (see [capture groups](highlighting.md#capture-groups)); 0, a group the pattern does not have and a number above 32 are refused naming the rule. A highlight profile reads back with `schema_version` 1 while it uses only RGB colors and no group, and 2 once it uses a palette or role color or a group
 
@@ -229,7 +229,7 @@ end
 
 ## Tag a vault entry
 
-`vault.set_tags` and `vault.clear_tags` change the tags of a vault entry, the tags that pick the credential of a saved session that has none of its own (see [Credentials applied by tag](vault.md#credentials-applied-by-tag)). They need the `credentials:write` scope, which no other scope includes and nothing grants by default
+`vault.set_tags` and `vault.clear_tags` change the tags of a vault entry, the tags that pick the credential of a saved session that has none of its own (see [Credentials applied by tag](vault.md#credentials-applied-by-tag)). They need the `credentials:write` scope, which no other scope includes and nothing grants by default. The scope alone does not let a script add a tag: it also needs the entry under `vault` in its manifest, or the scope `credentials:assign`, see [Scripts that assign credentials](scripting-capabilities.md#scripts-that-assign-credentials)
 
 | Call | Parameters | Result |
 | --- | --- | --- |
@@ -241,11 +241,11 @@ end
 - Only the tags change. The password or key, the name and the user name stay as they are, and the result never holds them
 - The vault must be unlocked. A locked vault fails with `unavailable`; a run you attend in the window asks you to unlock it first, and a headless run (`transitus-cli run-script` without a window) unlocks it with its [unattended key](vault.md#unattended-unlock)
 
-A tag decides which password or key a tagged session sends when it connects, so give `credentials:write` only to scripts you trust with that choice
+A tag decides which password or key a tagged session sends when it connects, so give `credentials:write` only to scripts you trust with that choice. Taking a tag away can make a session sign in with another entry that has the tag, and then the script needs that entry too. A tag change that leaves a session only the login of its protocol's default profile needs nothing more
 
 ```lua
 -- transitus:capabilities
--- api = ["vault:list", "credentials:write"]
+-- api = ["vault:list", "credentials:write", "credentials:assign"]
 
 local found = transitus.vault.find{ labels = { "netops-ro" } }
 local id = found.matches[1].id
@@ -265,7 +265,7 @@ end
 | `tabs.add_forward` | `tab`, `forward` | The forward that started |
 | `tabs.remove_forward` | `tab`, `id` | Nothing |
 
-`forward` has the shape a session stores a forward in: `kind` is `local`, `remote` or `dynamic`, with `bind_addr`, `bind_port`, `remote_host`, `remote_port` (or `remote_bind_addr`, `remote_bind_port`, `local_host`, `local_port` for a remote forward) and `allow_non_loopback_bind`. A SOCKS forward that asks for a login sets `socks_auth_required` and names the vault password entry with `credential`; a login is never typed into the call. Each forward in the result has an `id`, its `kind`, the `listen` address, the `port` it got (a listen port of 0 is resolved) and its `destination` as `host:port`, null for a SOCKS proxy
+`forward` has the shape a session stores a forward in: `kind` is `local`, `remote` or `dynamic`, with `bind_addr`, `bind_port`, `remote_host`, `remote_port` (or `remote_bind_addr`, `remote_bind_port`, `local_host`, `local_port` for a remote forward) and `allow_non_loopback_bind`. A SOCKS forward that asks for a login sets `socks_auth_required` and names the vault password entry with `credential`; a login is never typed into the call. The script needs that entry under `vault` in its manifest, or the scope `credentials:assign`, see [Scripts that assign credentials](scripting-capabilities.md#scripts-that-assign-credentials). Each forward in the result has an `id`, its `kind`, the `listen` address, the `port` it got (a listen port of 0 is resolved) and its `destination` as `host:port`, null for a SOCKS proxy
 
 - A change applies to the current connection only. It is not saved to the session, and a reconnect starts the saved forwards again under new ids
 - The administrator policy applies as for a saved forward: with port forwarding off or binds beyond loopback forbidden the call fails with `permission_denied` and nothing listens. A session carries at most 32 forwards
@@ -338,10 +338,11 @@ The result tells what the import would do, or did:
 | `locked` | Settings in the file that your administrator manages: they never change |
 | `script_changes` | One `{ script, state }` per script the file holds settings for: `changed`, `same`, or `missing` when the script is not installed here |
 | `credentials_not_imported` | Credentials, credential links and credential sources in the file. A script never imports them, and the references sessions hold to them are cleared. A reference to a login that is not in the file stays, and uses that login when your vault has it |
+| `names_saved_credentials` | How many of the created or replaced sessions, profiles and button bars, and the proxy setting when `apply_settings` changes it, use a login your vault already has. When the vault cannot be listed, every one that names a login counts |
 
 How an apply gets your consent:
 
-- In Transitus every apply shows a dialog, **Import into Transitus?**, that names the file and lists the counts, the items that differ here and, with `apply_settings`, the settings and the scripts whose settings and triggers change. Nothing is written until you choose **Import**. **Cancel** makes the call fail with `cancelled`. Holding `import:write` does not skip the dialog
+- In Transitus every apply shows a dialog, **Import into Transitus?**, that names the file and lists how many items use a login already in your vault, the counts, the items that differ here and, with `apply_settings`, the settings and the scripts whose settings and triggers change. Nothing is written until you choose **Import**. **Cancel** makes the call fail with `cancelled`. Holding `import:write` does not skip the dialog
 - A run nobody can answer (a scheduled run, `--non-interactive` or `--detach`) cannot apply: the call fails with `permission_denied`, and a preview still works
 - A headless `transitus-cli run-script` (`--headless`, `--data-dir`, or no Transitus running) has nobody to ask, so it applies only when you start it with `--allow-import`; without it the call fails with `permission_denied`. With `apply_settings` it is refused while Transitus runs on the same folders, because Transitus would overwrite the imported settings from memory
 

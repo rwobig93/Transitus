@@ -5,7 +5,7 @@ use crate::api::cancel::CancelToken;
 use crate::api::error::ApiError;
 use crate::api::host::{CallOrigin, ScriptSecretAccess};
 use crate::api::model::{
-    ScriptSecretAnswer, ScriptSecretSaved, ScriptSecretValue, VaultMatches, VaultRef,
+    ScriptSecretAnswer, ScriptSecretSaved, ScriptSecretValue, VaultMatches, VaultRef, VaultTags,
 };
 use crate::api::request::Request;
 
@@ -18,6 +18,7 @@ impl Api {
         cancel: &CancelToken,
     ) -> Result<Value, ApiError> {
         let host = self.host.as_ref();
+        let method = request.method();
         match request {
             Request::ListVault(_) => {
                 let ids = live(cancel, host.vault_entries()).await?;
@@ -30,12 +31,16 @@ impl Api {
             }
             Request::SetVaultTags(p) => {
                 let (id, tags) = p.checked()?;
-                to_json(self.set_vault_tags(id, tags, origin, cancel).await?)
+                self.save_tags(method, origin, cancel, id, &tags).await?;
+                to_json(VaultTags { id, tags })
             }
-            Request::ClearVaultTags(p) => to_json(
-                self.set_vault_tags(p.id, Vec::new(), origin, cancel)
-                    .await?,
-            ),
+            Request::ClearVaultTags(p) => {
+                self.save_tags(method, origin, cancel, p.id, &[]).await?;
+                to_json(VaultTags {
+                    id: p.id,
+                    tags: Vec::new(),
+                })
+            }
             Request::GetScriptSecret(p) => {
                 let caller = self.admit_script_secret(origin, &p.name, ScriptSecretAccess::Read)?;
                 let read =

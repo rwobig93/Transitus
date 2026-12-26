@@ -2830,6 +2830,12 @@
           },
           "type": "array"
         },
+        "names_saved_credentials": {
+          "description": "The created or replaced sessions, profiles and button bars, and the proxy setting when\n`apply_settings` changes it, that use a credential already saved in the vault here. While\nthe vault cannot be listed, every such item that names a credential counts.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "script_changes": {
           "description": "The scripts the file holds settings and triggers for; `apply_settings` changes them.",
           "items": {
@@ -2857,7 +2863,8 @@
         "settings_applied",
         "locked",
         "script_changes",
-        "credentials_not_imported"
+        "credentials_not_imported",
+        "names_saved_credentials"
       ],
       "type": "object"
     },
@@ -9397,7 +9404,7 @@
       }
     },
     {
-      "description": "Replaces the tags of a vault entry, the tags that pick the credential of a session that names none. Needs the `credentials:write` scope, which no other scope includes: a tag can make such a session sign in with this entry. The tags follow the rules of the session editor; an empty list is refused, `vault.clear_tags` removes them. Only the tags change: the secret, label and user name stay as they are and never come back. The vault must be unlocked: a locked vault is `unavailable` (an attended run in the app asks to unlock it first, a headless run unlocks with the unattended key), an id no entry has is `not_found`.",
+      "description": "Replaces the tags of a vault entry, the tags that pick the credential of a session that names none. Needs the `credentials:write` scope, which no other scope includes: a tag can make such a session sign in with this entry. The tags follow the rules of the session editor; an empty list is refused, `vault.clear_tags` removes them. A script or a scoped token also needs the entry in its `vault` list or the `credentials:assign` scope to add a tag, and the same for every other entry the change makes a session sign in with; the scripts those entries allow apply too. Only the tags change: the secret, label and user name stay as they are and never come back. The vault must be unlocked: a locked vault is `unavailable` (an attended run in the app asks to unlock it first, a headless run unlocks with the unattended key), an id no entry has is `not_found`.",
       "name": "vault.set_tags",
       "params": {
         "$ref": "#/$defs/SetVaultTagsRequest"
@@ -9407,7 +9414,7 @@
       }
     },
     {
-      "description": "Removes every tag of a vault entry, under the checks of `vault.set_tags` with the `credentials:write` scope.",
+      "description": "Removes every tag of a vault entry, under the checks of `vault.set_tags` with the `credentials:write` scope: an entry that sessions sign in with once the tags are gone has to be allowed.",
       "name": "vault.clear_tags",
       "params": {
         "$ref": "#/$defs/VaultEntryRequest"
@@ -9447,7 +9454,7 @@
       }
     },
     {
-      "description": "Reads an encrypted export file, with the passphrase given as a secret handle, and says what importing it would do; with `mode` `apply` it imports it. Needs the `import:write` scope, for a preview too. A preview (the default) writes nothing. An apply always asks the user to confirm in a Transitus dialog listing the counts, the conflicts and, with `apply_settings`, the settings and script settings it changes; holding the scope does not skip it, an unattended run is refused, and Cancel fails with `cancelled` and writes nothing. A headless `transitus-cli run-script` applies only when started with `--allow-import` and is refused (`permission_denied`) without it. Credentials, credential links and credential sources in the file are never imported; settings an administrator manages never change and are listed in `locked`. The write is all or nothing. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability. Categories left out or empty mean all of them.",
+      "description": "Reads an encrypted export file, with the passphrase given as a secret handle, and says what importing it would do; with `mode` `apply` it imports it. Needs the `import:write` scope, for a preview too. A preview (the default) writes nothing. An apply always asks the user to confirm in a Transitus dialog listing the counts, the conflicts and, with `apply_settings`, the settings and script settings it changes; holding the scope does not skip it, an unattended run is refused, and Cancel fails with `cancelled` and writes nothing. A headless `transitus-cli run-script` applies only when started with `--allow-import` and is refused (`permission_denied`) without it. Credentials, credential links and credential sources in the file are never imported; an item can still name a credential already saved here, which the dialog and `names_saved_credentials` count; settings an administrator manages never change and are listed in `locked`. The write is all or nothing. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability. Categories left out or empty mean all of them.",
       "name": "import.apply",
       "params": {
         "$ref": "#/$defs/ImportApplyRequest"
@@ -9470,7 +9477,7 @@
       }
     },
     {
-      "description": "Starts a port forward on a connected SSH tab and returns it with the port it got. Needs the `tabs:forward` scope. The forward lasts for the tab's current connection only: it is not saved to the session and a reconnect starts the saved forwards again. The administrator policy applies as for a saved forward (forwarding switched off, binds beyond loopback forbidden), at most 32 forwards run per session, and a SOCKS forward with a login reads it from the vault password entry its `credential` names, which must be unlocked. A held tab refuses it with `tab_busy`.",
+      "description": "Starts a port forward on a connected SSH tab and returns it with the port it got. Needs the `tabs:forward` scope. The forward lasts for the tab's current connection only: it is not saved to the session and a reconnect starts the saved forwards again. The administrator policy applies as for a saved forward (forwarding switched off, binds beyond loopback forbidden), at most 32 forwards run per session, and a SOCKS forward with a login reads it from the vault password entry its `credential` names, which must be unlocked; a script or a scoped token needs that entry in its `vault` list or the `credentials:assign` scope, and the scripts the entry allows apply. A held tab refuses it with `tab_busy`.",
       "name": "tabs.add_forward",
       "params": {
         "$ref": "#/$defs/AddForwardRequest"

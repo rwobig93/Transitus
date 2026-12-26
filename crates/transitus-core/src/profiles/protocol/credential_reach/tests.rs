@@ -696,6 +696,30 @@ fn retagging_an_entry_reports_the_logins_its_new_tags_give() {
 }
 
 #[test]
+fn retagging_an_entry_leaves_out_a_default_login_unless_the_session_carries_it_elsewhere() {
+    let default = with_login(Rdp, INHERITED);
+    let plain = tagged(session(Rdp, "a.example", None), &["lab"]);
+    let mut carrying = tagged(session(Rdp, "b.example", None), &["lab"]);
+    set_gateway(
+        &mut carrying,
+        gateway("gw.example", GatewayCredential::SameAsSession),
+    );
+    let cleared = |stored: &Session| {
+        Data::new()
+            .with_session(stored)
+            .with_default(&default)
+            .with_tags(TagCredentials::known(vec![tag_entry(OWN, &["lab"])]))
+            .added(ReachChange::EntryTags(&tag_entry(OWN, &[])))
+    };
+
+    assert!(cleared(&plain).is_empty());
+    assert_eq!(
+        seen(&cleared(&carrying)),
+        [at(INHERITED, "gw.example:443", Checked)]
+    );
+}
+
+#[test]
 fn proxy_gateway_and_socks_logins_are_found_in_sessions_and_profiles() {
     let data = Data::new();
     let mut desktop = session(Rdp, "a.example", None);

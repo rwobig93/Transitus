@@ -142,8 +142,8 @@ impl RiskyGrants {
                 Some("opens port forwards on SSH tabs, which other programs or computers may use")
             }
             Scope::CredentialsAssign => Some(
-                "uses any saved credential for the sessions and profiles it saves, which sends it \
-                 to the hosts it names",
+                "uses any saved credential in the sessions, profiles, buttons, tags and forwards \
+                 it sets up, which can send it to the hosts it names",
             ),
             _ => None,
         }
@@ -705,8 +705,8 @@ mod tests {
             lines,
             [
                 "- uses these API scopes: credentials:assign, tabs:forward",
-                "- uses any saved credential for the sessions and profiles it saves, which sends \
-                 it to the hosts it names",
+                "- uses any saved credential in the sessions, profiles, buttons, tags and \
+                 forwards it sets up, which can send it to the hosts it names",
                 "- opens port forwards on SSH tabs, which other programs or computers may use",
             ]
         );

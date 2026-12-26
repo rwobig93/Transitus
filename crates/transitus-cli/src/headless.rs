@@ -384,8 +384,9 @@ impl Host for HeadlessHost {
         Box::pin(async move {
             headless.admit(&job).await?;
             let import = headless.import;
+            let saved = self.vault_entries().await.ok();
             tokio::task::spawn_blocking(move || {
-                let staged = import.stage(&job)?;
+                let staged = import.stage(&job, saved.as_deref())?;
                 if job.applies() {
                     import.apply(staged).map(|imported| imported.report)
                 } else {

@@ -19,12 +19,13 @@ use std::collections::HashSet;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
+use transitus_core::model::CredentialRef;
 use transitus_core::settings::{self, EffectiveSettings, LockedFields};
 use transitus_import::{
     BoundedFile, ConflictResolution, Entities, ImportBundle, ImportError, ImportPreview,
     ImportReport, ImportTarget, Importer, ItemKind, ItemRef, ItemStatus, NativeImporter,
-    Passphrase, Resolutions, ScriptConfigFolder, ScriptState, SettingsFolder, SourcesFolder,
-    Stores, format,
+    Passphrase, Resolutions, ScriptConfigFolder, ScriptState, SettingKey, SettingsFolder,
+    SourcesFolder, Stores, format,
 };
 use transitus_script::api::ui::PlainText;
 use transitus_script::api::{
@@ -510,6 +511,8 @@ pub struct ScriptImport {
 pub struct StagedImport {
     preview: ImportPreview,
     report: ScriptReport,
+    /// The items that name an entry of the vault here.
+    naming: HashSet<ItemRef>,
     apply_settings: bool,
     conflicts: ImportConflicts,
 }
@@ -558,8 +561,13 @@ impl ScriptImport {
     }
 
     /// Reads and decrypts the file `job` names, leaves out its credentials and the categories the
-    /// job does not include, and checks the rest against the stores. Writes nothing.
-    pub fn stage(&self, job: &ImportJob) -> Result<StagedImport, ApiError> {
+    /// job does not include, and checks the rest against the stores. `saved` are the entries of
+    /// the vault here, `None` when they cannot be listed. Writes nothing.
+    pub fn stage(
+        &self,
+        job: &ImportJob,
+        saved: Option<&[CredentialRef]>,
+    ) -> Result<StagedImport, ApiError> {
         let passphrase = ScriptExport::passphrase(&job.passphrase)?;
         let bytes =
             BoundedFile::read(&job.path, format::MAX_FILE_LEN).map_err(|err| match err {
@@ -578,12 +586,27 @@ impl ScriptImport {
             .map_err(|err| failed(&err))?;
         let withheld = Withheld::of(&mut bundle).count() + bundle.entities.credential_sources.len();
         Self::narrow(&mut bundle, job);
+        let naming = bundle
+            .entities
+            .naming_credentials(|id| saved.is_none_or(|saved| saved.contains(&id)));
         let preview =
             self.with_target(|target| ImportPreview::new(bundle, target).map_err(|e| failed(&e)))?;
-        let report = Self::previewed(&preview, job.conflicts, withheld);
+        let mut report = Self::previewed(&preview, job.conflicts, withheld);
+        let written = preview
+            .items()
+            .iter()
+            .filter(|item| Self::writes(item.status, job.conflicts));
+        let proxy = job.apply_settings
+            && preview
+                .settings_changes()
+                .iter()
+                .any(|change| change.key == SettingKey::Proxy && !change.locked);
+        report.names_saved_credentials =
+            Self::naming_count(&naming, written.map(|item| item.item), proxy);
         Ok(StagedImport {
             preview,
             report,
+            naming,
             apply_settings: job.apply_settings,
             conflicts: job.conflicts,
         })
@@ -594,6 +617,7 @@ impl ScriptImport {
         let StagedImport {
             mut preview,
             report: previewed,
+            naming,
             apply_settings,
             conflicts,
         } = staged;
@@ -623,11 +647,17 @@ impl ScriptImport {
         } else {
             previewed.locked.clone()
         };
+        let names_saved_credentials = Self::naming_count(
+            &naming,
+            written.added.iter().chain(&written.overwritten).copied(),
+            written.settings_applied.contains(&SettingKey::Proxy),
+        );
         Ok(ScriptImported {
             settings_changed: !written.settings_applied.is_empty(),
             profiles_written: Self::writes_profiles(&written),
             report: ScriptReport {
                 applied: true,
+                names_saved_credentials,
                 counts: counts.0,
                 settings_applied: apply_settings && has_settings,
                 locked,
@@ -753,6 +783,31 @@ impl ScriptImport {
         }
     }
 
+    /// Whether an item with `status` is created or replaced.
+    fn writes(status: ItemStatus, conflicts: ImportConflicts) -> bool {
+        match status {
+            ItemStatus::New => true,
+            ItemStatus::Conflict => conflicts == ImportConflicts::Overwrite,
+            ItemStatus::Identical => false,
+        }
+    }
+
+    /// How many of the `written` items, and the settings when the import sets the `proxy`, are in
+    /// `naming`.
+    fn naming_count(
+        naming: &HashSet<ItemRef>,
+        written: impl Iterator<Item = ItemRef>,
+        proxy: bool,
+    ) -> u32 {
+        let settings = proxy.then(|| ItemRef::singleton(ItemKind::Settings));
+        let count = written
+            .filter(|item| item.kind != ItemKind::Settings)
+            .chain(settings)
+            .filter(|item| naming.contains(item))
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+
     /// What `preview` would do with the conflicts settled by `conflicts`.
     fn previewed(
         preview: &ImportPreview,
@@ -805,6 +860,7 @@ impl ScriptImport {
                 })
                 .collect(),
             credentials_not_imported: u32::try_from(withheld).unwrap_or(u32::MAX),
+            names_saved_credentials: 0,
         }
     }
 

@@ -1379,8 +1379,13 @@ impl Host for GuiHost {
         };
         Box::pin(async move {
             if !job.applies() {
-                return Self::off_thread(move || import.stage(&job).map(StagedImport::into_report))
-                    .await;
+                let saved = self.vault_entries().await.ok();
+                return Self::off_thread(move || {
+                    import
+                        .stage(&job, saved.as_deref())
+                        .map(StagedImport::into_report)
+                })
+                .await;
             }
             if !origin.attended() {
                 return Err(ApiError::denied(
@@ -1388,9 +1393,10 @@ impl Host for GuiHost {
                      attends this run; preview it instead",
                 ));
             }
+            let saved = self.vault_entries().await.ok();
             let staged = {
                 let (import, job) = (import.clone(), job.clone());
-                Self::off_thread(move || import.stage(&job)).await?
+                Self::off_thread(move || import.stage(&job, saved.as_deref())).await?
             };
             let question = UiPrompt::Confirm(staged.report().confirmation(&job));
             if self.ui(origin, question).await? != UiAnswer::Confirm(true) {

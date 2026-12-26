@@ -169,13 +169,15 @@ pub struct ImportReport {
     /// Credentials, credential links and credential sources in the file, which a script never
     /// imports; references to them are cleared.
     pub credentials_not_imported: u32,
+    /// The created or replaced sessions, profiles and button bars, and the proxy setting when
+    /// `apply_settings` changes it, that use a credential already saved in the vault here. While
+    /// the vault cannot be listed, every such item that names a credential counts.
+    pub names_saved_credentials: u32,
 }
 
 impl ImportReport {
     /// Names listed in the confirmation before the rest are only counted.
     const LISTED: usize = 10;
-    /// The longest name the confirmation shows, in characters.
-    const NAME_CHARS: usize = 60;
 
     /// The question an attended run's user answers before `job` writes anything: what the file
     /// adds, replaces and keeps, the conflicts, and the settings and scripts it changes.
@@ -186,8 +188,15 @@ impl ImportReport {
         );
         let mut lines = vec![format!(
             "A script asks to import \"{}\" into your saved configuration.",
-            Self::shown(&file)
+            PlainText::short(&file)
         )];
+        // Before the lists, so what a crafted file holds cannot push it out of the dialog.
+        if self.names_saved_credentials > 0 {
+            lines.push(format!(
+                "{} item(s) use a credential already saved in your vault.",
+                self.names_saved_credentials
+            ));
+        }
         for count in &self.counts {
             lines.push(format!(
                 "{}: {} new, {} replaced, {} kept",
@@ -249,24 +258,17 @@ impl ImportReport {
 
     /// The first names, each cut short, and how many more there are.
     fn listed<'a>(mut names: impl Iterator<Item = &'a str>) -> String {
-        let shown: Vec<String> = names.by_ref().take(Self::LISTED).map(Self::shown).collect();
+        let shown: Vec<String> = names
+            .by_ref()
+            .take(Self::LISTED)
+            .map(PlainText::short)
+            .collect();
         let more = names.count();
         let mut text = shown.join(", ");
         if more > 0 {
             text.push_str(&format!(" and {more} more"));
         }
         text
-    }
-
-    /// A name from the file on one line without control characters, cut short.
-    fn shown(name: &str) -> String {
-        let clean = PlainText::clean(name, false);
-        if clean.chars().count() <= Self::NAME_CHARS {
-            return clean;
-        }
-        let mut cut: String = clean.chars().take(Self::NAME_CHARS - 1).collect();
-        cut.push('…');
-        cut
     }
 }
 
@@ -380,6 +382,32 @@ mod tests {
         let message = unasked.message.expect("message");
         assert!(message.contains("Different here, kept as they are"));
         assert!(!message.contains("Settings changed") && !message.contains("inventory.py"));
+    }
+
+    #[test]
+    fn the_import_confirmation_counts_items_naming_saved_credentials() {
+        let message = |report: ImportReport| {
+            report
+                .confirmation(&job(ImportConflicts::Skip, false))
+                .message
+                .expect("message")
+        };
+        let mut naming = report();
+        naming.names_saved_credentials = 3;
+        naming.counts = (0..400)
+            .map(|n| ImportCount {
+                kind: format!("kind {n}"),
+                ..ImportCount::default()
+            })
+            .collect();
+
+        let naming = message(naming);
+
+        assert!(
+            naming.contains("3 item(s) use a credential already saved in your vault."),
+            "{naming}"
+        );
+        assert!(!message(report()).contains("already saved"));
     }
 
     #[test]

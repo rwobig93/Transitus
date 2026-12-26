@@ -4,12 +4,12 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use transitus_core::model::{
-    self as domain, ButtonBar, FolderId, ProfileProtocol, ProtocolConfig, SessionId, Tags,
-    TerminalSettings,
+    self as domain, ButtonBar, CredentialRef, FolderId, ProfileProtocol, ProtocolConfig, SessionId,
+    Tags, TerminalSettings,
 };
-use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::profiles::protocol::chain::{SessionSnapshot, check_connect_through_in};
 use transitus_core::profiles::protocol::credential_reach::{Added, CredentialReach, ReachChange};
+use transitus_core::profiles::protocol::{TagCredentials, TaggedCredential};
 use transitus_core::profiles::{ConnectChange, PolicyBaseline, ProfileLayer, ProtocolProfileSet};
 use transitus_core::settings::ProvidedProfiles;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
@@ -37,9 +37,29 @@ pub(super) struct Stored {
     pub(super) sessions: SessionSnapshot,
 }
 
+/// A vault entry a new button text of a write types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ButtonEntry {
+    pub(super) button: String,
+    pub(super) entry: CredentialRef,
+}
+
+/// What a write of a vault entry's tags changes for the logins sessions use.
+#[derive(Debug)]
+pub(super) struct Retagged {
+    /// The entry gets a tag it does not have, or the tags it has are not known.
+    pub(super) gains: bool,
+    pub(super) added: Added,
+}
+
 /// A write that passed the store's own checks and is not saved yet.
 pub(super) trait PendingWrite {
     type Saved: Serialize;
+
+    /// The entries the texts the write brings to a button bar type.
+    fn button_entries(&self) -> &[ButtonEntry] {
+        &[]
+    }
 
     /// What the write changes for the logins sessions use, and what it was checked against;
     /// `None` when it changes nothing they depend on.
@@ -200,6 +220,32 @@ impl ApiStore {
     ) -> Added {
         let profiles = self.resolving(stored).with_tag_credentials(tagged);
         CredentialReach::added(change, &stored.sessions, &profiles)
+    }
+
+    /// What giving the vault entry `id` exactly the tags `tags` changes for the stored sessions.
+    pub(super) fn retagged(
+        &self,
+        id: CredentialRef,
+        tags: &[String],
+        tagged: TagCredentials,
+    ) -> Result<Retagged, ApiError> {
+        let now = tagged.iter().find(|entry| entry.id == id).cloned();
+        let had = now.as_ref().map_or(&[][..], |entry| &entry.tags);
+        let gains = tags.iter().any(|tag| !had.contains(tag));
+        let entry = TaggedCredential {
+            id,
+            // The label of an entry without tags is not known. The empty one comes before every
+            // other, so no session the entry may sign in to is missed.
+            label: now.map_or_else(|| Some(String::new()), |entry| entry.label),
+            tags: tags.to_vec(),
+        };
+        let stored = self.stored();
+        let change = ReachChange::EntryTags(&entry);
+        Self::check_unread(&change, &stored)?;
+        Ok(Retagged {
+            gains,
+            added: self.added(&change, &stored, tagged),
+        })
     }
 
     /// Whether [`added`](Self::added) needs the credentials tags pick to judge `change`.

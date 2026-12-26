@@ -90,7 +90,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | `tabs:exec` | Run commands on terminal tabs and read what they print (`tabs.run_command`); not part of `tabs:write` |
 | `vault:list` | List vault entry ids (never secrets) |
 | `credentials:write` | Set and clear the tags of vault entries (`vault.set_tags`, `vault.clear_tags`), which pick the credential of a session that has none; never a password, key, name or user name |
-| `credentials:assign` | Lets `sessions:write` and `profiles:write` use any vault entry as a login; no call needs it on its own, it reads no secret, and the scripts an entry allows still apply |
+| `credentials:assign` | Lets `sessions:write`, `profiles:write`, `credentials:write` and `tabs:forward` use any vault entry in the sessions, profiles, buttons, tags and forwards they set up; no call needs it on its own, it reads no secret, and the scripts an entry allows still apply |
 | `export:write` | Write an encrypted export file of the saved configuration, without credentials (`export.write`) |
 | `import:write` | Preview an export file and import it once you confirm (`import.apply`); never its credentials |
 | `tabs:forward` | List, start and stop the port forwards of a connected SSH tab (`tabs.forwards`, `tabs.add_forward`, `tabs.remove_forward`); opens listeners, so it is not part of `tabs:write` |

@@ -122,9 +122,9 @@ pub fn scripts_scope_hint(scope: transitus_script::rpc::Scope) -> Option<&'stati
         Scope::TabsLocal => Some("can run commands in local shells on this computer"),
         Scope::TabsForward => Some("can open port forwards other programs or computers may use"),
         Scope::CredentialsWrite => Some("can change which credential tagged sessions sign in with"),
-        Scope::CredentialsAssign => {
-            Some("can use any saved credential for the sessions and profiles it saves")
-        }
+        Scope::CredentialsAssign => Some(
+            "can use any saved credential in the sessions, profiles, buttons, tags and forwards it sets up",
+        ),
         _ => None,
     }
 }

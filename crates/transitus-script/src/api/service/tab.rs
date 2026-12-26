@@ -17,6 +17,7 @@ impl Api {
         cancel: &CancelToken,
     ) -> Result<Value, ApiError> {
         let host = self.host.as_ref();
+        let method = request.method();
         match request {
             Request::ListTabs(_) => to_json(live(cancel, host.tabs()).await?),
             Request::Disconnect(p) => to_json(live(cancel, host.disconnect(p.tab)).await?),
@@ -25,6 +26,8 @@ impl Api {
                 p.forward
                     .validate()
                     .map_err(|err| ApiError::invalid(err.to_string()))?;
+                self.admit_forward(method, origin, cancel, &p.forward)
+                    .await?;
                 to_json(live(cancel, host.add_forward(p.tab, p.forward)).await?)
             }
             Request::RemoveForward(p) => {

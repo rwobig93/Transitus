@@ -45,6 +45,9 @@ const MAX_FIELD_NAME: usize = 64;
 pub struct PlainText;
 
 impl PlainText {
+    /// The longest name [`Self::short`] leaves whole, in characters.
+    const NAME_CHARS: usize = 60;
+
     /// Strips C0 and C1 control characters and bidi controls; keeps `\n` and `\t` only when
     /// `multiline`.
     pub fn clean(text: &str, multiline: bool) -> String {
@@ -54,6 +57,17 @@ impl PlainText {
                 c => !c.is_control() && !Self::is_bidi_control(c),
             })
             .collect()
+    }
+
+    /// A name on one line without control characters, cut short.
+    pub fn short(name: &str) -> String {
+        let clean = Self::clean(name, false);
+        if clean.chars().count() <= Self::NAME_CHARS {
+            return clean;
+        }
+        let mut cut: String = clean.chars().take(Self::NAME_CHARS - 1).collect();
+        cut.push('…');
+        cut
     }
 
     /// Refuses `text` longer than `max` characters; `what` names it in the message.

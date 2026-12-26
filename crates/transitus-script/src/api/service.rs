@@ -21,7 +21,7 @@ use super::host::{
     CallOrigin, Host, HostFuture, RunKey, ScriptSecretAccess, SecretGrant, TabAccess,
 };
 use super::import::{ImportApplyRequest, ImportJob, ImportReport};
-use super::model::{CommandOutput, TabId, VaultRef, VaultTags, WaitMatch};
+use super::model::{CommandOutput, TabId, VaultRef, WaitMatch};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
 use super::report::{RunProgress, RunResult, RunUpdate};
@@ -50,7 +50,8 @@ pub struct Api {
     secrets: Arc<RunSecrets>,
     /// The admin policy forbids scripts to use script secrets; switched while the API serves.
     script_secrets_forbidden: AtomicBool,
-    /// Held while a session or profile write is checked and saved ([`Self::save`]).
+    /// Held while a session, profile or vault tag write is checked and saved ([`Self::save`],
+    /// [`Self::save_tags`]).
     saving: tokio::sync::Mutex<()>,
 }
 
@@ -590,20 +591,6 @@ impl Api {
             conflicts: request.conflicts,
         };
         live(cancel, self.host.import_apply(origin.clone(), job)).await
-    }
-
-    /// `vault.set_tags` and `vault.clear_tags` (empty `tags`): the result echoes the tags the
-    /// host stored, which are the checked ones, and nothing else of the entry.
-    async fn set_vault_tags(
-        &self,
-        id: CredentialRef,
-        tags: Vec<String>,
-        origin: &CallOrigin,
-        cancel: &CancelToken,
-    ) -> Result<VaultTags, ApiError> {
-        let write = self.host.set_vault_tags(origin.clone(), id, tags.clone());
-        live(cancel, write).await?;
-        Ok(VaultTags { id, tags })
     }
 
     /// `tabs.run_command`: a `secret_input` handle is resolved for the caller's run first (the

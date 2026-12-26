@@ -829,9 +829,16 @@ impl Lang {
         assert!(fixture.script_secret_calls().is_empty());
 
         for (method, params, scope) in &cases {
+            let export = export_grant();
+            let mut extra = vec![SECRETS_LINE, &export];
+            // Adding a tag needs the entry too.
+            let entry = format!("vault = [{}]", params["id"]);
+            if *method == "vault.set_tags" {
+                extra.push(&entry);
+            }
             let source = format!(
                 "{}{}",
-                self.manifest(&[*scope], &[SECRETS_LINE, &export_grant()]),
+                self.manifest(&[*scope], &extra),
                 (self.call)(method, params)
             );
             if let Err(err) = (self.run)(&fixture, &source) {

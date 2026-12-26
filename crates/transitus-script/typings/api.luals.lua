@@ -2229,7 +2229,7 @@
 ---@field data? string # Sent after connecting, before the sending side is closed.
 ---@field host string # With `port`, an endpoint listed in the manifest's `network`.
 ---@field port integer
----@field timeout_ms integer # Bounded by the run's own time limit.
+---@field timeout_ms integer # For the name lookup, the connect, the send and the reply together; bounded by the run's own time limit.
 
 --- A program to run and its arguments.
 ---@class ExecParams

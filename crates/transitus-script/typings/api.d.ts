@@ -2301,7 +2301,7 @@ export interface ExchangeParams {
 	/** With `port`, an endpoint listed in the manifest's `network`. */
 	host: string;
 	port: number;
-	/** Bounded by the run's own time limit. */
+	/** For the name lookup, the connect, the send and the reply together; bounded by the run's own time limit. */
 	timeout_ms: number;
 }
 

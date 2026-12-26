@@ -4,9 +4,9 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,8 @@ pub const MAX_TRANSFER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 10_000;
 /// How often a blocking operation looks at the cancel token and the clock.
 const POLL: Duration = Duration::from_millis(20);
+/// The most bytes one step of a send hands to the system.
+const SEND_CHUNK: usize = 64 * 1024;
 
 /// The file or folder an operation works on.
 #[derive(Deserialize, JsonSchema)]
@@ -73,14 +75,173 @@ pub(crate) struct ExchangeParams {
     /// Sent after connecting, before the sending side is closed.
     #[serde(default)]
     data: String,
-    /// Bounded by the run's own time limit.
+    /// For the name lookup, the connect, the send and the reply together; bounded by the run's own
+    /// time limit.
     timeout_ms: u64,
+}
+
+/// The blocking steps that open a connection.
+trait Network: Send + Sync {
+    fn lookup(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>>;
+
+    fn connect(&self, address: &SocketAddr, timeout: Duration) -> io::Result<TcpStream>;
+}
+
+struct SystemNetwork;
+
+impl Network for SystemNetwork {
+    fn lookup(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        Ok((host, port).to_socket_addrs()?.collect())
+    }
+
+    fn connect(&self, address: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+        TcpStream::connect_timeout(address, timeout)
+    }
+}
+
+/// One exchange with an endpoint: what may end it early, and its error texts.
+struct Exchange<'a> {
+    budget: &'a Budget,
+    deadline: Instant,
+    host: &'a str,
+    port: u16,
+}
+
+impl Exchange<'_> {
+    /// Fails once the run is stopped or the deadline has passed. Every step asks this at least
+    /// every [`POLL`]; `missed` is what the endpoint did not do.
+    fn check(&self, missed: &str) -> Result<(), ApiError> {
+        self.budget.check().map_err(stopped)?;
+        if Instant::now() >= self.deadline {
+            return Err(self.late(missed));
+        }
+        Ok(())
+    }
+
+    fn late(&self, missed: &str) -> ApiError {
+        ApiError::new(
+            ErrorKind::Timeout,
+            format!("{}:{} did not {missed} in time", self.host, self.port),
+        )
+    }
+
+    fn unreachable(&self, err: io::Error) -> ApiError {
+        ApiError::new(
+            ErrorKind::Unavailable,
+            format!("{}:{} could not be reached: {err}", self.host, self.port),
+        )
+    }
+
+    /// Connects to the first address of the endpoint that answers. The lookup and the connect
+    /// block, so they run on a thread this only waits for: neither can be interrupted, and after
+    /// a stop the thread ends by itself once the lookup returns or the connect runs into the
+    /// deadline, and closes a stream that comes too late.
+    fn connect(&self, network: Arc<dyn Network>) -> Result<TcpStream, ApiError> {
+        const MISSED: &str = "answer";
+        let (tx, rx) = mpsc::channel();
+        let (host, port) = (self.host.to_owned(), self.port);
+        let (budget, deadline) = (self.budget.clone(), self.deadline);
+        thread::spawn(move || {
+            let _ = tx.send(Self::dial(&*network, &host, port, &budget, deadline));
+        });
+        loop {
+            self.check(MISSED)?;
+            match rx.recv_timeout(POLL) {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err(err)) => {
+                    self.check(MISSED)?;
+                    return Err(if err.kind() == io::ErrorKind::TimedOut {
+                        self.late(MISSED)
+                    } else {
+                        self.unreachable(err)
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(self.unreachable(io::ErrorKind::Other.into()));
+                }
+            }
+        }
+    }
+
+    /// Tries every address of `host` in order until `deadline`; the error is the last one's.
+    fn dial(
+        network: &dyn Network,
+        host: &str,
+        port: u16,
+        budget: &Budget,
+        deadline: Instant,
+    ) -> io::Result<TcpStream> {
+        let mut last = io::Error::from(io::ErrorKind::NotFound);
+        for address in network.lookup(host, port)? {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || budget.check().is_err() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match network.connect(&address, left) {
+                Ok(stream) => return Ok(stream),
+                Err(err) => last = err,
+            }
+        }
+        Err(last)
+    }
+
+    /// Sends all of `data`. The socket does not block meanwhile: a blocking send that runs into
+    /// a timeout does not say on every system how much of its data was taken.
+    fn send(&self, stream: &mut TcpStream, data: &[u8]) -> Result<(), ApiError> {
+        stream.set_nonblocking(true).map_err(io_error)?;
+        let mut rest = data;
+        while !rest.is_empty() {
+            self.check("take the data")?;
+            match stream.write(&rest[..rest.len().min(SEND_CHUNK)]) {
+                Ok(0) => return Err(self.unreachable(io::ErrorKind::WriteZero.into())),
+                Ok(sent) => rest = &rest[sent..],
+                Err(err) if waits(&err) => thread::sleep(POLL),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(self.unreachable(err)),
+            }
+        }
+        stream.set_nonblocking(false).map_err(io_error)
+    }
+
+    /// Everything the peer sends until it closes, as long as that is not too much.
+    fn receive(&self, stream: &mut TcpStream) -> Result<Vec<u8>, ApiError> {
+        stream.set_read_timeout(Some(POLL)).map_err(io_error)?;
+        let mut reply = Vec::new();
+        let mut buffer = [0_u8; 8192];
+        loop {
+            self.check("finish replying")?;
+            match stream.read(&mut buffer) {
+                Ok(0) => return Ok(reply),
+                Ok(read) => {
+                    reply.extend_from_slice(&buffer[..read]);
+                    if reply.len() > MAX_TRANSFER_BYTES {
+                        return Err(ApiError::new(
+                            ErrorKind::ResourceLimit,
+                            format!("the reply is larger than {MAX_TRANSFER_BYTES} bytes"),
+                        ));
+                    }
+                }
+                Err(err) if waits(&err) => {}
+                Err(err) => return Err(self.unreachable(err)),
+            }
+        }
+    }
+}
+
+/// Whether a socket step only has to be tried again later.
+fn waits(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
 }
 
 /// The gated operations of one run.
 pub struct System<'a> {
     capabilities: &'a Capabilities,
     budget: &'a Budget,
+    network: Arc<dyn Network>,
 }
 
 impl<'a> System<'a> {
@@ -97,6 +258,7 @@ impl<'a> System<'a> {
         Self {
             capabilities,
             budget,
+            network: Arc::new(SystemNetwork),
         }
     }
 
@@ -243,56 +405,18 @@ impl<'a> System<'a> {
         if timeout.is_zero() {
             return Err(ApiError::invalid("timeout_ms must be at least 1"));
         }
-        let deadline = Instant::now() + timeout.min(self.budget.remaining());
-        let unreachable = |err: io::Error| {
-            ApiError::new(
-                ErrorKind::Unavailable,
-                format!("{host}:{port} could not be reached: {err}"),
-            )
+        let exchange = Exchange {
+            budget: self.budget,
+            deadline: Instant::now() + timeout.min(self.budget.remaining()),
+            host,
+            port,
         };
-        let address = (host, port)
-            .to_socket_addrs()
-            .map_err(unreachable)?
-            .next()
-            .ok_or_else(|| unreachable(io::ErrorKind::NotFound.into()))?;
-        let left = deadline.saturating_duration_since(Instant::now());
-        let mut stream =
-            TcpStream::connect_timeout(&address, left.max(POLL)).map_err(unreachable)?;
+        let mut stream = exchange.connect(self.network.clone())?;
+        exchange.send(&mut stream, data)?;
         stream
-            .set_write_timeout(Some(left.max(POLL)))
-            .map_err(io_error)?;
-        stream.write_all(data).map_err(unreachable)?;
-        stream.shutdown(Shutdown::Write).map_err(unreachable)?;
-        stream.set_read_timeout(Some(POLL)).map_err(io_error)?;
-        let mut reply = Vec::new();
-        let mut buffer = [0_u8; 8192];
-        loop {
-            self.budget.check().map_err(stopped)?;
-            if Instant::now() >= deadline {
-                return Err(ApiError::new(
-                    ErrorKind::Timeout,
-                    format!("{host}:{port} did not finish replying in time"),
-                ));
-            }
-            match stream.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => {
-                    reply.extend_from_slice(&buffer[..read]);
-                    if reply.len() > MAX_TRANSFER_BYTES {
-                        return Err(ApiError::new(
-                            ErrorKind::ResourceLimit,
-                            format!("the reply is larger than {MAX_TRANSFER_BYTES} bytes"),
-                        ));
-                    }
-                }
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) => {}
-                Err(err) => return Err(unreachable(err)),
-            }
-        }
+            .shutdown(Shutdown::Write)
+            .map_err(|err| exchange.unreachable(err))?;
+        let reply = exchange.receive(&mut stream)?;
         Ok(String::from_utf8_lossy(&reply).into_owned())
     }
 }
@@ -344,6 +468,8 @@ fn drain(
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::json;
 
@@ -440,6 +566,232 @@ mod tests {
         assert_eq!(other.kind, ErrorKind::PermissionDenied);
         assert_eq!(reply, json!("echo ping"));
         server.join().expect("server");
+    }
+
+    /// How long a test waits for something that should happen at once.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    type Lookup = dyn Fn() -> io::Result<Vec<SocketAddr>> + Send + Sync;
+    type Connect = dyn Fn(&SocketAddr, Duration) -> io::Result<TcpStream> + Send + Sync;
+
+    struct FakeNetwork {
+        lookup: Box<Lookup>,
+        connect: Box<Connect>,
+    }
+
+    impl Network for FakeNetwork {
+        fn lookup(&self, _: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
+            (self.lookup)()
+        }
+
+        fn connect(&self, address: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+            (self.connect)(address, timeout)
+        }
+    }
+
+    /// A step of a fake network that says it was reached, then waits until the test lets go.
+    fn stuck() -> (
+        impl Fn() + Send + Sync,
+        mpsc::Receiver<()>,
+        mpsc::Sender<()>,
+    ) {
+        let (reached, was_reached) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let step = move || {
+            reached.send(()).expect("the test listens");
+            let _ = released.lock().expect("lock").recv();
+        };
+        (step, was_reached, release)
+    }
+
+    fn addresses(ports: &[u16]) -> Vec<SocketAddr> {
+        ports
+            .iter()
+            .map(|port| SocketAddr::from(([127, 0, 0, 1], *port)))
+            .collect()
+    }
+
+    /// Exchanges `data` with `host.test:7` over `network` on a thread of its own, which sends the
+    /// result.
+    fn exchange_over(
+        network: impl Network + 'static,
+        cancel: CancelToken,
+        data: Vec<u8>,
+        timeout: Duration,
+    ) -> mpsc::Receiver<Result<String, ApiError>> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let manifest = Manifest {
+                network: vec!["host.test:7".into()],
+                ..Manifest::default()
+            };
+            let caps = granted(&manifest, std::path::Path::new("."));
+            let budget = Budget::start(Limits::default(), cancel);
+            let system = System {
+                network: Arc::new(network),
+                ..System::new(&caps, &budget)
+            };
+            let _ = tx.send(system.exchange("host.test", 7, &data, timeout));
+        });
+        rx
+    }
+
+    #[test]
+    fn a_cancel_ends_a_connect_that_never_answers() {
+        let (step, reached, release) = stuck();
+        let cancel = CancelToken::new();
+        let network = FakeNetwork {
+            lookup: Box::new(|| Ok(addresses(&[7]))),
+            connect: Box::new(move |_, _| {
+                step();
+                Err(io::ErrorKind::TimedOut.into())
+            }),
+        };
+
+        let result = exchange_over(network, cancel.clone(), Vec::new(), PATIENCE * 10);
+        reached.recv_timeout(PATIENCE).expect("connecting");
+        cancel.cancel();
+        let err = result
+            .recv_timeout(PATIENCE)
+            .expect("returns while the connect still waits")
+            .expect_err("cancelled");
+
+        assert_eq!(err.kind, ErrorKind::Cancelled, "{err}");
+        drop(release);
+    }
+
+    #[test]
+    fn a_lookup_longer_than_the_timeout_reports_a_timeout() {
+        let (step, _reached, release) = stuck();
+        let connects = Arc::new(AtomicUsize::new(0));
+        let connected = connects.clone();
+        let (ended, has_ended) = mpsc::channel::<()>();
+        let network = FakeNetwork {
+            lookup: Box::new(move || {
+                step();
+                Ok(addresses(&[7]))
+            }),
+            connect: Box::new(move |_, _| {
+                let _open = &ended;
+                connected.fetch_add(1, Ordering::SeqCst);
+                Err(io::ErrorKind::ConnectionRefused.into())
+            }),
+        };
+
+        let err = exchange_over(network, CancelToken::new(), Vec::new(), POLL)
+            .recv_timeout(PATIENCE)
+            .expect("returns while the lookup still waits")
+            .expect_err("too late");
+        drop(release);
+
+        assert_eq!(err.kind, ErrorKind::Timeout, "{err}");
+        assert_eq!(err.message, "host.test:7 did not answer in time");
+        let end = has_ended.recv_timeout(PATIENCE);
+        assert_eq!(end, Err(mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(
+            connects.load(Ordering::SeqCst),
+            0,
+            "nothing is dialled late"
+        );
+    }
+
+    #[test]
+    fn the_second_address_is_tried_when_the_first_refuses() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            socket.write_all(b"second").expect("write");
+        });
+        let refusing = |ports: Vec<u16>, refused: u16| FakeNetwork {
+            lookup: Box::new(move || Ok(addresses(&ports))),
+            connect: Box::new(move |address, timeout| {
+                if address.port() == refused {
+                    return Err(io::ErrorKind::ConnectionRefused.into());
+                }
+                TcpStream::connect_timeout(address, timeout)
+            }),
+        };
+        let run = |network| {
+            exchange_over(network, CancelToken::new(), Vec::new(), PATIENCE)
+                .recv_timeout(PATIENCE * 2)
+                .expect("ends")
+        };
+
+        let reply = run(refusing(vec![7, port], 7));
+        let refused = run(refusing(vec![7], 7)).expect_err("refused");
+
+        assert_eq!(reply.expect("the second address"), "second");
+        assert_eq!(refused.kind, ErrorKind::Unavailable, "{refused}");
+        server.join().expect("server");
+    }
+
+    /// More than the buffers of both sockets hold.
+    fn large_payload() -> Vec<u8> {
+        (0..32 * 1024 * 1024_u32).map(|n| (n % 251) as u8).collect()
+    }
+
+    fn network_to(port: u16) -> FakeNetwork {
+        FakeNetwork {
+            lookup: Box::new(move || Ok(addresses(&[port]))),
+            connect: Box::new(TcpStream::connect_timeout),
+        }
+    }
+
+    #[test]
+    fn a_cancel_ends_a_send_the_peer_does_not_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let cancel = CancelToken::new();
+
+        let result = exchange_over(
+            network_to(port),
+            cancel.clone(),
+            large_payload(),
+            PATIENCE * 10,
+        );
+        let (_unread, _) = listener.accept().expect("accept");
+        cancel.cancel();
+        let err = result
+            .recv_timeout(PATIENCE)
+            .expect("returns while the peer does not read")
+            .expect_err("cancelled");
+
+        assert_eq!(err.kind, ErrorKind::Cancelled, "{err}");
+    }
+
+    #[test]
+    fn a_large_payload_arrives_complete_over_a_slow_reader() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            let mut received = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match socket.read(&mut buffer).expect("read") {
+                    0 => break,
+                    read => received.extend_from_slice(&buffer[..read]),
+                }
+            }
+            socket.write_all(b"done").expect("write");
+            received
+        });
+
+        let reply = exchange_over(
+            network_to(port),
+            CancelToken::new(),
+            large_payload(),
+            PATIENCE * 2,
+        )
+        .recv_timeout(PATIENCE * 3)
+        .expect("ends")
+        .expect("exchange");
+
+        assert_eq!(reply, "done");
+        let received = server.join().expect("server");
+        assert!(received == large_payload(), "{} bytes", received.len());
     }
 
     #[test]

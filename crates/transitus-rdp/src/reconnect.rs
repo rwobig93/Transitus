@@ -173,8 +173,6 @@ const SIGN_IN_PROOF: Duration = Duration::from_secs(60);
 pub struct Reconnector {
     connect: ConnectAttempts,
     ladder: ReconnectLadder,
-    /// The one extra attempt after a licence exchange error has been used.
-    licensing_retried: bool,
     /// The one reconnect after a graphics pipeline failure has been used.
     pipeline_retried: bool,
     established: bool,
@@ -189,7 +187,6 @@ impl Reconnector {
         Self {
             ladder: ReconnectLadder::new(Self::policy(&connect), &connect),
             connect,
-            licensing_retried: false,
             pipeline_retried: false,
             established: false,
             sends_password: false,
@@ -256,19 +253,12 @@ impl Reconnector {
         if self.established {
             return self.on_failure(error);
         }
-        let licensing = matches!(error, RdpError::Licensing(_));
-        if licensing && self.licensing_retried {
-            return Next::GiveUp;
-        }
-        match self.ladder.failed(error.is_connect_retryable()) {
-            LadderStep::Connect { attempt, delay } => {
-                self.licensing_retried |= licensing;
-                Next::Again {
-                    attempt,
-                    of: self.connect_attempts(),
-                    delay,
-                }
-            }
+        match self.ladder.failed(error.is_transient()) {
+            LadderStep::Connect { attempt, delay } => Next::Again {
+                attempt,
+                of: self.connect_attempts(),
+                delay,
+            },
             _ => Next::GiveUp,
         }
     }
@@ -563,30 +553,9 @@ mod tests {
     }
 
     #[test]
-    fn a_licence_exchange_error_is_attempted_again_once_on_a_first_connect_only() {
-        let licensing = || RdpError::Licensing("decode during LicenseExchangeState::x".into());
-        let mut r = attempts(5);
-        assert!(matches!(
-            r.on_connect_failure(&licensing()),
-            Next::Again { attempt: 2, .. }
-        ));
-        assert_eq!(r.on_connect_failure(&licensing()), Next::GiveUp, "once");
-        assert!(
-            matches!(
-                r.on_connect_failure(&lost()),
-                Next::Again { attempt: 3, .. }
-            ),
-            "network trouble keeps its own attempts"
-        );
-        assert_eq!(
-            attempts(1).on_connect_failure(&licensing()),
-            Next::GiveUp,
-            "the attempt budget still bounds it"
-        );
-
-        let mut up = attempts(5);
-        up.connected(Duration::ZERO);
-        assert_eq!(up.on_failure(&licensing()), Next::GiveUp);
+    fn a_licence_exchange_error_is_not_attempted_again() {
+        let licensing = RdpError::Licensing("decode during LicenseExchangeState::x".into());
+        assert_eq!(attempts(5).on_connect_failure(&licensing), Next::GiveUp);
     }
 
     #[test]

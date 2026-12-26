@@ -114,20 +114,14 @@ pub enum RdpError {
 }
 
 impl RdpError {
-    /// Whether an established session that ended with this error may be reconnected
-    /// automatically: network trouble only, never a trust, security or authentication failure.
+    /// Whether a connect attempt or an established session that ended with this error may be
+    /// tried again automatically: network trouble only, never a trust, security or authentication
+    /// failure.
     pub fn is_transient(&self) -> bool {
         matches!(
             self,
             Self::Connect { .. } | Self::ConnectTimedOut(_) | Self::Io(_)
         )
-    }
-
-    /// Whether a first connect that ended with this error is worth one more attempt: network
-    /// trouble, or a licence exchange that went wrong once ([`Self::Licensing`], which is
-    /// intermittent on some servers).
-    pub fn is_connect_retryable(&self) -> bool {
-        self.is_transient() || matches!(self, Self::Licensing(_))
     }
 
     /// The kind of I/O error behind a failure to open the connection, when there is one.
@@ -461,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn a_licence_exchange_decode_error_is_a_plain_message_and_retried_on_connect_only() {
+    fn a_licence_exchange_decode_error_is_a_plain_message_and_never_retried() {
         let reported = ConnectorError::new(
             "decode during LicenseExchangeState::PlatformChallenge",
             ConnectorErrorKind::Custom,
@@ -482,14 +476,12 @@ mod tests {
             "the server sent an unexpected response during licensing"
         );
         assert_eq!(error.kind(), ErrorKind::Protocol);
-        assert!(error.is_connect_retryable());
-        assert!(!error.is_transient(), "a live session is not reconnected");
+        assert!(!error.is_transient());
         // A cause that is an I/O error is still a lost connection.
         assert!(matches!(
             RdpError::from_connector(&reported),
             RdpError::Io(_)
         ));
-        assert!(!RdpError::Protocol("bad PDU".into()).is_connect_retryable());
     }
 
     #[test]
@@ -574,7 +566,6 @@ mod tests {
                 "{kind:?}: {error}"
             );
             assert_eq!(error.kind(), ErrorKind::Auth);
-            assert!(!error.is_connect_retryable(), "{kind:?}");
             assert!(!error.is_transient(), "{kind:?}");
 
             let lost = RdpError::from_finalize(&closed(kind), false);
@@ -582,7 +573,7 @@ mod tests {
                 matches!(lost, RdpError::Io(_)),
                 "{kind:?} without a password"
             );
-            assert!(lost.is_connect_retryable());
+            assert!(lost.is_transient());
         }
         let timed_out = RdpError::from_finalize(&closed(io::ErrorKind::TimedOut), true);
         assert!(

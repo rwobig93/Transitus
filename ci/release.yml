@@ -9,11 +9,12 @@
 #   tag-release    pushes annotated tag v<version> with RELEASE_TOKEN, or logs a no-op
 #
 # Protected vX.Y.Z tag pipeline (the tag push above, or a Maintainer's manual tag):
+#   release-notes     xtask release-notes (this tag only, build stage) -> release-notes.md (the
+#                     release pages), release-notes.txt and release-notes.app.md (the signed
+#                     notes; the app embeds release-notes.app.md)
 #   package:windows:release,  ci/package.yml, the same scripts every merge request ran (build
 #   package:linux:release     stage); each builds its OS's packages from one release build
 #   release-sbom      scripts/release/generate-sbom.sh -> transitus-<version>.cdx.json in the dist dir
-#   release-notes     xtask release-notes (this tag only) -> release-notes.md (the release pages),
-#                     release-notes.txt and release-notes.app.md (the signed notes)
 #   merge-sha256sums  xtask release-manifest -> canonical SHA256SUMS + release-manifest.json,
 #                     with release-notes.txt embedded as `release_notes` and release-notes.app.md
 #                     as `release_notes_markdown` (so both are signed too)
@@ -177,7 +178,8 @@ release-notes:
   extends:
     - .linux_release_job
     - .rules_release_tag
-  stage: release
+  # Before packaging: the app embeds release-notes.app.md (ci/package.yml).
+  stage: build
   needs: []
   variables:
     # Needs the previous v* tag and every commit since it.

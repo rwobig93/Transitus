@@ -2041,3 +2041,9 @@ fn page_keys_scroll_the_installed_changelog() {
     shown.run(Box::new(scroll.operation(Id::new(ids::NOTES_SCROLL))));
     assert!(scrolled(&mut shown) > 0.0);
 }
+
+#[test]
+fn embedded_notes_are_empty_or_parse_as_markdown() {
+    let notes = Updates::default().installed_notes;
+    assert!(notes.is_empty() || Notes::markdown(&notes).is_some());
+}

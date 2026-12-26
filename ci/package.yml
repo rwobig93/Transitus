@@ -67,7 +67,8 @@
 
 .package_job:
   stage: build
-  # Nothing to wait for: the packages build from the commit alone.
+  # Nothing to wait for: the packages build from the commit alone (the tag jobs add the release
+  # notes they embed).
   needs: []
   interruptible: true
 
@@ -95,6 +96,12 @@
   timeout: 50m
   script:
     - .\scripts\xtask.ps1 release-guard --secrets-only
+    - |
+      # The release notes the app embeds. A merge request embeds the sample, so embedding and
+      # its check run before a tag; the other tags have no release-notes job.
+      $notes = if (-not $env:CI_COMMIT_TAG) { 'packaging/release-notes.sample.md' }
+        elseif ($env:CI_COMMIT_TAG -match '^v\d+\.\d+\.\d+$') { 'target/release/release-notes.app.md' }
+      if ($notes -and (Test-Path $notes)) { $env:TRANSITUS_RELEASE_NOTES_FILE = (Resolve-Path $notes).Path }
     - .\scripts\xtask.ps1 package msi
     - .\scripts\xtask.ps1 package zip
     - |
@@ -119,6 +126,11 @@ package:windows:release:
   extends:
     - .package_windows
     - .package_release
+  needs:
+    # Its app file is embedded. The job exists only for vX.Y.Z tags.
+    - job: release-notes
+      artifacts: true
+      optional: true
 
 # --- Linux (deb/AppImage/tarball all run in $CI_LINUX_IMAGE, which already carries cargo-deb,
 # linuxdeploy, appimagetool and cargo-about) -----------------------------------------------------
@@ -139,6 +151,16 @@ package:windows:release:
   script:
     - !reference [.runner_capacity, script]
     - bash scripts/xtask.sh release-guard --secrets-only
+    - |
+      # The release notes the app embeds. A merge request embeds the sample, so embedding and
+      # its check run before a tag; the other tags have no release-notes job.
+      notes=""
+      if [ -z "${CI_COMMIT_TAG:-}" ]; then
+        notes=packaging/release-notes.sample.md
+      elif [[ "$CI_COMMIT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        notes=target/release/release-notes.app.md
+      fi
+      if [ -f "$notes" ]; then export TRANSITUS_RELEASE_NOTES_FILE="$PWD/$notes"; fi
     - bash scripts/xtask.sh package deb
     - bash scripts/xtask.sh package appimage
     - bash scripts/xtask.sh package tarball
@@ -171,6 +193,11 @@ package:linux:release:
   extends:
     - .package_linux
     - .package_release
+  needs:
+    # Its app file is embedded. The job exists only for vX.Y.Z tags.
+    - job: release-notes
+      artifacts: true
+      optional: true
   resource_group: linux-package
   # No cache archive: `.linux_job`'s key is shared with every merge request job, and cargo does
   # not re-hash an extracted `registry/src`.

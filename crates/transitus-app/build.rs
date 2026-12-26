@@ -6,11 +6,17 @@
 //! targets embed a resource; the target is read from `CARGO_CFG_TARGET_OS` because `cfg!` here
 //! describes the host. The MSVC toolchain compiles the resource with `rc.exe` (Windows SDK, part
 //! of the Visual Studio Build Tools); the GNU toolchain needs `windres` and `ar` on `PATH`.
+//!
+//! For every target it also writes `release-notes.app.md` to `OUT_DIR`, the Markdown changelog
+//! the app embeds: a copy of the file `TRANSITUS_RELEASE_NOTES_FILE` names (an absolute path),
+//! empty without it.
 
 #[path = "../transitus-core/src/build_info/exe_version.rs"]
 mod exe_version;
 #[path = "../transitus-core/src/build_info/stamp.rs"]
 mod stamp;
+
+use std::path::PathBuf;
 
 use winresource::VersionInfo;
 
@@ -24,6 +30,33 @@ const ICON: &str = "../../packaging/icons/transitus.ico";
 /// the only `RT_MANIFEST` resource (`tests/windows_manifest.rs` pins that).
 const MANIFEST: &str = "../../packaging/windows/transitus.exe.manifest";
 
+const NOTES_ENV: &str = "TRANSITUS_RELEASE_NOTES_FILE";
+/// The limit of the Markdown notes in a release manifest, which the app keeps too.
+const MAX_NOTES_BYTES: usize = 16 * 1024;
+
+fn embed_release_notes() -> Result<(), String> {
+    println!("cargo:rerun-if-env-changed={NOTES_ENV}");
+    let notes = match std::env::var_os(NOTES_ENV).map(PathBuf::from) {
+        Some(file) => {
+            println!("cargo:rerun-if-changed={}", file.display());
+            let fail = |why: &str| format!("{NOTES_ENV}: `{}` {why}", file.display());
+            let notes = std::fs::read_to_string(&file)
+                .map_err(|err| fail(&format!("cannot be read: {err}")))?;
+            if notes.trim().is_empty() {
+                return Err(fail("is blank"));
+            }
+            if notes.len() > MAX_NOTES_BYTES {
+                return Err(fail("is larger than 16 KiB"));
+            }
+            notes
+        }
+        None => String::new(),
+    };
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?);
+    std::fs::write(out.join("release-notes.app.md"), notes)
+        .map_err(|err| format!("cannot write the release notes: {err}"))
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed={}", stamp::ENV_VAR);
     println!("cargo:rerun-if-changed=build.rs");
@@ -31,6 +64,11 @@ fn main() {
     println!("cargo:rerun-if-changed={MANIFEST}");
     println!("cargo:rerun-if-changed={EXE_VERSION}");
     println!("cargo:rerun-if-changed={STAMP}");
+
+    if let Err(message) = embed_release_notes() {
+        eprintln!("error: {message}");
+        std::process::exit(1);
+    }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

@@ -11,7 +11,7 @@ This page describes how releases are cut, signed and published, how to set the p
 3. `tag-release` reads that answer:
    - `<version> (no release)` - logs `no releasable commits since v<version> ... - not tagging` and exits 0 without contacting the remote
    - `<version>` - pushes one annotated tag `v<version>` on the pipeline's commit using `RELEASE_TOKEN`
-4. The tag push starts a tag pipeline: `package:windows:release` and `package:linux:release` (the same scripts the MR ran, on the same runners), then `merge-sha256sums`, `release-notes`, `sign-manifest`, `publish-release` and `publish-github`
+4. The tag push starts a tag pipeline: `package:windows:release` and `package:linux:release` (the same scripts the MR ran, on the same runners), with `release-notes` before them in the same stage, then `merge-sha256sums`, `sign-manifest`, `publish-release` and `publish-github`
 
 Which commits are releasable, and how each bumps the version, is defined in [`xtask/src/commands/version.rs`](../../xtask/src/commands/version.rs)
 
@@ -70,10 +70,10 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 |---|---|---|---|
 | `plan-release` | `main` push | none | `xtask version next` -> `target/release/next-version.txt` |
 | `tag-release` | `main` push | `RELEASE_TOKEN` | [`tag-release.sh`](../../scripts/release/tag-release.sh): tag and push, or log a no-op |
-| `package:windows:release`, `package:linux:release` | tag | none | builds MSI and zip, and deb, AppImage and tarball, each from one release build; the MR runs the same script as `package:windows` and `package:linux` ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard` |
+| `package:windows:release`, `package:linux:release` | tag | none | builds MSI and zip, and deb, AppImage and tarball, each from one release build; the MR runs the same script as `package:windows` and `package:linux` ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard`. They wait for `release-notes` and embed its `release-notes.app.md` in the app (`TRANSITUS_RELEASE_NOTES_FILE`): a `vX.Y.Z` package without it fails, and so does one whose app binary does not hold the file. Merge requests embed [`release-notes.sample.md`](../../packaging/release-notes.sample.md) and pass the same binary check |
 | `smoke:*:release` | tag | none | installs or unpacks one package in a clean environment and requires `transitus-cli --version` to print `transitus <version>`: [`smoke-linux.sh`](../../scripts/ci/smoke-linux.sh) in a bare Ubuntu 24.04 container for deb (installed with `apt-get`, then removed), AppImage (extracted, plus `--appimage-extract-and-run --version` on the GUI binary) and tarball, and [`smoke-msi.ps1`](../../scripts/ci/smoke-msi.ps1) on the Windows runner (`msiexec /i`, run the installed CLI, `msiexec /x`, install folder gone; the msiexec logs are artifacts on failure). `publish-release` needs all four, so a package that does not install is never published. Merge requests run the same scripts against the `package:*` artifacts as `smoke:msi`, `smoke:deb`, `smoke:appimage` and `smoke:tarball` |
 | `merge-sha256sums` | tag | none | `xtask release-manifest --notes-file target/release/release-notes.txt --markdown-notes-file target/release/release-notes.app.md` -> canonical `SHA256SUMS` + `release-manifest.json` with both notes embedded (needs `release-notes`) |
-| `release-notes` | tag | none | `xtask release-notes` for this tag only -> `release-notes.md` (release pages), `release-notes.txt` and `release-notes.app.md` (signed) |
+| `release-notes` | tag | none | runs in the `build` stage, before packaging. `xtask release-notes` for this tag only -> `release-notes.md` (release pages), `release-notes.txt` and `release-notes.app.md` (signed) |
 | `release-sbom` | tag | none | [`generate-sbom.sh`](../../scripts/release/generate-sbom.sh): CycloneDX JSON SBOM of `transitus-app` (every platform, no build or dev dependencies) from the pinned cargo-cyclonedx -> `transitus-X.Y.Z.cdx.json` in the dist directory, so `merge-sha256sums` hashes and signs it with the packages |
 | `sign-manifest` | tag | `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` | [`sign-manifest.sh`](../../scripts/release/sign-manifest.sh) -> `release-manifest.json.minisig`. Refuses a manifest without `release_notes` before it touches a secret |
 | `publish-release` | tag | `CI_JOB_TOKEN` only | [`publish-release.sh`](../../scripts/release/publish-release.sh): verify, upload, `glab release create` |
@@ -211,6 +211,8 @@ Release notes for an existing tag, the release page Markdown and the two signed 
 ```bash
 cargo xtask release-notes --tag v0.1.0 --output target/release/release-notes.md --plain-output target/release/release-notes.txt --app-output target/release/release-notes.app.md
 ```
+
+To embed notes in a local build or package, set `TRANSITUS_RELEASE_NOTES_FILE` to the absolute path of `release-notes.app.md` (UTF-8, not blank, at most 16 KiB). Without it the app carries no changelog
 
 Canonical `SHA256SUMS` and manifest from a directory of built packages (fails unless every package kind is present). `--notes-file` and `--markdown-notes-file` embed the notes; the first is optional outside a tag pipeline, where the command warns and writes the manifest without them:
 

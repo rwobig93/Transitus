@@ -93,6 +93,9 @@ use crate::dialogs::ScrollKey;
 use crate::session_lock::VaultSlot;
 use crate::window_modes::WindowModes;
 
+/// The Markdown changelog of this version as `build.rs` embedded it, empty in a build without.
+const RELEASE_NOTES: &str = include_str!(concat!(env!("OUT_DIR"), "/release-notes.app.md"));
+
 /// How long the main window must have been up before the start counts as healthy.
 const HEALTHY_AFTER: Duration = Duration::from_secs(30);
 
@@ -239,7 +242,7 @@ impl Default for Updates {
             status: UpdateStatus::Idle { last_check: None },
             msi_result: None,
             updated: None,
-            installed_notes: String::new(),
+            installed_notes: RELEASE_NOTES.to_owned(),
             dismissed: None,
             sent: None,
             paths: None,

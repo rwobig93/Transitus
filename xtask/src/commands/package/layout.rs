@@ -7,7 +7,7 @@
 //! [`PackageLayout`] rather than re-implementing this staging step (packaging
 //! step 1).
 
-use super::hooks_guard::BuildFlavor;
+use super::hooks_guard::{BuildFlavor, MarkerScan};
 use super::{builtin_scripts, python_client, python_runtime, sha256sums::hash_file};
 use crate::commands::ThirdPartyNoticesCommand;
 use crate::commands::Tool;
@@ -17,6 +17,71 @@ use std::path::{Path, PathBuf};
 
 /// The variable transitus-core's `build.rs` reads the release version from.
 const RELEASE_VERSION_ENV: &str = "TRANSITUS_RELEASE_VERSION";
+
+/// The variable naming the Markdown release notes `transitus-app`'s `build.rs` embeds.
+const RELEASE_NOTES_ENV: &str = "TRANSITUS_RELEASE_NOTES_FILE";
+
+/// The release notes a package has to carry.
+#[derive(Debug)]
+struct EmbeddedNotes {
+    bytes: Vec<u8>,
+}
+
+impl EmbeddedNotes {
+    fn from_env() -> Result<Option<Self>> {
+        Self::resolve(
+            std::env::var("CI_COMMIT_TAG").ok().as_deref(),
+            std::env::var_os(RELEASE_NOTES_ENV).map(PathBuf::from),
+        )
+    }
+
+    /// The notes in `file`, `None` without one. A `vMAJOR.MINOR.PATCH` tag is a release, which
+    /// cannot go without.
+    fn resolve(ci_commit_tag: Option<&str>, file: Option<PathBuf>) -> Result<Option<Self>> {
+        let release = ci_commit_tag.filter(|tag| is_release_tag(tag));
+        let Some(file) = file else {
+            if let Some(tag) = release {
+                bail!("{RELEASE_NOTES_ENV} is not set: the packages of {tag} need release notes");
+            }
+            return Ok(None);
+        };
+        let bytes = fs::read(&file).with_context(|| {
+            format!(
+                "cannot read the file `{}` that {RELEASE_NOTES_ENV} names",
+                file.display()
+            )
+        })?;
+        if bytes.trim_ascii().is_empty() {
+            bail!(
+                "the file `{}` that {RELEASE_NOTES_ENV} names is empty",
+                file.display()
+            );
+        }
+        Ok(Some(Self { bytes }))
+    }
+
+    /// Fails unless `binary` holds the notes, so a build that did not pick them up is caught.
+    fn check(&self, binary: &Path) -> Result<()> {
+        if !MarkerScan::new(&self.bytes).file_contains(binary)? {
+            bail!(
+                "`{}` does not contain the release notes {RELEASE_NOTES_ENV} names",
+                binary.display()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Whether `tag` is exactly `vMAJOR.MINOR.PATCH`, the tags that publish a release.
+fn is_release_tag(tag: &str) -> bool {
+    tag.strip_prefix('v').is_some_and(|version| {
+        let parts: Vec<_> = version.split('.').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
 
 /// The OS half of a package's `<os>-<arch>` naming component, and which
 /// binary/interpreter assets to stage (step 9's naming convention;
@@ -106,13 +171,16 @@ impl PackageLayout {
     /// directories from colliding with each other.
     ///
     /// The staged binaries then pass [`BuildFlavor::check_binaries`]: a release package fails
-    /// when either carries the e2e update hook marker.
+    /// when either carries the e2e update hook marker. With release notes named, the GUI binary
+    /// must contain them.
     pub fn stage(
         kind_name: &str,
         version: &str,
         os: TargetOs,
         flavor: BuildFlavor,
     ) -> Result<Self> {
+        // Before the build, so a release without notes fails at once.
+        let notes = EmbeddedNotes::from_env()?;
         let workspace_root = crate::commands::workspace_root();
         let dir = workspace_root
             .join("target")
@@ -138,6 +206,9 @@ impl PackageLayout {
         copy_built_binary(&target_release_dir, &app_name, &dir)?;
         copy_built_binary(&target_release_dir, &cli_name, &dir)?;
         flavor.check_binaries(&dir.join(&app_name), &dir.join(&cli_name))?;
+        if let Some(notes) = &notes {
+            notes.check(&dir.join(&app_name))?;
+        }
 
         let license_src = workspace_root.join("LICENSE");
         fs::copy(&license_src, dir.join("LICENSE"))
@@ -299,6 +370,61 @@ mod tests {
                 Some(std::ffi::OsStr::new("0.90.0"))
             )]
         );
+    }
+
+    fn notes_file(content: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("release-notes.app.md");
+        fs::write(&file, content).unwrap();
+        (dir, file)
+    }
+
+    #[test]
+    fn a_tag_package_without_notes_fails() {
+        let error = EmbeddedNotes::resolve(Some("v1.2.3"), None).unwrap_err();
+        assert!(error.to_string().contains(RELEASE_NOTES_ENV), "{error}");
+        let (dir, _) = notes_file("## Fixes");
+        let missing = dir.path().join("missing.md");
+        assert!(EmbeddedNotes::resolve(Some("v1.2.3"), Some(missing)).is_err());
+    }
+
+    #[test]
+    fn a_tag_package_with_an_empty_notes_file_fails() {
+        for content in ["", " \n\n"] {
+            let (_dir, file) = notes_file(content);
+            let error = EmbeddedNotes::resolve(Some("v1.2.3"), Some(file)).unwrap_err();
+            assert!(error.to_string().contains(RELEASE_NOTES_ENV), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_untagged_package_needs_no_notes() {
+        for tag in [None, Some("")] {
+            assert!(EmbeddedNotes::resolve(tag, None).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn a_prerelease_tag_package_needs_no_notes() {
+        for tag in ["v1.2.3-rc1", "v1.2", "v1.2.3.4", "1.2.3", "vx.y.z"] {
+            assert!(
+                EmbeddedNotes::resolve(Some(tag), None).unwrap().is_none(),
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_binary_without_the_notes_bytes_is_refused() {
+        let (dir, file) = notes_file("## Fixes\n\n- one");
+        let notes = EmbeddedNotes::resolve(Some("v1.2.3"), Some(file))
+            .unwrap()
+            .expect("notes");
+        let binary = dir.path().join("transitus");
+        fs::write(&binary, b"code ## Fixes\n\n- two code").unwrap();
+        assert!(notes.check(&binary).is_err());
+        fs::write(&binary, b"code ## Fixes\n\n- one code").unwrap();
+        notes.check(&binary).unwrap();
     }
 
     #[test]

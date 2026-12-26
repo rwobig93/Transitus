@@ -40,7 +40,7 @@ Verified on 2026-09-28; re-check a version before relying on it
 - `cargo-dist` is not usable because it supports GitHub Actions only
 - Release upload uses the Generic Package Registry with `CI_JOB_TOKEN`; release-cli is deprecated in GitLab 18.0, so `glab release create` is used
 - Dependency Scanning is an Ultimate-only GitLab template, so `cargo-deny` covers advisories. Push rules are Premium, so commit linting is a CI job plus lefthook
-- Versioning: git-cliff `[bump]` with `breaking_always_bump_major = false` and a header-only `custom_major_increment_regex`. The Conventional Commits spec treats `!` and a `BREAKING CHANGE:` footer as equivalent, and no tool documents "`!` only", so this combination was proven with fixture commits in `xtask/tests/version_fixtures.rs`. The commit lint rejects bare `BREAKING CHANGE:` footers without `!` as the fallback
+- Versioning: `xtask version next` implements the bump rule itself, with the header `!` as the only breaking-change signal. The Conventional Commits spec treats `!` and a `BREAKING CHANGE:` footer as equivalent, and no tool documents "`!` only", so the rule was proven with fixture commits in `xtask/tests/version_fixtures.rs`. The commit lint rejects bare `BREAKING CHANGE:` footers without `!` as the fallback
 
 ## RDP smart card NLA
 

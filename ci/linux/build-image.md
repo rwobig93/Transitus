@@ -55,7 +55,6 @@ docker run --rm transitus-ci-linux:local rustc --version
 docker run --rm transitus-ci-linux:local cargo clippy --version
 docker run --rm transitus-ci-linux:local cargo nextest --version
 docker run --rm transitus-ci-linux:local cargo deny --version
-docker run --rm transitus-ci-linux:local git-cliff --version
 docker run --rm transitus-ci-linux:local cargo deb --version
 docker run --rm transitus-ci-linux:local linuxdeploy --appimage-extract-and-run --version
 docker run --rm transitus-ci-linux:local appimagetool --appimage-extract-and-run --version
@@ -80,7 +79,6 @@ docker run --rm transitus-ci-linux:local glab --version
 | rustup-init | 1.29.3, the versioned binary from `static.rust-lang.org`, pinned by sha256 | `https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init.sha256`, matched against the downloaded binary on 2026-11-20 |
 | cargo-nextest | 0.9.151 | [nextest-rs/nextest releases](https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.151) |
 | cargo-deny | 0.20.2 | [EmbarkStudios/cargo-deny releases](https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.20.2) |
-| git-cliff | 2.14.2 | [orhun/git-cliff releases](https://github.com/orhun/git-cliff/releases/tag/v2.14.2) |
 | cargo-deb | 3.8.0 | [kornelski/cargo-deb releases](https://github.com/kornelski/cargo-deb/releases/tag/v3.8.0) |
 | linuxdeploy | `1-alpha-20251107-1` (dated release, not `continuous`) | [linuxdeploy/linuxdeploy releases](https://github.com/linuxdeploy/linuxdeploy/releases/tag/1-alpha-20251107-1) |
 | appimagetool | `1.9.1` (tagged release, not `continuous`), pinned by asset sha256 | [AppImage/appimagetool releases](https://github.com/AppImage/appimagetool/releases/tag/1.9.1) |
@@ -94,7 +92,7 @@ docker run --rm transitus-ci-linux:local glab --version
 | glab | 1.128.0 | [gitlab-org/cli releases](https://gitlab.com/gitlab-org/cli/-/releases/v1.128.0) |
 
 All checksums are recorded as `ARG …_SHA256`/`…_SHA512` values in `ci/linux/Dockerfile` next to the version they verify
-They were computed by downloading each asset and comparing against the publisher's own checksum file where one exists (nextest, cargo-deny, cargo-about: `.sha256`; git-cliff: `.sha512`; glab: `checksums.txt`)
+They were computed by downloading each asset and comparing against the publisher's own checksum file where one exists (nextest, cargo-deny, cargo-about: `.sha256`; glab: `checksums.txt`)
 cargo-deb, linuxdeploy, appimagetool and minisign publish no separate checksum file, so their pinned hash is self-computed from the exact asset downloaded on 2026-09-28 - re-verify against the same URL if you ever regenerate this table (minisign's asset was additionally checked against its own `.minisig` signature - see the comment above `ARG MINISIGN_VERSION` in `ci/linux/Dockerfile`)
 `file` is installed from the Ubuntu 24.04 apt repository, not a pinned upstream release, so it has no checksum to track here
 

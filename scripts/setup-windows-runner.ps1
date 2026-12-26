@@ -4,7 +4,7 @@ Idempotently provisions a Windows shell-executor GitLab Runner host for Transitu
 
 .DESCRIPTION
 Installs (or repairs) the Rust toolchain pinned by rust-toolchain.toml, the Visual Studio
-Build Tools C++ workload, the .NET SDK, WiX v5 with its UI extension, git-cliff and cargo-about, then reports what the gitlab-runner service sees on
+Build Tools C++ workload, the .NET SDK, WiX v5 with its UI extension and cargo-about, then reports what the gitlab-runner service sees on
 PATH. When that service runs as another account than the current user (SYSTEM by default), the
 per-user rustup install is exposed to it through machine-level RUSTUP_HOME, CARGO_HOME and PATH.
 Every step checks current state before acting, so re-running this script on an
@@ -14,16 +14,6 @@ tool is brought back to the pinned version).
 .PARAMETER RepoRoot
 Path to the transitus repository checkout used to read rust-toolchain.toml. Defaults to
 the parent of this script's own directory.
-
-.PARAMETER GitCliffVersion
-git-cliff version to install. Kept in sync by hand with GIT_CLIFF_VERSION in
-ci/linux/Dockerfile.
-
-.PARAMETER GitCliffSha256
-sha256 of the pinned git-cliff Windows x86_64-pc-windows-msvc.zip release asset. orhun/git-cliff
-does not publish a checksum file for its Windows assets, so this hash is self-computed from
-the exact asset downloaded on 2026-09-28; re-verify against the release page if you bump
-GitCliffVersion.
 
 .PARAMETER CargoAboutVersion
 cargo-about version to install; `cargo xtask package` runs `cargo about generate` for the
@@ -42,7 +32,7 @@ WixToolset.UI.wixext (the installer wizard) and WixToolset.Util.wixext (its cons
 %CommonProgramFiles%\WixToolset\extensions; xtask's msi.rs pins the same version.
 
 .PARAMETER ToolsRoot
-Directory this script installs its own downloaded tools (git-cliff, cargo-about, the WiX dotnet tool
+Directory this script installs its own downloaded tools (cargo-about, the WiX dotnet tool
 and the stale target cleanup script) into.
 
 .PARAMETER BuildsRoot
@@ -69,14 +59,6 @@ param(
 	# default (this script's own parent directory) is resolved in the script body instead.
 	[Parameter(Mandatory = $false)]
 	[string]$RepoRoot,
-
-	[Parameter(Mandatory = $false)]
-	[ValidateNotNullOrEmpty()]
-	[string]$GitCliffVersion = "2.14.2",
-
-	[Parameter(Mandatory = $false)]
-	[ValidateNotNullOrEmpty()]
-	[string]$GitCliffSha256 = "6ece2112b3f4af462190ecbea4aeb1315fff6af415629b597f84319073c31131",
 
 	[Parameter(Mandatory = $false)]
 	[ValidateNotNullOrEmpty()]
@@ -114,7 +96,7 @@ try {
 	$rustChannel = [RustToolchain]::ReadChannel($toolchainPath)
 	[Logger]::Logger.LogDisplay("Pinned Rust channel (from $toolchainPath): $rustChannel", "Cyan")
 
-	$setup = [WindowsRunnerSetup]::new($RepoRoot, $rustChannel, $GitCliffVersion, $GitCliffSha256, $CargoAboutVersion, $CargoAboutSha256, $WixVersion, $ToolsRoot, $BuildsRoot, $dryRun)
+	$setup = [WindowsRunnerSetup]::new($RepoRoot, $rustChannel, $CargoAboutVersion, $CargoAboutSha256, $WixVersion, $ToolsRoot, $BuildsRoot, $dryRun)
 
 	$results = [ordered]@{
 		Rustup       = $setup.EnsureRustup()
@@ -123,7 +105,6 @@ try {
 		DotNetSdk    = $setup.EnsureDotNetSdk()
 		Wix          = $setup.EnsureWix()
 		WixExtension = $setup.EnsureWixExtension()
-		GitCliff     = $setup.EnsureGitCliff()
 		CargoAbout   = $setup.EnsureCargoAbout()
 		CleanupTask  = $setup.EnsureCleanupTask()
 	}
@@ -427,8 +408,6 @@ class StaleTargetCleanup {
 class WindowsRunnerSetup {
 	[string]$RepoRoot
 	[string]$RustChannel
-	[string]$GitCliffVersion
-	[string]$GitCliffSha256
 	[string]$CargoAboutVersion
 	[string]$CargoAboutSha256
 	[string]$WixVersion
@@ -444,11 +423,9 @@ class WindowsRunnerSetup {
 	static [int]$CleanupMaxAgeDays = 2
 	static [string]$CleanupStartTime = "03:00"
 
-	WindowsRunnerSetup([string]$RepoRoot, [string]$RustChannel, [string]$GitCliffVersion, [string]$GitCliffSha256, [string]$CargoAboutVersion, [string]$CargoAboutSha256, [string]$WixVersion, [string]$ToolsRoot, [string]$BuildsRoot, [bool]$DryRun) {
+	WindowsRunnerSetup([string]$RepoRoot, [string]$RustChannel, [string]$CargoAboutVersion, [string]$CargoAboutSha256, [string]$WixVersion, [string]$ToolsRoot, [string]$BuildsRoot, [bool]$DryRun) {
 		$this.RepoRoot = $RepoRoot
 		$this.RustChannel = $RustChannel
-		$this.GitCliffVersion = $GitCliffVersion
-		$this.GitCliffSha256 = $GitCliffSha256
 		$this.CargoAboutVersion = $CargoAboutVersion
 		$this.CargoAboutSha256 = $CargoAboutSha256
 		$this.WixVersion = $WixVersion
@@ -773,58 +750,6 @@ class WindowsRunnerSetup {
 		}
 	}
 
-	[bool] EnsureGitCliff() {
-		try {
-			$existing = Get-Command "git-cliff" -ErrorAction SilentlyContinue
-			if ($existing) {
-				$versionOutput = & git-cliff --version
-				if ($versionOutput -match [regex]::Escape($this.GitCliffVersion)) {
-					[Logger]::Logger.LogPause("git-cliff $($this.GitCliffVersion) already installed")
-					return $true
-				}
-			}
-
-			$installDir = Join-Path $this.ToolsRoot "git-cliff"
-			[Logger]::Logger.LogLoading("Installing git-cliff $($this.GitCliffVersion) into $installDir")
-
-			if ($this.DryRun) {
-				[Logger]::Logger.LogDisplay("[WhatIf] Would download, sha256-verify and extract git-cliff-$($this.GitCliffVersion)-x86_64-pc-windows-msvc.zip into $installDir", "DarkGray")
-				return [PathEnvironment]::EnsureOnPath($installDir, [System.EnvironmentVariableTarget]::Machine, $true)
-			}
-
-			New-Item -ItemType Directory -Path $this.ToolsRoot -Force | Out-Null
-			$zipUrl = "https://github.com/orhun/git-cliff/releases/download/v$($this.GitCliffVersion)/git-cliff-$($this.GitCliffVersion)-x86_64-pc-windows-msvc.zip"
-			$zipPath = Join-Path $this.ToolsRoot "git-cliff-$($this.GitCliffVersion).zip"
-
-			Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
-
-			$actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
-			if ($actualHash -ne $this.GitCliffSha256.ToUpperInvariant()) {
-				throw "git-cliff download sha256 mismatch: expected $($this.GitCliffSha256), got $actualHash"
-			}
-
-			$extractDir = Join-Path $this.ToolsRoot "git-cliff-extract"
-			if (Test-Path $extractDir) {
-				Remove-Item -Path $extractDir -Recurse -Force
-			}
-			Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-
-			if (Test-Path $installDir) {
-				Remove-Item -Path $installDir -Recurse -Force
-			}
-			New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-			Copy-Item -Path (Join-Path $extractDir "git-cliff-$($this.GitCliffVersion)\git-cliff.exe") -Destination $installDir -Force
-
-			Remove-Item -Path $zipPath -Force
-			Remove-Item -Path $extractDir -Recurse -Force
-
-			return [PathEnvironment]::EnsureOnPath($installDir, [System.EnvironmentVariableTarget]::Machine, $false)
-		} catch {
-			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
-			return $false
-		}
-	}
-
 	[bool] EnsureCargoAbout() {
 		try {
 			$existing = Get-Command "cargo-about" -ErrorAction SilentlyContinue
@@ -978,7 +903,7 @@ class WindowsRunnerSetup {
 
 		$serviceDescription = if ($service.Exists) { "gitlab-runner service, account $($service.Account)" } else { "gitlab-runner service not installed; machine environment shown" }
 		[Logger]::Logger.LogDisplay("PATH resolution summary as seen by the runner ($serviceDescription):", "Cyan")
-		foreach ($tool in @("rustup", "cargo", "rustc", "cl", "wix", "git-cliff", "cargo-about")) {
+		foreach ($tool in @("rustup", "cargo", "rustc", "cl", "wix", "cargo-about")) {
 			$resolved = [PathEnvironment]::FindExecutable($tool, $directories)
 			if ($resolved) {
 				[Logger]::Logger.LogDisplay("  $tool -> $resolved", "Green")

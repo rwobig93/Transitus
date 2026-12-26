@@ -41,7 +41,7 @@ To keep your settings out of the way while developing, put an empty file named `
 
 - Rust through [rustup](https://rustup.rs/), with the MSVC target (the default)
 - Visual Studio Build Tools with the C++ workload (`Microsoft.VisualStudio.Workload.VCTools`), for the C and C++ dependencies. The workload's recommended Windows SDK provides `rc.exe`, which `crates/transitus-app/build.rs` needs to embed the application icon in `transitus.exe` (the GNU toolchain needs `windres` and `ar` instead)
-- Packaging only: the .NET SDK, WiX v5 (`dotnet tool install --global wix --version 5.0.2`) and its UI and util extensions for the installer wizard (`wix extension add -g WixToolset.UI.wixext/5.0.2` and `wix extension add -g WixToolset.Util.wixext/5.0.2`) for the MSI, and `git-cliff` for release notes. [Windows runner setup](windows-runner.md) installs all of them and the pinned versions with one script, [`scripts/setup-windows-runner.ps1`](../../scripts/setup-windows-runner.ps1)
+- Packaging only: the .NET SDK, WiX v5 (`dotnet tool install --global wix --version 5.0.2`) and its UI and util extensions for the installer wizard (`wix extension add -g WixToolset.UI.wixext/5.0.2` and `wix extension add -g WixToolset.Util.wixext/5.0.2`) for the MSI. [Windows runner setup](windows-runner.md) installs all of them and the pinned versions with one script, [`scripts/setup-windows-runner.ps1`](../../scripts/setup-windows-runner.ps1)
 
 ### Linux
 
@@ -66,7 +66,6 @@ The full list, with every pinned tool version and checksum, is [`ci/linux/Docker
 | `cargo-nextest` | `cargo xtask test` (it falls back to `cargo test` with a warning) | `cargo install --locked cargo-nextest` |
 | `cargo-deny` | `cargo xtask deny` | `cargo install --locked cargo-deny` |
 | `cargo-about` | `cargo xtask third-party-notices` and every `package` | `cargo install --locked cargo-about --features cli` |
-| `git-cliff` | `changelog` and `release-notes` | `cargo install --locked git-cliff` |
 | `cargo-deb`, WiX, `linuxdeploy`, `appimagetool` | The deb, MSI and AppImage packages | See the packaging section |
 | `lefthook` | The local commit message and pre-push hooks | See [Contributing](contributing.md) |
 
@@ -116,7 +115,7 @@ Always start xtask through the alias or the wrappers: they build it into `target
 | Update hooks | Nothing extra | `cargo xtask lint` and `test` also build `transitus-update` with `e2e-test-hooks` (its tests run) and `transitus-app` with `e2e-update-hooks` and with `screenshots` (clippy only). The app's hooks tests and the release guard are run by `scripts/update-e2e/run.sh --with-tests`, see [Update end-to-end test](#update-end-to-end-test) |
 | Update end-to-end | Two release builds, Docker for the deb (Linux), Git for Windows with bash (Windows) | [`scripts/update-e2e/`](../../scripts/update-e2e/README.md). Not part of `cargo xtask ci` and not run by CI: a local release check |
 
-To run clippy and tests of chosen packages on Linux from a Windows or macOS host, use [`scripts/linux-check.sh`](../../scripts/linux-check.sh) with Docker. It keeps `target/` in a Docker volume named per worktree path (`transitus-linux-target-<hash>`, so worktrees do not block each other or reuse stale artifacts) and shares one cargo cache volume (`transitus-linux-target-cargo`); `TRANSITUS_LINUX_TARGET_VOLUME` overrides the name. `scripts/python-client-tests.sh --docker` and `scripts/rdp-smartcard-e2e.sh` use the same per-checkout volumes (one helper, `scripts/linux-volume.sh`), so the old shared `transitus-linux-target` volume is no longer used and is swept as stale. For the `xtask` package it installs the git-cliff version pinned in `ci/linux/Dockerfile`. CI jobs run as root in the container, so a test that depends on the user id must handle root, and plain `cargo test` (threads in one process) must pass as well as nextest
+To run clippy and tests of chosen packages on Linux from a Windows or macOS host, use [`scripts/linux-check.sh`](../../scripts/linux-check.sh) with Docker. It keeps `target/` in a Docker volume named per worktree path (`transitus-linux-target-<hash>`, so worktrees do not block each other or reuse stale artifacts) and shares one cargo cache volume (`transitus-linux-target-cargo`); `TRANSITUS_LINUX_TARGET_VOLUME` overrides the name. `scripts/python-client-tests.sh --docker` and `scripts/rdp-smartcard-e2e.sh` use the same per-checkout volumes (one helper, `scripts/linux-volume.sh`), so the old shared `transitus-linux-target` volume is no longer used and is swept as stale. CI jobs run as root in the container, so a test that depends on the user id must handle root, and plain `cargo test` (threads in one process) must pass as well as nextest
 
 ### Helper scripts
 

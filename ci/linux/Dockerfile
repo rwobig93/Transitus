@@ -25,7 +25,6 @@ ARG RUSTUP_INIT_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d96
 # Pinned cargo-tool versions. Bump here, not inline below.
 ARG NEXTEST_VERSION=0.9.151
 ARG CARGO_DENY_VERSION=0.20.2
-ARG GIT_CLIFF_VERSION=2.14.2
 ARG CARGO_DEB_VERSION=3.8.0
 
 # AppImage packaging tools. Both are pinned to a tagged release and to the sha256 of that
@@ -38,7 +37,6 @@ ARG APPIMAGETOOL_TAG=1.9.1
 # in a single diff. Sources recorded in ci/linux/build-image.md.
 ARG NEXTEST_SHA256=6b284d6fde9670dfb6ee10ea9d9abbc85f95643d3f592472d420d82e257b3a6c
 ARG CARGO_DENY_SHA256=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
-ARG GIT_CLIFF_SHA512=95b0c55ab3e351ca7c0285fbbde8f1e8c42906466a173e6884f5c7ca814523bda44cbd4ab26b0aa28cace4c02c5ee6b553e9742bd9d7df47a73b9ef58ea429a9
 ARG CARGO_DEB_SHA256=c6bd0a4affaa232814cc615b2597457f1d44fdfe1c8ebd643f3a491a1f244040
 ARG LINUXDEPLOY_SHA256=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
 ARG APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
@@ -104,7 +102,7 @@ RUN set -eux; \
     rustup default "${RUST_VERSION}"; \
     chmod -R a+rwX /usr/local/rustup /usr/local/cargo
 
-# cargo-nextest, cargo-deny, git-cliff: installed from pinned,
+# cargo-nextest, cargo-deny: installed from pinned,
 # checksum-verified prebuilt release binaries (musl static builds where published) rather
 # than `cargo install --locked`, which would otherwise spend 5-10 minutes compiling each
 # tool from source on every image rebuild for no benefit (we always want the latest patch
@@ -121,14 +119,7 @@ RUN set -eux; \
     echo "${CARGO_DENY_SHA256}  /tmp/cargo-deny.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/cargo-deny.tar.gz -C /tmp; \
     install -Dm755 "/tmp/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny" /usr/local/cargo/bin/cargo-deny; \
-    rm -rf /tmp/cargo-deny.tar.gz "/tmp/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"; \
-    \
-    curl -fL -o /tmp/git-cliff.tar.gz \
-        "https://github.com/orhun/git-cliff/releases/download/v${GIT_CLIFF_VERSION}/git-cliff-${GIT_CLIFF_VERSION}-x86_64-unknown-linux-musl.tar.gz"; \
-    echo "${GIT_CLIFF_SHA512}  /tmp/git-cliff.tar.gz" | sha512sum -c -; \
-    tar -xzf /tmp/git-cliff.tar.gz -C /tmp; \
-    install -Dm755 "/tmp/git-cliff-${GIT_CLIFF_VERSION}/git-cliff" /usr/local/cargo/bin/git-cliff; \
-    rm -rf /tmp/git-cliff.tar.gz "/tmp/git-cliff-${GIT_CLIFF_VERSION}"
+    rm -rf /tmp/cargo-deny.tar.gz "/tmp/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
 
 # cargo-deb: upstream only publishes a .deb package (no bare tarball), so install it as one -
 # apt resolves its runtime deps for us instead of us guessing them.
@@ -165,7 +156,7 @@ WORKDIR /work
 # The original tool list did not include it (a gap, not present in the base
 # image this block was appended to); added here rather than in the ARG/checksum blocks above
 # so the addition is a single self-contained diff. Same pinned, checksum-verified
-# prebuilt-binary pattern as nextest/cargo-deny/git-cliff above:
+# prebuilt-binary pattern as nextest/cargo-deny above:
 # a musl static build, not `cargo install --locked`, to avoid a from-source compile on every
 # image rebuild. Version and checksum recorded in ci/linux/build-image.md's re-pin procedure.
 ARG CARGO_ABOUT_VERSION=0.9.3

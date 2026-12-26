@@ -27,9 +27,6 @@
 #                                  downloaded crates. Without the override that cache is the one
 #                                  shared volume transitus-linux-target-cargo
 #
-# When a package named xtask is given, the git-cliff version and checksum pinned in
-# ci/linux/Dockerfile are installed first (its release notes tests need git-cliff on PATH).
-#
 # The source tree is mounted read-only; build output lives in the named volume (bind-mounted
 # target directories are far too slow).
 set -euo pipefail
@@ -75,25 +72,6 @@ clippy_step="cargo clippy --locked ${clippy_scope} --all-targets -- -D warnings"
 if [ -n "${TRANSITUS_LINUX_SKIP_CLIPPY:-}" ]; then
     clippy_step="true"
 fi
-
-# The git-cliff pin lives in the CI image recipe too (sha512; the tarball holds git-cliff-<version>/git-cliff).
-cliff_install="true"
-for package in "$@"; do
-    if [ "$package" = "xtask" ]; then
-        dockerfile="$(dirname "$0")/../ci/linux/Dockerfile"
-        cliff_version="$(sed -n 's/^ARG GIT_CLIFF_VERSION=//p' "$dockerfile")"
-        cliff_sha512="$(sed -n 's/^ARG GIT_CLIFF_SHA512=//p' "$dockerfile")"
-        if [ -z "$cliff_version" ] || [ -z "$cliff_sha512" ]; then
-            echo "$0: GIT_CLIFF_VERSION/GIT_CLIFF_SHA512 not found in $dockerfile" >&2
-            exit 1
-        fi
-        cliff_url="https://github.com/orhun/git-cliff/releases/download/v${cliff_version}/git-cliff-${cliff_version}-x86_64-unknown-linux-musl.tar.gz"
-        cliff_install="curl -fsSL -o /tmp/git-cliff.tar.gz '${cliff_url}'
-        echo '${cliff_sha512}  /tmp/git-cliff.tar.gz' | sha512sum -c - >/dev/null
-        tar -xzf /tmp/git-cliff.tar.gz -C /usr/local/cargo/bin --strip-components=1 git-cliff-${cliff_version}/git-cliff"
-        break
-    fi
-done
 
 test_step="cargo test --locked ${test_scope} ${test_args}"
 if [ -n "${TRANSITUS_LINUX_NEXTEST:-}" ]; then
@@ -145,5 +123,4 @@ MSYS_NO_PATHCONV=1 docker run --rm \
         apt-get install -y -qq --no-install-recommends ${apt_packages} >/dev/null
         rustup component add clippy >/dev/null 2>&1 || true
         ${clippy_step}
-        ${cliff_install}
         ${test_step}"

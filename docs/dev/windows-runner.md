@@ -2,7 +2,7 @@
 
 Audience: developers
 
-This page registers the `windows`-tagged GitLab Runner that builds the MSI and zip packages and runs the Windows lint and test jobs. It uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX, git-cliff and cargo-about pre-installed once, ahead of time
+This page registers the `windows`-tagged GitLab Runner that builds the MSI and zip packages and runs the Windows lint and test jobs. It uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX and cargo-about pre-installed once, ahead of time
 
 ## Prerequisites
 
@@ -28,7 +28,6 @@ This installs (or repairs, if re-run):
 - the .NET SDK (`Microsoft.DotNet.SDK.10`, the current LTS), needed to run `dotnet tool install --tool-path` - a host with only a .NET *runtime* on `PATH` (no SDK) is detected and upgraded, not mistaken for one already satisfying this step
 - WiX v5 as a `dotnet` tool installed with `--tool-path` into the machine tools folder (`C:\ProgramData\transitus-ci\tools\wix`), which is added to the machine `PATH` so the runner service (running as `NT AUTHORITY\SYSTEM`) can resolve `wix`; an existing `--global` install in a user profile is left alone
 - the WiX extensions `WixToolset.UI.wixext` (the installer wizard) and `WixToolset.Util.wixext` (its console-free registry write) at the same version (`wix build -ext WixToolset.UI.wixext/5.0.2 -ext WixToolset.Util.wixext/5.0.2`). They go into WiX's machine-wide extension cache, `%CommonProgramFiles%\WixToolset\extensions`, which every account including SYSTEM searches; `wix extension add -g` would only reach the setup user's profile
-- `git-cliff`, downloaded as a pinned, sha256-verified release binary
 - `cargo-about`, downloaded as a pinned, sha256-verified release binary (`cargo xtask package` runs `cargo about generate` for the third-party notices, so `package:windows` needs it for both the MSI and the zip)
 - the weekly `Transitus CI target cleanup` scheduled task (see [Stale target cleanup](#5-stale-target-cleanup))
 
@@ -55,7 +54,6 @@ rustc --version
 cl
 dotnet --list-sdks
 wix --version
-git-cliff --version
 cargo-about --version
 ```
 

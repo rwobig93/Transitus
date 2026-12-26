@@ -45,9 +45,10 @@
 //!
 //! ## Signed release notes
 //!
-//! `--notes-file` (the `release-notes` job's `release-notes.md`) is embedded
-//! as `release_notes`, so the notes the update client shows are covered by
-//! the manifest signature like the version and hashes. The text is cleaned
+//! `--notes-file` (the `release-notes` job's plain `release-notes.txt`) is embedded
+//! as `release_notes` and `--markdown-notes-file` (its `release-notes.app.md`) as
+//! `release_notes_markdown`, so the notes the update client shows are covered by
+//! the manifest signature like the version and hashes. The plain text is cleaned
 //! ([`ReleaseNotes::clean`]: CRLF to LF, control characters other than newline
 //! and tab removed, trimmed, cut to 16 KiB with a `...` line) by the same
 //! rules `transitus-update` applies when reading. In a tag pipeline
@@ -178,7 +179,7 @@ impl ReleaseNotes {
             match tag {
                 Some(tag) => bail!(
                     "{why}; a release ({tag}) must carry signed release notes \
-                     (pass --notes-file target/release/release-notes.md)"
+                     (pass --notes-file target/release/release-notes.txt)"
                 ),
                 None => {
                     eprintln!(

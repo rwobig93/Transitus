@@ -12,13 +12,16 @@
 #   package:windows:release,  ci/package.yml, the same scripts every merge request ran (build
 #   package:linux:release     stage); each builds its OS's packages from one release build
 #   release-sbom      scripts/release/generate-sbom.sh -> transitus-<version>.cdx.json in the dist dir
-#   release-notes     xtask release-notes -> release-notes.md (git-cliff, this tag only)
+#   release-notes     xtask release-notes (this tag only) -> release-notes.md (the release pages),
+#                     release-notes.txt and release-notes.app.md (the signed notes)
 #   merge-sha256sums  xtask release-manifest -> canonical SHA256SUMS + release-manifest.json,
-#                     with release-notes.md embedded as `release_notes` (so it is signed too)
+#                     with release-notes.txt embedded as `release_notes` and release-notes.app.md
+#                     as `release_notes_markdown` (so both are signed too)
 #   sign-manifest     minisign signature -> release-manifest.json.minisig; refuses a manifest
 #                     without release notes
 #   publish-release   Generic Package Registry upload (CI_JOB_TOKEN) + glab release create; the
-#                     manifest notes must equal release-notes.md (the release page description)
+#                     manifest notes must equal release-notes.txt and release-notes.app.md, and
+#                     release-notes.md is the release page description
 #   publish-github    GitHub release of the public mirror (REST API, WT_GITHUB_MIRROR_TOKEN) with the
 #                     same verified assets; waits for the mirror to carry the tag
 #
@@ -128,7 +131,7 @@ merge-sha256sums:
     - job: release-notes
       artifacts: true
   script:
-    - bash scripts/xtask.sh release-manifest --dist target/package/dist --output-dir target/release --notes-file target/release/release-notes.md
+    - bash scripts/xtask.sh release-manifest --dist target/package/dist --output-dir target/release --notes-file target/release/release-notes.txt --markdown-notes-file target/release/release-notes.app.md
     - cat target/release/SHA256SUMS
   artifacts:
     paths:
@@ -162,14 +165,16 @@ release-notes:
   variables:
     # Needs the previous v* tag and every commit since it.
     GIT_DEPTH: "0"
-    CI_KEEP_TARGET_PATHS: target/release/release-notes.md
+    CI_KEEP_TARGET_PATHS: target/release/release-notes.md target/release/release-notes.txt target/release/release-notes.app.md
   script:
     - git fetch --tags --force --quiet origin
-    - bash scripts/xtask.sh release-notes --output target/release/release-notes.md
+    - bash scripts/xtask.sh release-notes --output target/release/release-notes.md --plain-output target/release/release-notes.txt --app-output target/release/release-notes.app.md
     - cat target/release/release-notes.md
   artifacts:
     paths:
       - target/release/release-notes.md
+      - target/release/release-notes.txt
+      - target/release/release-notes.app.md
     expire_in: 30 days
 
 sign-manifest:

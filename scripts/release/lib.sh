@@ -54,16 +54,19 @@ release_json_escape() {
 }
 
 # Integrity gates shared by every publish script. Usage:
-#   release_verify_inputs <version> <dist_dir> <sums> <manifest> <notes> <public_key>
+#   release_verify_inputs <version> <dist_dir> <sums> <manifest> <notes> <public_key> <app_notes>
 # Every asset in dist_dir matches the canonical SHA256SUMS, the manifest carries a valid
 # signature from the committed release key and is for <version>, and the signed
 # `release_notes` (the manifest's last line, as xtask writes it) are notes exactly, or its
-# first 16 KiB followed by a `...` line. RELEASE_SBOM_OPTIONAL=1 skips the SBOM entry check, for
-# releases that predate the SBOM (backfill-github.sh). Notes that needed cleaning (CR, control characters)
+# first 16 KiB followed by a `...` line. <notes> is the plain file. The signed
+# `release_notes_markdown` line must equal <app_notes> exactly, as it is never cut after
+# generation. RELEASE_SBOM_OPTIONAL=1 skips the SBOM entry check, for releases that predate the
+# SBOM, and RELEASE_APP_NOTES_OPTIONAL=1 the Markdown comparison, for releases that predate the
+# field (both set by backfill-github.sh only). Notes that needed cleaning (CR, control characters)
 # fail here: compare, do not guess.
 release_verify_inputs() {
-    local version="$1" dist_dir="$2" sums="$3" manifest="$4" notes="$5" public_key="$6"
-    local f signed_notes published_notes cut_notes
+    local version="$1" dist_dir="$2" sums="$3" manifest="$4" notes="$5" public_key="$6" app_notes="$7"
+    local f signed_notes published_notes cut_notes signed_app_notes
     for f in "$sums" "$manifest" "${manifest}.minisig" "$notes"; do
         [ -s "$f" ] || release_fail "missing or empty input '${f}'"
     done
@@ -87,6 +90,13 @@ release_verify_inputs() {
         fi
         release_log "the signed release notes are the first part of ${notes} (cut at 16 KiB)"
     fi
+
+    [ "${RELEASE_APP_NOTES_OPTIONAL:-0}" = 1 ] && return 0
+    [ -s "$app_notes" ] || release_fail "missing or empty input '${app_notes}'"
+    signed_app_notes="$(sed -n 's/^  "release_notes_markdown": "\(.*\)",$/\1/p' "$manifest")"
+    [ -n "$signed_app_notes" ] || release_fail "${manifest} carries no release_notes_markdown"
+    [ "$signed_app_notes" = "$(release_json_escape "$(cat "$app_notes")")" ] ||
+        release_fail "the release_notes_markdown in ${manifest} differs from ${app_notes}"
 }
 
 # Prints the asset paths to publish, one per line: every asset named in SHA256SUMS (under

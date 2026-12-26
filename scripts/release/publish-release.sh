@@ -9,7 +9,9 @@
 #   target/release/SHA256SUMS                merge-sha256sums (canonical, names every asset)
 #   target/release/release-manifest.json     merge-sha256sums
 #   target/release/release-manifest.json.minisig  sign-manifest
-#   target/release/release-notes.md          release-notes
+#   target/release/release-notes.md          release-notes (the release description)
+#   target/release/release-notes.txt         release-notes (signed as `release_notes`)
+#   target/release/release-notes.app.md      release-notes (signed as `release_notes_markdown`)
 #
 # Environment (GitLab predefined): CI_COMMIT_TAG, CI_JOB_TOKEN, CI_API_V4_URL,
 # CI_PROJECT_ID, CI_PROJECT_PATH. Optional: MINISIGN_PUBLIC_KEY (defaults to
@@ -17,10 +19,11 @@
 # uploading or creating anything.
 #
 # Fails closed before any upload if an asset does not match SHA256SUMS, the manifest
-# signature does not verify against the committed public key, or the signed `release_notes`
-# in the manifest differ from release-notes.md. The update client shows only the signed
-# notes; the same text is still published as the GitLab release description for people
-# reading the release page (notes cut to 16 KiB in the manifest must be a prefix of it).
+# signature does not verify against the committed public key, the signed notes differ from
+# release-notes.txt and release-notes.app.md, or release-notes.md is missing or empty. The
+# update client shows only the signed notes (plain notes cut to 16 KiB in the manifest must be a
+# prefix of the file); release-notes.md is the GitLab release description for people reading
+# the release page.
 # Before the first upload it fails when the package already holds a file of the same name.
 # Uploads use CI_JOB_TOKEN (JOB-TOKEN header, accepted by the Packages API); the release is
 # created by glab with CI
@@ -51,10 +54,13 @@ release_is_version "$version" || release_fail "'${CI_COMMIT_TAG}' is not a vMAJO
 
 sums="${release_dir}/SHA256SUMS"
 manifest="${release_dir}/release-manifest.json"
-notes="${release_dir}/release-notes.md"
+page="${release_dir}/release-notes.md"
+notes="${release_dir}/release-notes.txt"
+app_notes="${release_dir}/release-notes.app.md"
 
+[ -s "$page" ] || release_fail "missing or empty input '${page}'"
 # Integrity gates (scripts/release/lib.sh): assets, manifest signature, version, release notes.
-release_verify_inputs "$version" "$dist_dir" "$sums" "$manifest" "$notes" "$public_key"
+release_verify_inputs "$version" "$dist_dir" "$sums" "$manifest" "$notes" "$public_key" "$app_notes"
 
 mapfile -t uploads < <(release_upload_list "$dist_dir" "$sums" "$manifest")
 
@@ -107,7 +113,7 @@ release_log "creating GitLab release ${CI_COMMIT_TAG}"
 GLAB_ENABLE_CI_AUTOLOGIN=true glab release create "$CI_COMMIT_TAG" \
     --repo "$CI_PROJECT_PATH" \
     --name "Transitus ${CI_COMMIT_TAG}" \
-    --notes-file "$notes" \
+    --notes-file "$page" \
     --assets-links "$links" \
     --no-update
 release_log "published ${CI_COMMIT_TAG}"

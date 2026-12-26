@@ -6,7 +6,8 @@
 #
 # Inputs: the same artifacts and the same integrity gates as publish-release.sh
 # (target/package/dist/<assets>, target/release/{SHA256SUMS,release-manifest.json,
-# release-manifest.json.minisig,release-notes.md}; scripts/release/lib.sh
+# release-manifest.json.minisig,release-notes.md,release-notes.txt,release-notes.app.md};
+# scripts/release/lib.sh
 # `release_verify_inputs`). The assets published are every file named in SHA256SUMS plus
 # SHA256SUMS, release-manifest.json and its .minisig.
 #
@@ -14,7 +15,9 @@
 # contents write on the mirror repository; scoped to the GitLab environment `release-github`).
 # Optional: MINISIGN_PUBLIC_KEY (defaults to packaging/keys/transitus.pub), RELEASE_GITHUB_LATEST
 # (true by default; false publishes without becoming the repository's latest release), RELEASE_DRY_RUN=1
-# to verify and print the planned GitHub calls without a token and without any request.
+# to verify and print the planned GitHub calls and the draft request body without a token and
+# without any request. The description is release-notes.md with its links to GitLab commits and
+# files rewritten to the mirror.
 #
 # Flow, using the GitHub REST API with curl and python3 for JSON (the CI image has no gh or jq):
 #   1. wait up to 10 minutes for the tag to reach the mirror and require it to name
@@ -61,56 +64,35 @@ release_is_version "$version" || release_fail "'${CI_COMMIT_TAG}' is not a vMAJO
 
 sums="${release_dir}/SHA256SUMS"
 manifest="${release_dir}/release-manifest.json"
-notes="${release_dir}/release-notes.md"
+page="${release_dir}/release-notes.md"
+notes="${release_dir}/release-notes.txt"
+app_notes="${release_dir}/release-notes.app.md"
 
+[ -s "$page" ] || release_fail "missing or empty input '${page}'"
 # Integrity gates (scripts/release/lib.sh): assets, manifest signature, version, release notes.
-release_verify_inputs "$version" "$dist_dir" "$sums" "$manifest" "$notes" "$public_key"
+release_verify_inputs "$version" "$dist_dir" "$sums" "$manifest" "$notes" "$public_key" "$app_notes"
 
 mapfile -t uploads < <(release_upload_list "$dist_dir" "$sums" "$manifest")
 release_name="Transitus ${CI_COMMIT_TAG}"
 
-if [ "$dry_run" = 1 ]; then
-    release_log "dry run: would wait up to ${tag_wait_seconds}s for GET ${api}/git/ref/tags/${CI_COMMIT_TAG} to name ${CI_COMMIT_SHA}"
-    release_log "dry run: would delete a draft release for ${CI_COMMIT_TAG}, or verify and stop at a published one"
-    release_log "dry run: would POST ${api}/releases (tag_name ${CI_COMMIT_TAG}, name '${release_name}', draft true, body from ${notes})"
-    release_log "dry run: would upload ${#uploads[@]} file(s) to ${uploads_api}/releases/<id>/assets?name=<file>"
-    printf '  %s\n' "${uploads[@]}"
-    release_log "dry run: would verify the draft's assets, then PATCH ${api}/releases/<id> with draft false"
-    exit 0
-fi
-
 release_require_cmd "${TRANSITUS_PYTHON:-python3}"
 python="${TRANSITUS_PYTHON:-python3}"
-
-work_dir=""
-cleanup() {
-    if [ -n "$work_dir" ] && [ -d "$work_dir" ]; then
-        rm -rf -- "$work_dir"
-    fi
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-umask 077
-work_dir="$(mktemp -d "${TMPDIR:-/tmp}/transitus-github.XXXXXXXX")"
-auth_config="${work_dir}/curl.conf"
-response="${work_dir}/response.json"
-printf 'header = "Authorization: Bearer %s"\n' "$WT_GITHUB_MIRROR_TOKEN" >"$auth_config"
-unset WT_GITHUB_MIRROR_TOKEN
 
 # JSON helper: `json_tool <command> [args]` reads GitHub JSON on stdin. Commands: `field <a.b>`
 # prints one value; `count` prints the list length; `release <tag>` prints "<id> <draft>" of
 # the release for the tag in a list of releases; `assets <expected-file>` fails unless the
 # asset list holds exactly the "<name> <size> <sha256>" lines of the file; `create <tag> <name>
-# <notes-file>` prints the draft release request body.
+# <notes-file>` prints the draft release request body, its GitLab links pointed at the mirror.
 json_tool() {
     "$python" -I -c '
 import json, sys
 cmd, args = sys.argv[1], sys.argv[2:]
 if cmd == "create":
     notes = open(args[2], encoding="utf-8").read()
+    gitlab = "https://gitlab.wobig.tech/applications/transitus/-/"
+    mirror = "https://github.com/rwobig93/Transitus/"
+    for part in ("commit/", "blob/"):
+        notes = notes.replace(gitlab + part, mirror + part)
     json.dump({"tag_name": args[0], "name": args[1], "body": notes, "draft": True}, sys.stdout)
     sys.exit(0)
 data = json.load(sys.stdin)
@@ -142,6 +124,36 @@ elif cmd == "assets":
             sys.exit("asset %s differs from the local file or is missing/unexpected" % name)
 ' "$@"
 }
+create_body="$(json_tool create "$CI_COMMIT_TAG" "$release_name" "$page")"
+
+if [ "$dry_run" = 1 ]; then
+    release_log "dry run: would wait up to ${tag_wait_seconds}s for GET ${api}/git/ref/tags/${CI_COMMIT_TAG} to name ${CI_COMMIT_SHA}"
+    release_log "dry run: would delete a draft release for ${CI_COMMIT_TAG}, or verify and stop at a published one"
+    release_log "dry run: would POST ${api}/releases with this body (from ${page}):"
+    printf '%s\n' "$create_body"
+    release_log "dry run: would upload ${#uploads[@]} file(s) to ${uploads_api}/releases/<id>/assets?name=<file>"
+    printf '  %s\n' "${uploads[@]}"
+    release_log "dry run: would verify the draft's assets, then PATCH ${api}/releases/<id> with draft false"
+    exit 0
+fi
+
+work_dir=""
+cleanup() {
+    if [ -n "$work_dir" ] && [ -d "$work_dir" ]; then
+        rm -rf -- "$work_dir"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+umask 077
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/transitus-github.XXXXXXXX")"
+auth_config="${work_dir}/curl.conf"
+response="${work_dir}/response.json"
+printf 'header = "Authorization: Bearer %s"\n' "$WT_GITHUB_MIRROR_TOKEN" >"$auth_config"
+unset WT_GITHUB_MIRROR_TOKEN
 
 # `gh_call <method> <url> [curl args]` sets `status` (HTTP code) and leaves the body in
 # ${response}. Never fails on an HTTP error: the caller decides.
@@ -229,7 +241,7 @@ fi
 
 # 3. Draft, upload, verify, publish.
 release_log "creating draft release ${CI_COMMIT_TAG}"
-json_tool create "$CI_COMMIT_TAG" "$release_name" "$notes" >"${work_dir}/create.json"
+printf '%s' "$create_body" >"${work_dir}/create.json"
 gh_call POST "${api}/releases" --header 'Content-Type: application/json' --data-binary "@${work_dir}/create.json"
 gh_expect 201
 release_id="$(json_tool field id <"$response")"

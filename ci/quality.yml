@@ -219,6 +219,16 @@ test:windows:
   script:
     - .\scripts\xtask.ps1 test
 
+# Unit tests of the release and CI shell scripts (stdlib only, stub tools on PATH).
+test:ci-scripts:
+  extends:
+    - .linux_job
+    - .mr_job
+  stage: test
+  timeout: 10m
+  script:
+    - python3 -m unittest discover -s scripts/ci/tests -v
+
 # --- security --------------------------------------------------------------------------------
 
 # Bans, licenses and sources: a pure function of the lockfiles and deny.toml, so its result can

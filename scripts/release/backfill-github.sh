@@ -9,15 +9,18 @@
 # applications/transitus), TRANSITUS_PYTHON (passed to publish-github.sh).
 #
 # Per release the script downloads every asset link into a fresh directory laid out like a
-# pipeline's (target/package/dist, target/release), writes the GitLab description as the
-# release notes and runs publish-github.sh against the commit GitLab recorded for the tag.
+# pipeline's (target/package/dist, target/release), writes the GitLab description as
+# release-notes.md and the signed notes of the manifest as release-notes.txt and, where the
+# manifest has them, release-notes.app.md, and runs publish-github.sh against the commit GitLab recorded for the tag.
 # That script applies the integrity gates and refuses any asset that contradicts SHA256SUMS.
 # Releases from before the SBOM existed have no transitus-<version>.cdx.json link; they are
 # published without it and reported as such. Only the newest GitLab release becomes the
 # GitHub `latest`. A release already on GitHub with matching assets is left alone, so the
 # script can be re-run after a failure. A failed release does not stop the run; the exit
 # status is non-zero when any release failed.
-# Optional environment: RELEASE_SBOM_OPTIONAL is set per release by this script; do not set it.
+# Optional environment: RELEASE_SBOM_OPTIONAL and RELEASE_APP_NOTES_OPTIONAL are set per release
+# by this script; do not set them. A release without `release_notes_markdown` in its manifest
+# gets the second one. --dry-run needs python3 (or TRANSITUS_PYTHON) too.
 set +x
 set -euo pipefail
 
@@ -87,7 +90,8 @@ started=0
 # `backfill_one <tag>`: downloads and publishes one release; runs in a subshell.
 backfill_one() {
     trap cleanup EXIT
-    local tag="$1" version="${1#v}" release commit name url dest sbom_optional=0
+    local tag="$1" version="${1#v}" release commit name url dest sbom_optional=0 app_notes_optional=0
+    local manifest
     release="$(jq --arg t "$tag" '.[] | select(.tag_name == $t)' <<<"$releases")"
     commit="$(jq -r '.commit.id' <<<"$release")"
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || release_fail "GitLab has no commit for ${tag}"
@@ -108,11 +112,22 @@ backfill_one() {
     done < <(jq -r '.assets.links[] | [.name, .direct_asset_url] | @tsv' <<<"$release")
 
     [ -e "${work_dir}/target/package/dist/transitus-${version}.cdx.json" ] || sbom_optional=1
+    # publish-github.sh verifies the signature of the manifest these come from before anything is sent.
+    manifest="${work_dir}/target/release/release-manifest.json"
+    jq -r '.release_notes' "$manifest" >"${work_dir}/target/release/release-notes.txt" ||
+        release_fail "${tag}: the manifest cannot be read"
+    if jq -e 'has("release_notes_markdown")' "$manifest" >/dev/null; then
+        jq -r '.release_notes_markdown' "$manifest" >"${work_dir}/target/release/release-notes.app.md" ||
+            release_fail "${tag}: the manifest cannot be read"
+    else
+        app_notes_optional=1
+    fi
     (
         cd "$work_dir"
         CI_COMMIT_TAG="$tag" CI_COMMIT_SHA="$commit" MINISIGN_PUBLIC_KEY="$public_key" \
             RELEASE_GITHUB_LATEST="$([ "$tag" = "$newest" ] && echo true || echo false)" \
             RELEASE_SBOM_OPTIONAL="$sbom_optional" RELEASE_DRY_RUN="$dry_run" \
+            RELEASE_APP_NOTES_OPTIONAL="$app_notes_optional" \
             bash "${script_dir}/publish-github.sh"
     )
 }

@@ -36,6 +36,7 @@ write_notes_seed() {
 
 # The seeded Markdown notes, byte-identical to MARKDOWN_SEED in the same tests.
 write_markdown_seed() {
+    # shellcheck disable=SC2016 # the backticks are Markdown
     printf '## New features\r\n\r\n- **Transfers:** Résumé downloads after a `dropped` connection\r\n' >"$1"
 }
 

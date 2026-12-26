@@ -808,3 +808,44 @@ async fn closing_the_manager_cancels_remote_forwards_on_the_server() {
         ["cancel-tcpip-forward:localhost:2300"]
     );
 }
+
+#[tokio::test]
+async fn a_forward_request_with_no_reply_fails_and_unregisters() {
+    let f = fixture(Behavior {
+        silent_forward: true,
+        ..forwarding_behavior()
+    })
+    .await;
+    // From here on the clock moves only when everything waits.
+    tokio::time::pause();
+
+    let refused = f
+        .manager
+        .add(ForwardKind::remote(2300, "127.0.0.1", 1))
+        .await;
+
+    assert!(matches!(refused, Err(ForwardError::NoReply)), "{refused:?}");
+    assert!(f.manager.list().is_empty());
+}
+
+#[tokio::test]
+async fn closing_with_a_silent_server_returns() {
+    let f = fixture(Behavior {
+        silent_cancel_forward: true,
+        ..forwarding_behavior()
+    })
+    .await;
+    for port in [2300, 2301] {
+        bounded(f.manager.add(ForwardKind::remote(port, "127.0.0.1", 1)))
+            .await
+            .unwrap();
+    }
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+
+    f.manager.close().await;
+
+    assert!(f.manager.list().is_empty());
+    // One wait for the first cancellation, none for the second.
+    assert!(started.elapsed() < Duration::from_secs(20));
+}

@@ -433,6 +433,8 @@ pub enum ForwardError {
     },
     #[error("the server refused the port forward request")]
     Refused,
+    #[error("the server did not answer the port forward request")]
+    NoReply,
     #[error("a remote forward for {0} is already active")]
     Duplicate(String),
     #[error("ssh protocol error: {0}")]
@@ -650,6 +652,20 @@ impl OpenError {
 }
 
 impl Tunnels {
+    /// Waits for the answer to a global request, which a server may never send.
+    async fn reply<T>(
+        &self,
+        request: impl Future<Output = Result<T, russh::Error>>,
+    ) -> Result<T, ForwardError> {
+        match tokio::time::timeout(self.open_timeout, request).await {
+            Ok(answer) => answer.map_err(|err| match err {
+                russh::Error::RequestDenied => ForwardError::Refused,
+                other => ForwardError::Protocol(other),
+            }),
+            Err(_) => Err(ForwardError::NoReply),
+        }
+    }
+
     async fn open_direct(
         &self,
         host: String,
@@ -1075,7 +1091,10 @@ impl ForwardManager {
         let forwards = self.registry.list();
         self.registry.shutdown();
         for forward in &forwards {
-            self.cancel_remote(forward).await;
+            // A server that stopped answering is not asked again.
+            if !self.cancel_remote(forward).await {
+                break;
+            }
         }
     }
 
@@ -1111,19 +1130,23 @@ impl ForwardManager {
             port: (remote_bind_port != 0).then_some(u32::from(remote_bind_port)),
             sink,
         });
-        let assigned = match self
+        let request = self
             .tunnels
             .handle
-            .tcpip_forward(remote_bind_addr.clone(), u32::from(remote_bind_port))
-            .await
-        {
+            .tcpip_forward(remote_bind_addr.clone(), u32::from(remote_bind_port));
+        let assigned = match self.tunnels.reply(request).await {
             Ok(port) => port,
             Err(err) => {
                 self.registry.router.unregister(id);
-                return Err(match err {
-                    russh::Error::RequestDenied => ForwardError::Refused,
-                    other => ForwardError::Protocol(other),
-                });
+                // The server may still act on the request later.
+                if matches!(err, ForwardError::NoReply) && remote_bind_port != 0 {
+                    let cancel = self
+                        .tunnels
+                        .handle
+                        .cancel_tcpip_forward(remote_bind_addr, u32::from(remote_bind_port));
+                    let _ = self.tunnels.reply(cancel).await;
+                }
+                return Err(err);
             }
         };
         let bound = if remote_bind_port == 0 {
@@ -1131,11 +1154,11 @@ impl ForwardManager {
                 Ok(port) if port != 0 => port,
                 _ => {
                     self.registry.router.unregister(id);
-                    let _ = self
+                    let cancel = self
                         .tunnels
                         .handle
-                        .cancel_tcpip_forward(remote_bind_addr, assigned)
-                        .await;
+                        .cancel_tcpip_forward(remote_bind_addr, assigned);
+                    let _ = self.tunnels.reply(cancel).await;
                     return Err(ForwardError::Invalid(format!(
                         "the server assigned an unusable port {assigned}"
                     )));
@@ -1162,26 +1185,28 @@ impl ForwardManager {
         ))
     }
 
-    async fn cancel_remote(&self, forward: &ActiveForward) {
+    /// Returns `false` when the server did not answer.
+    async fn cancel_remote(&self, forward: &ActiveForward) -> bool {
         let ForwardKind::Remote {
             remote_bind_addr,
             remote_bind_port,
             ..
         } = &forward.kind
         else {
-            return;
+            return true;
         };
         if self.tunnels.handle.is_closed() {
-            return;
+            return true;
         }
-        if let Err(err) = self
+        let cancel = self
             .tunnels
             .handle
-            .cancel_tcpip_forward(remote_bind_addr.clone(), u32::from(*remote_bind_port))
-            .await
-        {
-            tracing::debug!(error = %err, forward = %forward.kind, "could not cancel remote forward");
-        }
+            .cancel_tcpip_forward(remote_bind_addr.clone(), u32::from(*remote_bind_port));
+        let Err(err) = self.tunnels.reply(cancel).await else {
+            return true;
+        };
+        tracing::debug!(error = %err, forward = %forward.kind, "could not cancel remote forward");
+        !matches!(err, ForwardError::NoReply)
     }
 
     /// Spawns a supervisor task carrying a [`Resource::Task`] guard.

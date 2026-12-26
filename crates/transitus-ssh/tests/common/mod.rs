@@ -141,6 +141,10 @@ pub struct Behavior {
     /// Grant `tcpip-forward` (remote forward) requests and cancellations; otherwise they are
     /// refused.
     pub forwarding: bool,
+    /// Never answer `tcpip-forward`.
+    pub silent_forward: bool,
+    /// Never answer `cancel-tcpip-forward`.
+    pub silent_cancel_forward: bool,
     /// Refuse `direct-tcpip` channels with `AdministrativelyProhibited` (they are relayed to
     /// the requested target otherwise, as jump chains and local forwards need).
     pub refuse_direct_tcpip: bool,
@@ -169,6 +173,8 @@ impl Default for Behavior {
             banner: None,
             refuse_pty: false,
             forwarding: false,
+            silent_forward: false,
+            silent_cancel_forward: false,
             refuse_direct_tcpip: false,
             refuse_x11: false,
             sftp: None,
@@ -801,6 +807,9 @@ impl russh::server::Handler for FixtureHandler {
         _session: &mut Session,
     ) -> Result<bool, Self::Error> {
         self.log(format!("tcpip-forward:{address}:{port}"));
+        if self.behavior.silent_forward {
+            std::future::pending::<()>().await;
+        }
         if !self.behavior.forwarding {
             return Ok(false);
         }
@@ -818,6 +827,9 @@ impl russh::server::Handler for FixtureHandler {
         _session: &mut Session,
     ) -> Result<bool, Self::Error> {
         self.log(format!("cancel-tcpip-forward:{address}:{port}"));
+        if self.behavior.silent_cancel_forward {
+            std::future::pending::<()>().await;
+        }
         Ok(self.behavior.forwarding)
     }
 }

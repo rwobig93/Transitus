@@ -71,17 +71,25 @@ rdp-interop:
           exit 1
         fi
       done
-      # The servers are up once they accept TCP connections.
+      # A server is up once it answers an X.224 Connection Request with a TPKT frame, as in
+      # scripts/rdp-e2e.sh; a bare connect does not show that it works.
+      rdp_answers() {
+        timeout 3 bash -c '
+          exec 3<>"/dev/tcp/$0/$1" || exit 1
+          printf "\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00" >&3
+          read -r -N 1 -t 2 reply <&3 && [ "$reply" = "$(printf "\x03")" ]
+        ' "$1" "$2" 2>/dev/null
+      }
       for endpoint in "$TRANSITUS_RDP_HOST:$TRANSITUS_RDP_TLS_PORT" "$TRANSITUS_RDP_HOST:$TRANSITUS_RDP_NLA_PORT" \
           "$TRANSITUS_RDP_GFX_HOST:$TRANSITUS_RDP_GFX_PORT"; do
         ready=0
         for _ in $(seq 1 60); do
-          if timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "${endpoint%:*}" "${endpoint##*:}" 2>/dev/null; then
+          if rdp_answers "${endpoint%:*}" "${endpoint##*:}"; then
             ready=1; break
           fi
           sleep 2
         done
-        [ "$ready" -eq 1 ] || { echo "$endpoint never opened" >&2; exit 1; }
+        [ "$ready" -eq 1 ] || { echo "$endpoint never answered" >&2; exit 1; }
       done
       cargo test -p transitus-rdp --test rdp_e2e --locked -- --ignored "$RDP_TEST_FILTER" --test-threads=1
       cargo test -p transitus-rdp --test rdp_graphics_e2e --locked -- --ignored "$RDP_TEST_FILTER" --test-threads=1

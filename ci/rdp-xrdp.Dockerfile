@@ -127,9 +127,14 @@ until [ -S /tmp/.X11-unix/X5 ]; do
 done
 DISPLAY=:5 xsetroot -solid '#663399'
 # It generates its own self-signed certificate on first start. As root it cannot open the
-# display (FreeRDP 2.11), so it runs as the test user.
-runuser -u "$RDP_USER" -- env DISPLAY=:5 HOME="/home/$RDP_USER" freerdp-shadow-cli \
-    /port:3390 /sec:nla +auth /sam-file:/etc/freerdp-shadow/sam > /tmp/shadow.log 2>&1 &
+# display (FreeRDP 2.11), so it runs as the test user. Started again whenever it exits: port 3390
+# would stay closed otherwise.
+while :; do
+    runuser -u "$RDP_USER" -- env DISPLAY=:5 HOME="/home/$RDP_USER" freerdp-shadow-cli \
+        /port:3390 /sec:nla +auth /sam-file:/etc/freerdp-shadow/sam >> /tmp/shadow.log 2>&1 || true
+    echo "freerdp-shadow-cli exited, starting it again" >&2
+    sleep 1
+done &
 # TLS server: xrdp and its session manager.
 mkdir -p /run/xrdp /var/run/xrdp
 chown xrdp:xrdp /run/xrdp 2>/dev/null || true

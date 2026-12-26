@@ -523,6 +523,9 @@ async fn a_source_read_error_while_comparing_fails_the_job_and_keeps_the_part() 
 #[tokio::test]
 async fn resume_skips_a_destination_that_is_already_complete_and_replaces_others() {
     let h = Harness::new();
+    let agreed_resume = TransferOptions::default()
+        .agreed_to_replace()
+        .with_conflict(ConflictPolicy::Resume);
     h.fs.inner.add_file("/srv/same", b"12345");
     h.write_local("same", b"abcde");
     h.fs.inner.add_file("/srv/differs", b"new content");
@@ -532,7 +535,10 @@ async fn resume_skips_a_destination_that_is_already_complete_and_replaces_others
         .download("/srv/same", "same", ConflictPolicy::Resume)
         .await;
     let differs = h
-        .download("/srv/differs", "differs", ConflictPolicy::Resume)
+        .finish(
+            TransferRequest::download(TransferProtocol::Sftp, "/srv/differs", h.local("differs"))
+                .with_options(agreed_resume),
+        )
         .await;
 
     assert_eq!(same.state, TransferState::Skipped);
@@ -1074,4 +1080,191 @@ async fn two_uploads_to_one_remote_name_never_share_a_part() {
     h.queue.wait(first).await;
     other.wait(second).await;
     assert_eq!(h.fs.inner.paths(), ["/srv"]);
+}
+
+const UNDECIDED: [ConflictPolicy; 2] = [ConflictPolicy::Fail, ConflictPolicy::Skip];
+
+fn check_left_alone(job: &TransferJob, conflict: ConflictPolicy) {
+    if conflict == ConflictPolicy::Skip {
+        assert_eq!(job.state, TransferState::Skipped);
+    } else {
+        assert!(failure(job).ends_with("already exists"), "{job:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_download_does_not_replace_a_file_created_while_it_ran() {
+    for conflict in UNDECIDED {
+        let h = Harness::new();
+        h.fs.inner.add_file("/srv/f", &pattern(300_000));
+        let dest = h.local("f");
+        h.fs.on_open(move || std::fs::write(dest, b"someone else's").unwrap());
+
+        let job = h.download("/srv/f", "f", conflict).await;
+
+        check_left_alone(&job, conflict);
+        assert_eq!(h.read_local("f"), b"someone else's", "{conflict:?}");
+        assert_eq!(h.parts(), [""; 0]);
+    }
+}
+
+#[tokio::test]
+async fn an_upload_does_not_replace_a_file_created_while_it_ran() {
+    for (conflict, rename_replaces) in UNDECIDED.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let h = Harness::new();
+        h.fs.inner.add_dir("/srv");
+        h.write_local("f", &pattern(300_000));
+        if rename_replaces {
+            h.fs.rename_replaces();
+        }
+        let server = h.fs.inner.clone();
+        h.fs.on_open(move || server.add_file("/srv/f", b"someone else's"));
+
+        let job = h.upload("f", "/srv/f", conflict).await;
+
+        check_left_alone(&job, conflict);
+        assert_eq!(h.fs.inner.contents("/srv/f").unwrap(), b"someone else's");
+        assert_eq!(h.parts(), [""; 0]);
+    }
+}
+
+#[tokio::test]
+async fn overwrite_and_an_agreed_resume_still_replace() {
+    let agreed = TransferOptions::default().agreed_to_replace();
+    for options in [agreed, agreed.with_conflict(ConflictPolicy::Resume)] {
+        let h = Harness::new();
+        h.write_local("up", b"new local");
+        h.fs.inner.add_file("/srv/up", b"old");
+        h.fs.inner.add_file("/srv/down", b"new remote");
+        h.write_local("down", b"old");
+
+        let up = TransferRequest::upload(TransferProtocol::Sftp, h.local("up"), "/srv/up");
+        let up = h.finish(up.with_options(options)).await;
+        let down = TransferRequest::download(TransferProtocol::Sftp, "/srv/down", h.local("down"));
+        let down = h.finish(down.with_options(options)).await;
+
+        assert_eq!(up.state, TransferState::Completed, "{up:?}");
+        assert_eq!(down.state, TransferState::Completed, "{down:?}");
+        assert_eq!(h.fs.inner.contents("/srv/up").unwrap(), b"new local");
+        assert_eq!(h.read_local("down"), b"new remote");
+    }
+}
+
+#[tokio::test]
+async fn resume_after_already_exists_keeps_the_file() {
+    let h = Harness::new();
+    h.fs.inner.add_file("/srv/down", &pattern(300_000));
+    h.write_local("up", &pattern(300_000));
+    let dest = h.local("down");
+    h.fs.on_open(move || std::fs::write(dest, b"mine").unwrap());
+    let down = TransferRequest::download(TransferProtocol::Sftp, "/srv/down", h.local("down"));
+    let down = h.finish(keeping(down)).await;
+    let server = h.fs.inner.clone();
+    h.fs.on_open(move || server.add_file("/srv/up", b"theirs"));
+    let up = TransferRequest::upload(TransferProtocol::Sftp, h.local("up"), "/srv/up");
+    let up = h.finish(keeping(up)).await;
+
+    for job in [down, up] {
+        check_left_alone(&job, ConflictPolicy::Fail);
+        assert!(h.queue.retry_with(job.id, ConflictPolicy::Resume));
+        let resumed = h.queue.wait(job.id).await.unwrap();
+        check_left_alone(&resumed, ConflictPolicy::Fail);
+    }
+
+    assert_eq!(h.read_local("down"), b"mine");
+    assert_eq!(h.fs.inner.contents("/srv/up").unwrap(), b"theirs");
+}
+
+/// An agreed upload over `/srv/f` whose last step failed after the old file was removed.
+async fn stranded_upload(h: &Harness, data: &[u8]) -> TransferJob {
+    h.write_local("f", data);
+    h.fs.inner.add_file("/srv/f", b"old");
+    h.fs.refuse_renaming_to("/srv/f", true);
+    let request = TransferRequest::upload(TransferProtocol::Sftp, h.local("f"), "/srv/f")
+        .with_options(TransferOptions::default().agreed_to_replace());
+    let job = h.finish(request).await;
+
+    assert!(!h.fs.inner.exists("/srv/f"));
+    assert_eq!(h.fs.inner.contents(&job.remote_part()).unwrap(), data);
+    let place = format!("the complete upload is at `{}`", job.remote_part());
+    assert!(failure(&job).ends_with(&place), "{job:?}");
+    assert!(job.part_is_only_copy);
+    job
+}
+
+#[tokio::test]
+async fn trying_a_failed_replace_again_never_risks_the_only_whole_copy() {
+    let h = Harness::new();
+    let first = pattern(300_000);
+    let job = stranded_upload(&h, &first).await;
+
+    // Still refused: nothing changes, and the row still says where the file is.
+    h.queue.retry_with(job.id, ConflictPolicy::Overwrite);
+    let again = h.queue.wait(job.id).await.unwrap();
+    assert!(failure(&again).contains("the complete upload is at"));
+    assert_eq!(h.fs.inner.contents(&job.remote_part()).unwrap(), first);
+
+    // The name can be taken again, but the new upload fails.
+    h.fs.refuse_renaming_to("/srv/f", false);
+    h.write_local("f", b"another version");
+    h.fs.fault_writes(Fault::FailAfter(0));
+    h.queue.retry_with(job.id, ConflictPolicy::Overwrite);
+    let half = h.queue.wait(job.id).await.unwrap();
+    assert!(failure(&half).contains("injected failure"), "{half:?}");
+    assert!(!half.part_is_only_copy);
+    assert_eq!(h.fs.inner.contents("/srv/f").unwrap(), first);
+
+    h.fs.fault_writes(Fault::None);
+    h.queue.retry_with(job.id, ConflictPolicy::Overwrite);
+    let done = h.queue.wait(job.id).await.unwrap();
+    assert_eq!(done.state, TransferState::Completed);
+    assert_eq!(h.fs.inner.contents("/srv/f").unwrap(), h.read_local("f"));
+    assert_eq!(h.parts(), [""; 0]);
+}
+
+#[tokio::test]
+async fn resuming_a_failed_replace_puts_the_kept_file_in_place() {
+    for source_changed in [false, true] {
+        let h = Harness::new();
+        let first = pattern(300_000);
+        let job = stranded_upload(&h, &first).await;
+        let now = if source_changed {
+            changed(&first, 299_999)
+        } else {
+            first
+        };
+        h.write_local("f", &now);
+        h.fs.refuse_renaming_to("/srv/f", false);
+
+        h.queue.retry_with(job.id, ConflictPolicy::Resume);
+        let done = h.queue.wait(job.id).await.unwrap();
+
+        assert_eq!(done.state, TransferState::Completed, "{done:?}");
+        assert_eq!(h.fs.inner.contents("/srv/f").unwrap(), now);
+        assert_eq!(h.parts(), [""; 0]);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_replace_that_waits_and_is_cancelled_still_says_where_the_file_is() {
+    let h = Harness::new();
+    let job = stranded_upload(&h, b"whole").await;
+    h.fs.inner.add_file("/srv/slow", b"x");
+    h.fs.fault_reads(Fault::StallAfter(0));
+    h.queue.set_max_concurrent(std::num::NonZeroUsize::new(1));
+    let slow = TransferRequest::download(TransferProtocol::Sftp, "/srv/slow", h.local("slow"));
+    let slow = h.queue.enqueue(slow).unwrap();
+    until("the only slot is taken", || h.job(slow).state.is_active()).await;
+    h.queue.retry_with(job.id, ConflictPolicy::Overwrite);
+
+    assert!(h.queue.cancel(job.id));
+
+    let ended = h.job(job.id);
+    assert_eq!(ended.state, TransferState::Cancelled);
+    assert!(ended.part_is_only_copy);
+    let place = format!("the complete upload is at `{}`", job.remote_part());
+    assert_eq!(ended.note, Some(place));
+    assert_eq!(h.fs.inner.contents(&job.remote_part()).unwrap(), b"whole");
+    h.queue.cancel(slow);
+    h.queue.wait(slow).await;
 }

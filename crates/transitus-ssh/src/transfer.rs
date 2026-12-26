@@ -38,6 +38,7 @@
 //! `tests/transfer.rs` drives it from outside the crate.
 
 pub mod paths;
+pub(crate) mod place;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -55,6 +56,11 @@ pub use paths::PathError;
 
 /// How many transfers run at once unless [`TransferQueue::set_max_concurrent`] says otherwise.
 pub const DEFAULT_MAX_CONCURRENT: NonZeroUsize = NonZeroUsize::new(5).unwrap();
+
+/// Where a finished upload is that did not get its real name.
+pub(crate) fn complete_upload_at(part: &str) -> String {
+    format!("the complete upload is at `{}`", paths::display_safe(part))
+}
 
 /// The note of a queued job whose destination another job is writing.
 const WAITING_NOTE: &str = "Waiting for another transfer to this file";
@@ -93,8 +99,8 @@ impl fmt::Display for TransferId {
     }
 }
 
-/// What to do when the destination already exists. Nothing is ever replaced unless the user
-/// chose [`Overwrite`](Self::Overwrite) or [`Resume`](Self::Resume), so the default is to fail.
+/// What to do when the destination already exists. The default is to fail, and only a job for
+/// which [`TransferOptions::may_replace`] holds ever replaces a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ConflictPolicy {
     /// Fail the job with [`TransferError::Exists`].
@@ -106,9 +112,10 @@ pub enum ConflictPolicy {
     /// leaves the old file in place).
     Overwrite,
     /// Continue an interrupted transfer from its temporary file (kept on failure and cancel
-    /// under this policy), skip a destination that already has the source's size, and replace
-    /// any other destination. Only the length is checked, not the content: resume trusts that
-    /// the source did not change in between.
+    /// under this policy) and skip a destination that already has the source's size (only the
+    /// length is checked, not the content). Any other destination is replaced when the user
+    /// agreed to it ([`TransferOptions::replace_agreed`]); otherwise the job fails with
+    /// [`TransferError::Exists`].
     Resume,
 }
 
@@ -116,6 +123,9 @@ pub enum ConflictPolicy {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransferOptions {
     pub conflict: ConflictPolicy,
+    /// The user was asked about this destination and chose to replace it. It stays with the job
+    /// when it is tried again or resumed, and trying again never sets it.
+    pub replace_agreed: bool,
     /// Keep the temporary file when the job fails, so a later [`ConflictPolicy::Resume`] can
     /// continue from it. A user cancel still removes it.
     pub keep_partial_on_failure: bool,
@@ -135,6 +145,21 @@ impl TransferOptions {
         self
     }
 
+    /// The user chose to replace what is at the destination.
+    pub fn agreed_to_replace(mut self) -> Self {
+        self.replace_agreed = true;
+        self.with_conflict(ConflictPolicy::Overwrite)
+    }
+
+    /// Whether the job may put its file over an existing one.
+    pub fn may_replace(&self) -> bool {
+        match self.conflict {
+            ConflictPolicy::Overwrite => true,
+            ConflictPolicy::Resume => self.replace_agreed,
+            ConflictPolicy::Fail | ConflictPolicy::Skip => false,
+        }
+    }
+
     pub fn keeping_partial_on_failure(mut self) -> Self {
         self.keep_partial_on_failure = true;
         self
@@ -142,7 +167,8 @@ impl TransferOptions {
 
     /// Whether a backend leaves its temporary file in place after ending with `error`.
     pub fn keeps_partial_after(&self, error: &TransferError) -> bool {
-        self.conflict == ConflictPolicy::Resume
+        matches!(error, TransferError::Stranded(_))
+            || self.conflict == ConflictPolicy::Resume
             || (self.keep_partial_on_failure && !matches!(error, TransferError::Cancelled))
     }
 }
@@ -202,7 +228,7 @@ impl TransferState {
                 )
                 | (
                     Cancelling,
-                    Cancelled | Completed | CompletedWithWarnings(_) | Failed(_)
+                    Cancelled | Completed | CompletedWithWarnings(_) | Skipped | Failed(_)
                 )
                 | (Failed(_) | Cancelled, Queued)
         )
@@ -238,6 +264,9 @@ pub struct TransferJob {
     pub note: Option<String>,
     /// Part of the name of this job's temporary file, so no other job writes the same one.
     pub part_tag: String,
+    /// The temporary file of this upload may be the only whole copy on the server
+    /// ([`TransferError::Stranded`]): nothing may remove it.
+    pub part_is_only_copy: bool,
 }
 
 impl TransferJob {
@@ -379,6 +408,11 @@ pub enum TransferError {
     Local(String),
     #[error("remote error: {0}")]
     Remote(String),
+    /// The upload is complete, but replacing the old file with it failed and may have damaged or
+    /// removed the old one. The text says where the complete upload is, and the backend left it
+    /// there.
+    #[error("{0}")]
+    Stranded(String),
     #[error("the file changed during the transfer: expected {expected} bytes, moved {moved}")]
     SizeMismatch { expected: u64, moved: u64 },
     #[error("{0}")]
@@ -461,6 +495,12 @@ impl TransferProgress {
     /// Bytes of the file in place so far, including any resumed part.
     pub fn set_done(&self, done: u64) {
         self.shared.update(self.id, |job| job.bytes_done = done);
+    }
+
+    /// Says that the temporary file is an ordinary one again: a whole copy has the real name.
+    pub(crate) fn release_only_copy(&self) {
+        self.shared
+            .update(self.id, |job| job.part_is_only_copy = false);
     }
 
     /// Attaches a note for the user to the job, replacing an earlier one.
@@ -665,6 +705,9 @@ impl Shared {
             let Some(entry) = state.jobs.iter_mut().find(|e| e.job.id == id) else {
                 return;
             };
+            if matches!(result, Err(TransferError::Stranded(_))) {
+                entry.job.part_is_only_copy = true;
+            }
             let next = match result {
                 Ok(TransferOutcome::Completed) => {
                     if let Some(total) = entry.job.bytes_total {
@@ -776,6 +819,7 @@ impl TransferQueue {
                     options: request.options,
                     note: None,
                     part_tag: new_part_tag(id),
+                    part_is_only_copy: false,
                 },
                 cancel: CancelToken::new(),
             });
@@ -796,7 +840,10 @@ impl TransferQueue {
             };
             match entry.job.state {
                 TransferState::Queued => {
-                    entry.job.note = None;
+                    entry.job.note = entry
+                        .job
+                        .part_is_only_copy
+                        .then(|| complete_upload_at(&entry.job.remote_part()));
                     entry.job.transition(TransferState::Cancelled).is_ok()
                 }
                 TransferState::Running => {
@@ -831,7 +878,8 @@ impl TransferQueue {
     }
 
     /// [`retry`](Self::retry) under another [`ConflictPolicy`], such as `Resume` to continue an
-    /// interrupted transfer from its temporary file.
+    /// interrupted transfer from its temporary file. What the user agreed to replace does not
+    /// change ([`TransferOptions::replace_agreed`]).
     pub fn retry_with(&self, id: TransferId, conflict: ConflictPolicy) -> bool {
         self.requeue(id, Some(conflict))
     }

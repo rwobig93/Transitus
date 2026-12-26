@@ -52,6 +52,12 @@ fn policy(conflict: ConflictPolicy) -> TransferOptions {
     TransferOptions::default().with_conflict(conflict)
 }
 
+fn agreed_resume() -> TransferOptions {
+    TransferOptions::default()
+        .agreed_to_replace()
+        .with_conflict(ConflictPolicy::Resume)
+}
+
 /// Opens a directory (or file) to set its modification time, on every platform.
 fn set_mtime(path: &Path, seconds: u64) {
     let when = UNIX_EPOCH + Duration::from_secs(seconds);
@@ -659,13 +665,25 @@ async fn upload_conflicts_follow_the_policy_without_touching_the_server_file() {
         )
         .await;
     assert_eq!(skipped.state, TransferState::Skipped);
-    // Resume: the sizes differ, so it starts over (SCP cannot continue a partial file).
-    let resumed = f
+    // The sizes differ, so a resume would replace the file, which nobody agreed to.
+    let refused = f
         .upload(
             &f.local("x.txt"),
             "/srv/x.txt",
             policy(ConflictPolicy::Resume),
         )
+        .await;
+    assert!(
+        failed_reason(&refused).contains("already exists"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        std::fs::read(f.remote_file("/srv/x.txt")).unwrap(),
+        b"remote"
+    );
+    // With the agreement it starts over (SCP cannot continue a partial file).
+    let resumed = f
+        .upload(&f.local("x.txt"), "/srv/x.txt", agreed_resume())
         .await;
     assert_eq!(resumed.state, TransferState::Completed, "{resumed:?}");
     assert_eq!(
@@ -782,12 +800,20 @@ async fn download_conflicts_follow_the_policy() {
     assert_eq!(skipped.state, TransferState::Skipped);
     assert_eq!(std::fs::read(f.local("dl/r.txt")).unwrap(), b"local");
 
-    let resumed = f
+    let refused = f
         .download(
             "/srv/r.txt",
             &f.local("dl/r.txt"),
             policy(ConflictPolicy::Resume),
         )
+        .await;
+    assert!(
+        failed_reason(&refused).contains("already exists"),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(f.local("dl/r.txt")).unwrap(), b"local");
+    let resumed = f
+        .download("/srv/r.txt", &f.local("dl/r.txt"), agreed_resume())
         .await;
     assert_eq!(
         resumed.state,

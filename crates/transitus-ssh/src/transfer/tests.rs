@@ -110,6 +110,7 @@ fn the_state_machine_allows_exactly_the_documented_moves() {
         (Cancelling, Cancelled),
         (Cancelling, Completed),
         (Cancelling, warned()),
+        (Cancelling, Skipped),
         (Cancelling, failed()),
         (Failed("y".into()), Queued),
         (Cancelled, Queued),
@@ -161,6 +162,7 @@ fn an_invalid_transition_is_refused_and_changes_nothing() {
         options: TransferOptions::default(),
         note: Some("old note".into()),
         part_tag: "0a1b2c3d".into(),
+        part_is_only_copy: false,
     };
     let err = job.transition(TransferState::Running).unwrap_err();
     assert_eq!(err.from, TransferState::Completed);
@@ -187,6 +189,7 @@ fn the_fraction_needs_a_total_and_stays_in_range() {
         options: TransferOptions::default(),
         note: None,
         part_tag: "0a1b2c3d".into(),
+        part_is_only_copy: false,
     };
     assert_eq!(job.fraction(), None);
     job.bytes_total = Some(200);

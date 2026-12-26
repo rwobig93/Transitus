@@ -24,8 +24,9 @@ use super::{
 };
 use crate::BoxFuture;
 use crate::transfer::paths::{self, PART_SUFFIX, remote_file_name, sanitize_component};
+use crate::transfer::place::{Placed, Placement};
 use crate::transfer::{
-    ConflictPolicy, TransferContext, TransferError, TransferJob, TransferOutcome,
+    ConflictPolicy, TransferContext, TransferError, TransferJob, TransferOptions, TransferOutcome,
 };
 
 /// Bytes read from the server per step.
@@ -275,11 +276,25 @@ impl<'a> Receiver<'a> {
         self.finish_exit().await?;
         // A single file goes under its real name only now that the whole exchange (including
         // the remote's exit status) was clean.
-        if let Some((part, dest)) = &self.commit {
-            put_in_place(part, dest).await?;
-            self.commit = None;
+        if let Some(Placed::LeftAlone) = self.put_in_place().await? {
+            return Ok(TransferOutcome::Skipped);
         }
         Ok(self.warnings.outcome())
+    }
+
+    /// Gives the received file its real name, if one is waiting for it.
+    async fn put_in_place(&mut self) -> Result<Option<Placed>, TransferError> {
+        let Some((part, dest)) = &self.commit else {
+            return Ok(None);
+        };
+        let placement = Placement {
+            part,
+            dest,
+            options: &self.job.options,
+        };
+        let placed = placement.commit().await?;
+        self.commit = None;
+        Ok(Some(placed))
     }
 
     /// Reads what is left until the server ends the stream (bounded); anything the decoder does
@@ -446,7 +461,7 @@ impl<'a> Receiver<'a> {
     }
 
     async fn decide(
-        policy: ConflictPolicy,
+        options: &TransferOptions,
         dest: &Path,
         size: u64,
     ) -> Result<Decision, TransferError> {
@@ -460,13 +475,12 @@ impl<'a> Receiver<'a> {
                 "`{}` is a symbolic link; not writing through it",
                 shown(dest)
             ))),
-            Local::File(len) => match policy {
-                ConflictPolicy::Fail => Err(TransferError::Exists(shown(dest))),
+            Local::File(len) => match options.conflict {
                 ConflictPolicy::Skip => Ok(Decision::Skip),
-                ConflictPolicy::Overwrite => Ok(Decision::Write),
                 // SCP cannot continue a partial file, only recognize a complete one.
                 ConflictPolicy::Resume if len == size => Ok(Decision::Skip),
-                ConflictPolicy::Resume => Ok(Decision::Write),
+                _ if options.may_replace() => Ok(Decision::Write),
+                _ => Err(TransferError::Exists(shown(dest))),
             },
         }
     }
@@ -493,8 +507,7 @@ impl<'a> Receiver<'a> {
             self.ctx.progress.set_total(self.announced);
         }
         let times = self.times.take();
-        let policy = self.job.options.conflict;
-        if let Decision::Skip = Self::decide(policy, &dest, size).await? {
+        if let Decision::Skip = Self::decide(&self.job.options, &dest, size).await? {
             if depth == 0 {
                 // Nothing was acknowledged yet, so the server has sent nothing but the header.
                 self.early = Some(TransferOutcome::Skipped);
@@ -563,15 +576,14 @@ impl<'a> Receiver<'a> {
             return Ok(());
         };
         // Known to `cleanup` until it is in place, so a failure on the way removes it.
-        self.commit = Some((part.clone(), active.dest.clone()));
+        self.commit = Some((part.clone(), active.dest));
         file.flush().await.map_err(|err| write_error(&err))?;
         file.sync_all().await.map_err(|err| write_error(&err))?;
         drop(file);
         apply_times(&part, active.times, false).await;
         // The single requested file is put in place after the exchange ended cleanly.
         if !self.frames.is_empty() {
-            put_in_place(&part, &active.dest).await?;
-            self.commit = None;
+            self.put_in_place().await?;
         }
         Ok(())
     }
@@ -594,13 +606,6 @@ impl<'a> Receiver<'a> {
         // Dropping the pipe closes our end; say so explicitly so the remote scp stops now.
         self.close().await;
     }
-}
-
-/// Gives the finished temporary file its real name.
-async fn put_in_place(part: &Path, dest: &Path) -> Result<(), TransferError> {
-    tokio::fs::rename(part, dest)
-        .await
-        .map_err(|err| TransferError::local("cannot move the finished file", &err))
 }
 
 /// Sets the modification time from a `T` record. Best effort: a time that does not fit the

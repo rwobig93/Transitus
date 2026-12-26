@@ -39,6 +39,11 @@ struct Knobs {
     cancel_on_remove: Option<CancelAfter>,
     /// What `canonicalize` answers for a path instead of the path itself.
     real_paths: Vec<(String, String)>,
+    /// Runs once, as the next read or write is opened.
+    on_open: Option<Box<dyn FnOnce() + Send>>,
+    /// Paths nothing can be renamed to.
+    unnameable: Vec<String>,
+    rename_replaces: bool,
 }
 
 /// Cancels a token once the call it watches has been made `left` times.
@@ -100,6 +105,33 @@ impl TestFs {
     /// Makes the start directory `home` instead of the root.
     pub fn set_home(&self, home: &str) {
         self.knobs().home = Some(home.to_owned());
+    }
+
+    /// Runs `hook` as the next read or write is opened, like something else that happens while
+    /// a transfer runs.
+    pub fn on_open(&self, hook: impl FnOnce() + Send + 'static) {
+        self.knobs().on_open = Some(Box::new(hook));
+    }
+
+    fn opened(&self) {
+        let hook = self.knobs().on_open.take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Makes renaming something to `path` fail (or work again).
+    pub fn refuse_renaming_to(&self, path: &str, refuse: bool) {
+        let mut knobs = self.knobs();
+        knobs.unnameable.retain(|known| known != path);
+        if refuse {
+            knobs.unnameable.push(path.to_owned());
+        }
+    }
+
+    /// Makes a plain rename replace its target, as some servers do.
+    pub fn rename_replaces(&self) {
+        self.knobs().rename_replaces = true;
     }
 
     /// Makes removing `path` fail, like a server that refuses.
@@ -245,6 +277,7 @@ impl RemoteFs for TestFs {
         offset: u64,
     ) -> BoxFuture<'a, Result<Box<dyn RemoteRead>, SftpError>> {
         Box::pin(async move {
+            self.opened();
             let inner = self.inner.open_read(path, offset).await?;
             let fault = self.knobs().read;
             Ok(Box::new(FaultStream {
@@ -261,6 +294,7 @@ impl RemoteFs for TestFs {
         mode: WriteMode,
     ) -> BoxFuture<'a, Result<Box<dyn RemoteWrite>, SftpError>> {
         Box::pin(async move {
+            self.opened();
             let inner = self.inner.open_write(path, mode).await?;
             let fault = {
                 let mut knobs = self.knobs();
@@ -294,7 +328,22 @@ impl RemoteFs for TestFs {
     }
 
     fn rename<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {
-        self.inner.rename(from, to)
+        Box::pin(async move {
+            let (refused, replaces) = {
+                let knobs = self.knobs();
+                (
+                    knobs.unnameable.iter().any(|path| path == to),
+                    knobs.rename_replaces,
+                )
+            };
+            if refused {
+                Err(SftpError::PermissionDenied(to.to_owned()))
+            } else if replaces {
+                self.inner.replace(from, to).await.map(drop)
+            } else {
+                self.inner.rename(from, to).await
+            }
+        })
     }
 
     fn set_permissions<'a>(

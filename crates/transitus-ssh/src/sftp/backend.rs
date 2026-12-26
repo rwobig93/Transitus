@@ -8,6 +8,15 @@
 //! [`ConflictPolicy::Resume`], which keeps it to continue from, and after a failure of a job with
 //! [`keep_partial_on_failure`](crate::transfer::TransferOptions::keep_partial_on_failure)).
 //!
+//! The one step that can lose the old file is replacing it on a server without an atomic
+//! rename. When that step fails the job ends with [`TransferError::Stranded`]: the temporary
+//! file is the whole new file, stays, and is named in the error. Trying again puts it in place
+//! before anything else is written.
+//!
+//! The destination is looked at before the transfer and again before the rename, so a file that
+//! appears meanwhile is not replaced unless
+//! [`may_replace`](crate::transfer::TransferOptions::may_replace) says so.
+//!
 //! Nothing is created executable: downloads use the local default mode and uploads the server's.
 //!
 //! Progress counts bytes handed to the file system. Over SFTP an upload keeps up to 16 write
@@ -21,12 +30,13 @@ use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 
-use super::{EntryKind, RemoteFs, RemoteWrite, SftpError, WriteMode};
+use super::{EntryKind, FileEntry, RemoteFs, RemoteWrite, SftpError, WriteMode};
 use crate::BoxFuture;
 use crate::transfer::paths::{self, display_safe};
+use crate::transfer::place::{Placed, Placement};
 use crate::transfer::{
     ConflictPolicy, TransferBackend, TransferContext, TransferDirection, TransferError,
-    TransferJob, TransferOutcome,
+    TransferJob, TransferOutcome, complete_upload_at,
 };
 
 /// Bytes moved per read/write step; progress is reported and cancellation checked between steps.
@@ -88,6 +98,12 @@ async fn local_kind(path: &Path) -> Result<Local, TransferError> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Local::Missing),
         Err(err) => Err(TransferError::local("cannot inspect the local file", &err)),
     }
+}
+
+/// The error for a failed replacement whose new file is whole at `part`.
+fn stranded(err: SftpError, part: &str) -> TransferError {
+    let err = TransferError::from(err);
+    TransferError::Stranded(format!("{err}; {}", complete_upload_at(part)))
 }
 
 fn shown(path: &Path) -> String {
@@ -155,7 +171,8 @@ impl FsTransferBackend {
                 ConflictPolicy::Resume if total == Some(len) => {
                     return Ok(TransferOutcome::Skipped);
                 }
-                ConflictPolicy::Resume => {}
+                ConflictPolicy::Resume if job.options.may_replace() => {}
+                ConflictPolicy::Resume => return Err(TransferError::Exists(shown(dest))),
             },
         }
         if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -167,13 +184,19 @@ impl FsTransferBackend {
         let part = job.local_part();
         let result = self.download_into(job, ctx, &part, total).await;
         let result = match result {
-            Ok(()) => tokio::fs::rename(&part, dest)
-                .await
-                .map_err(|err| TransferError::local("cannot move the finished file", &err)),
+            Ok(()) => {
+                let placement = Placement {
+                    part: &part,
+                    dest,
+                    options: &job.options,
+                };
+                placement.commit().await
+            }
             Err(err) => Err(err),
         };
         match result {
-            Ok(()) => Ok(TransferOutcome::Completed),
+            Ok(Placed::InPlace) => Ok(TransferOutcome::Completed),
+            Ok(Placed::LeftAlone) => Ok(TransferOutcome::Skipped),
             Err(err) => {
                 if !job.options.keeps_partial_after(&err) {
                     let _ = tokio::fs::remove_file(&part).await;
@@ -310,6 +333,8 @@ impl FsTransferBackend {
     ) -> Result<TransferOutcome, TransferError> {
         let source = job.local_path.as_path();
         paths::check_local_target(source)?;
+        let dest = job.remote_path.as_str();
+        let rescued = job.part_is_only_copy && self.rescue(job, ctx).await?;
         let meta = tokio::fs::metadata(source)
             .await
             .map_err(|err| TransferError::local("cannot read the local file", &err))?;
@@ -322,50 +347,119 @@ impl FsTransferBackend {
         let total = meta.len();
         ctx.progress.set_total(total);
 
-        let dest = job.remote_path.as_str();
-        let policy = job.options.conflict;
-        let existing = self.fs.stat(dest).await?;
-        if let Some(existing) = &existing {
-            if existing.kind == EntryKind::Dir {
-                return Err(TransferError::Remote(format!(
-                    "`{}` is a directory",
-                    display_safe(dest)
-                )));
+        let conflict = job.options.conflict;
+        if let Some(existing) = self.at_destination(job).await? {
+            if conflict == ConflictPolicy::Skip {
+                return Ok(TransferOutcome::Skipped);
             }
-            match policy {
-                ConflictPolicy::Fail => return Err(TransferError::Exists(display_safe(dest))),
-                ConflictPolicy::Skip => return Ok(TransferOutcome::Skipped),
-                ConflictPolicy::Overwrite => {}
-                ConflictPolicy::Resume if existing.size == Some(total) => {
+            if conflict == ConflictPolicy::Resume && existing.size == Some(total) {
+                if !job.part_is_only_copy {
                     return Ok(TransferOutcome::Skipped);
                 }
-                ConflictPolicy::Resume => {}
+                if rescued && self.upload_tail_matches(job, ctx, dest, total).await? {
+                    return Ok(TransferOutcome::Completed);
+                }
+            }
+            if !job.options.may_replace() {
+                return Err(TransferError::Exists(display_safe(dest)));
             }
         }
 
         let part = job.remote_part();
-        let result = self
-            .upload_into(job, ctx, &part, total, existing.is_some())
-            .await;
-        match result {
-            Ok(()) => Ok(TransferOutcome::Completed),
-            Err(err) => {
-                if !job.options.keeps_partial_after(&err) {
-                    let _ = self.fs.remove_file(&part).await;
-                }
-                Err(err)
-            }
+        let result = match self.upload_into(job, ctx, &part, total).await {
+            Ok(()) => self.place_upload(job, &part).await,
+            Err(err) => Err(err),
+        };
+        if let Err(err) = &result
+            && !job.options.keeps_partial_after(err)
+        {
+            let _ = self.fs.remove_file(&part).await;
         }
+        result
     }
 
-    /// Writes the local file to the remote `part` and renames it over the destination.
+    /// What has the destination's name on the server, which must not be a folder.
+    async fn at_destination(&self, job: &TransferJob) -> Result<Option<FileEntry>, TransferError> {
+        let existing = self.fs.stat(&job.remote_path).await?;
+        if existing.as_ref().is_some_and(|e| e.kind == EntryKind::Dir) {
+            return Err(TransferError::Remote(format!(
+                "`{}` is a directory",
+                display_safe(&job.remote_path)
+            )));
+        }
+        Ok(existing)
+    }
+
+    /// After an attempt that ended [`TransferError::Stranded`]: when nothing has the real name,
+    /// gives it to the whole file of that attempt, so the server holds a whole file under it
+    /// before this attempt writes anything. Returns whether it did.
+    async fn rescue(
+        &self,
+        job: &TransferJob,
+        ctx: &TransferContext,
+    ) -> Result<bool, TransferError> {
+        let part = job.remote_part();
+        let placed = async {
+            if self.fs.stat(&job.remote_path).await?.is_some()
+                || self.fs.stat(&part).await?.is_none()
+            {
+                return Ok(false);
+            }
+            self.fs.rename(&part, &job.remote_path).await?;
+            Ok(true)
+        };
+        let placed = placed.await.map_err(|err| stranded(err, &part))?;
+        ctx.progress.release_only_copy();
+        Ok(placed)
+    }
+
+    /// Gives the complete upload at `part` its real name. The destination is looked at again:
+    /// something may have taken the name while the bytes moved, and some servers replace on a
+    /// plain rename.
+    async fn place_upload(
+        &self,
+        job: &TransferJob,
+        part: &str,
+    ) -> Result<TransferOutcome, TransferError> {
+        let dest = job.remote_path.as_str();
+        if self.at_destination(job).await?.is_none() {
+            match self.fs.rename(part, dest).await {
+                Ok(()) => return Ok(TransferOutcome::Completed),
+                Err(SftpError::Exists(_)) => {}
+                Err(err) => {
+                    let err = TransferError::from(err);
+                    if !job.options.keeps_partial_after(&err) {
+                        return Err(err);
+                    }
+                    return Err(TransferError::Other(format!(
+                        "{err}; {}",
+                        complete_upload_at(part)
+                    )));
+                }
+            }
+        }
+        if job.options.may_replace() {
+            // SFTP v3 renames do not replace, so without an atomic replace the old file goes
+            // first; from then on `part` can be the only whole copy.
+            return match self.fs.replace(part, dest).await {
+                Ok(_) => Ok(TransferOutcome::Completed),
+                Err(err) => Err(stranded(err, part)),
+            };
+        }
+        if job.options.conflict == ConflictPolicy::Skip {
+            let _ = self.fs.remove_file(part).await;
+            return Ok(TransferOutcome::Skipped);
+        }
+        Err(TransferError::Exists(display_safe(dest)))
+    }
+
+    /// Writes the local file to the remote `part`.
     async fn upload_into(
         &self,
         job: &TransferJob,
         ctx: &TransferContext,
         part: &str,
         total: u64,
-        replace: bool,
     ) -> Result<(), TransferError> {
         let mut offset = 0;
         if job.options.conflict == ConflictPolicy::Resume
@@ -416,23 +510,7 @@ impl FsTransferBackend {
                 moved,
             });
         }
-        finish_writer(&mut writer, ctx).await?;
-        drop(writer);
-
-        // SFTP v3 renames do not replace, so without an atomic replace the old file goes first;
-        // the new one is complete and safe under the temporary name by then.
-        let moved = if replace {
-            self.fs.replace(part, &job.remote_path).await.map(drop)
-        } else {
-            self.fs.rename(part, &job.remote_path).await
-        };
-        moved.map_err(|err| {
-            TransferError::Remote(format!(
-                "{err}; the complete upload is at `{}`",
-                display_safe(part)
-            ))
-        })?;
-        Ok(())
+        finish_writer(&mut writer, ctx).await
     }
 }
 

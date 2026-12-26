@@ -270,22 +270,21 @@ async fn check_destination(
     match (remote, plan.is_tree) {
         (Remote::Missing, _) => Ok(None),
         (Remote::Unknown(reason), _) => Err(TransferError::Other(format!(
-            "cannot check whether `{shown}` exists ({reason}); choose to overwrite to upload anyway"
+            "cannot check whether `{shown}` exists ({reason}); start the upload again and choose \
+             to replace"
         ))),
         (Remote::Dir, false) => Err(TransferError::Remote(format!("`{shown}` is a directory"))),
         (Remote::File(_), true) => Err(TransferError::Remote(format!(
             "`{shown}` exists and is not a directory"
         ))),
-        (Remote::File(_) | Remote::Dir, _) if policy == ConflictPolicy::Fail => {
-            Err(TransferError::Exists(shown))
-        }
-        (Remote::File(_) | Remote::Dir, _) if policy == ConflictPolicy::Skip => {
+        _ if policy == ConflictPolicy::Skip => Ok(Some(TransferOutcome::Skipped)),
+        // SCP cannot continue a partial file, only recognize a complete one.
+        (Remote::File(size), false) if policy == ConflictPolicy::Resume && size == file_size => {
             Ok(Some(TransferOutcome::Skipped))
         }
-        // Resume: SCP cannot continue a partial file, only recognize a complete one. A
-        // directory is merged into.
-        (Remote::File(size), false) if size == file_size => Ok(Some(TransferOutcome::Skipped)),
-        _ => Ok(None),
+        // A folder is merged into.
+        _ if job.options.may_replace() => Ok(None),
+        _ => Err(TransferError::Exists(shown)),
     }
 }
 

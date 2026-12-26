@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use transitus_ssh::sftp::EntryKind;
 use transitus_ssh::transfer::paths::{numbered_name, remote_join, sanitize_component};
-use transitus_ssh::transfer::{ConflictPolicy, TransferDirection, TransferOptions};
+use transitus_ssh::transfer::{TransferDirection, TransferOptions};
 
 use super::browser::Side;
 use super::conflict::{Conflict, Verdict};
@@ -62,6 +62,8 @@ pub struct ActionItem {
     pub incoming: Option<EntryKind>,
     /// What is already at the destination, once looked at.
     pub existing: Option<EntryKind>,
+    /// The server could not say whether the destination exists, and the user is to decide.
+    pub unanswered: bool,
     /// The name Rename chose.
     pub target_name: Option<String>,
     /// Replace was chosen: the job overwrites.
@@ -80,6 +82,7 @@ impl ActionItem {
             dest_name,
             incoming: None,
             existing: None,
+            unanswered: false,
             target_name: None,
             overwrite: false,
             skipped: false,
@@ -122,14 +125,12 @@ impl<S> PlanItem<S> {
     /// answer to the question is the only way a transfer overwrites. A failed job keeps its
     /// temporary file so it can be resumed.
     pub fn options(&self) -> TransferOptions {
-        let conflict = if self.overwrite {
-            ConflictPolicy::Overwrite
+        let options = TransferOptions::default().keeping_partial_on_failure();
+        if self.overwrite {
+            options.agreed_to_replace()
         } else {
-            ConflictPolicy::Fail
-        };
-        TransferOptions::default()
-            .with_conflict(conflict)
-            .keeping_partial_on_failure()
+            options
+        }
     }
 }
 
@@ -161,9 +162,11 @@ impl TransferAction {
     }
 
     /// Notes what the look at the destinations found, in item order. A failed look counts as
-    /// nothing there: the job still fails on its own if something is.
-    pub fn record_found(&mut self, found: Vec<Found>) {
+    /// nothing there (the job still fails on its own if something is), or with `ask_unanswered`
+    /// as a question for the user.
+    pub fn record_found(&mut self, found: Vec<Found>, ask_unanswered: bool) {
         for (item, found) in self.items.iter_mut().zip(found) {
+            item.unanswered = ask_unanswered && found.existing.is_err();
             item.existing = found.existing.ok().flatten();
             if found.incoming.is_some() {
                 item.incoming = found.incoming;
@@ -171,17 +174,16 @@ impl TransferAction {
         }
     }
 
-    /// The items whose destination exists.
+    /// The items whose destination exists or has to be asked about.
     pub fn conflicts(&self) -> Vec<Conflict> {
         self.items
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| {
-                Some(Conflict {
-                    index,
-                    existing: item.existing?,
-                    incoming: item.incoming,
-                })
+            .filter(|(_, item)| item.existing.is_some() || item.unanswered)
+            .map(|(index, item)| Conflict {
+                index,
+                existing: item.existing,
+                incoming: item.incoming,
             })
             .collect()
     }
@@ -295,6 +297,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use transitus_ssh::transfer::ConflictPolicy;
+
     use super::*;
 
     fn action(names: &[&str]) -> TransferAction {
@@ -377,17 +381,26 @@ mod tests {
     fn only_items_that_were_found_are_conflicts_and_a_failed_look_is_none() {
         let mut action = action(&["a", "b", "c"]);
 
-        action.record_found(vec![
+        let found = vec![
             seen(Ok(Some(EntryKind::File))),
             seen(Err("denied".to_owned())),
             seen(Ok(None)),
-        ]);
+        ];
+        action.record_found(found.clone(), false);
 
         let conflicts = action.conflicts();
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].index, 0);
-        assert_eq!(conflicts[0].existing, EntryKind::File);
+        assert_eq!(conflicts[0].existing, Some(EntryKind::File));
         assert_eq!(conflicts[0].incoming, Some(EntryKind::File));
+
+        action.record_found(found, true);
+        let asked: Vec<_> = action
+            .conflicts()
+            .iter()
+            .map(|conflict| (conflict.index, conflict.existing))
+            .collect();
+        assert_eq!(asked, [(0, Some(EntryKind::File)), (1, None)]);
     }
 
     #[test]
@@ -395,10 +408,11 @@ mod tests {
         let mut action = action(&["a"]);
         action.items[0].incoming = None;
 
-        action.record_found(vec![Found {
+        let found = Found {
             existing: Ok(Some(EntryKind::Dir)),
             incoming: Some(EntryKind::Dir),
-        }]);
+        };
+        action.record_found(vec![found], false);
 
         assert_eq!(action.conflicts()[0].incoming, Some(EntryKind::Dir));
     }
@@ -451,7 +465,9 @@ mod tests {
         };
 
         assert_eq!(plain.options().conflict, ConflictPolicy::Fail);
+        assert!(!plain.options().replace_agreed);
         assert_eq!(replaced.options().conflict, ConflictPolicy::Overwrite);
+        assert!(replaced.options().replace_agreed);
         assert!(plain.options().keep_partial_on_failure);
         assert!(replaced.options().keep_partial_on_failure);
     }

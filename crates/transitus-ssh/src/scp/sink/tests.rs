@@ -123,3 +123,44 @@ async fn a_failed_scp_commit_leaves_no_part() {
     }
     assert!(parts_below(dir.path()).is_empty());
 }
+
+#[tokio::test]
+async fn an_scp_download_does_not_replace_a_new_file() {
+    for conflict in [ConflictPolicy::Fail, ConflictPolicy::Skip] {
+        let options = TransferOptions::default().with_conflict(conflict);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        let tree = dir.path().join("tree");
+        let in_tree = tree.join("a");
+
+        let single = download_during(b"C0644 15 top\n", b"\0", &file, options, || {
+            std::fs::write(&file, b"mine").unwrap();
+        })
+        .await;
+        let folder = download_during(
+            b"D0755 0 top\nC0644 15 a\n",
+            b"\0C0644 1 b\nb\0E\n",
+            &tree,
+            options,
+            || std::fs::write(&in_tree, b"mine").unwrap(),
+        )
+        .await;
+
+        if conflict == ConflictPolicy::Skip {
+            assert_eq!(single.state, TransferState::Skipped);
+            // A folder leaves the one item and goes on.
+            assert_eq!(folder.state, TransferState::Completed);
+            assert_eq!(std::fs::read(tree.join("b")).unwrap(), b"b");
+        } else {
+            for job in [single, folder] {
+                assert!(
+                    matches!(&job.state, TransferState::Failed(why) if why.ends_with("already exists")),
+                    "{job:?}"
+                );
+            }
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+        assert_eq!(std::fs::read(&in_tree).unwrap(), b"mine");
+        assert!(parts_below(dir.path()).is_empty());
+    }
+}

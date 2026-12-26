@@ -24,9 +24,9 @@ use super::message::{Effect, Message, Planned};
 use super::open::{FileAction, OpenResult};
 use super::typed::RemotePath;
 use super::{
-    ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, DeleteItem, DeletePhase, Drag,
-    EXISTS_ENDING, EditKind, FileBrowser, MAX_ROWS, NameEdit, OPEN_POPUP, PendingAction,
-    PlannedDelete, ROW_HEIGHT, join_notice, valid_name, within_remote,
+    ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, DeleteItem, DeletePhase, Drag, EditKind,
+    FileBrowser, MAX_ROWS, NameEdit, OPEN_POPUP, PendingAction, PlannedDelete, ROW_HEIGHT,
+    join_notice, valid_name, within_remote,
 };
 use crate::dialogs::popup;
 use crate::strings;
@@ -200,10 +200,14 @@ impl FileBrowser {
     /// The destinations of the action were looked at: ask about the ones that exist, or go on
     /// when none does.
     pub(super) fn destinations_checked(&mut self, ticket: u64, found: Vec<Found>) -> Vec<Effect> {
+        // With typed paths the job makes the same check as the look, so where that got no answer
+        // the upload can only go ahead if the user says so.
+        let probed = self.is_typed() && self.probe.is_some();
         let Some(pending) = self.checking(ticket) else {
             return Vec::new();
         };
-        pending.action.record_found(found);
+        let ask_unanswered = probed && pending.action.direction == TransferDirection::Upload;
+        pending.action.record_found(found, ask_unanswered);
         let conflicts = pending.action.conflicts();
         if conflicts.is_empty() {
             return self.finish_action();
@@ -1039,18 +1043,17 @@ impl FileBrowser {
         self.notice = Some(join_notice(notice, &notes));
     }
 
-    /// Starts a transfer again from zero, without a question. One that failed because the name
-    /// exists is tried as it was, so it never overwrites what the user was not asked about.
-    /// Continuing from the temporary file is the separate Resume button.
+    /// Starts a transfer again from zero, without a question: it replaces an existing file only
+    /// if the user chose that for this transfer. Continuing from the temporary file is the
+    /// separate Resume button.
     pub(super) fn retry(&mut self, id: TransferId) {
-        let exists = self.queue.job(id).is_some_and(|job| {
-            matches!(&job.state, TransferState::Failed(reason) if reason.ends_with(EXISTS_ENDING))
-        });
-        if exists {
-            self.queue.retry(id);
+        let agreed = (self.queue.job(id)).is_some_and(|job| job.options.replace_agreed);
+        let conflict = if agreed {
+            ConflictPolicy::Overwrite
         } else {
-            self.queue.retry_with(id, ConflictPolicy::Overwrite);
-        }
+            ConflictPolicy::Fail
+        };
+        self.queue.retry_with(id, conflict);
     }
 
     /// Whether a job that finished changed something the pane shows.
@@ -1245,7 +1248,8 @@ impl FileBrowser {
     }
 }
 
-/// The effect that removes the temporary files the `gone` SFTP and FTP jobs left behind.
+/// The effect that removes the temporary files the `gone` SFTP and FTP jobs left behind, except
+/// one that may be the only whole copy of its file.
 pub(super) fn discard_parts_of(gone: &[TransferJob]) -> Vec<Effect> {
     let (mut local, mut remote) = (Vec::new(), Vec::new());
     for job in gone.iter().filter(|job| {
@@ -1254,6 +1258,7 @@ pub(super) fn discard_parts_of(gone: &[TransferJob]) -> Vec<Effect> {
                 job.state,
                 TransferState::Failed(_) | TransferState::Cancelled
             )
+            && !job.part_is_only_copy
     }) {
         match job.direction {
             TransferDirection::Download => local.push(job.local_part()),

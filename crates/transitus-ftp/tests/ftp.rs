@@ -435,6 +435,43 @@ async fn a_new_ftp_upload_succeeds_when_the_server_refuses_to_delete_a_missing_f
 }
 
 #[tokio::test]
+async fn resume_after_already_exists_keeps_the_file() {
+    let (server, fs) = start(&Options::plain()).await;
+    let local = tempfile::tempdir().expect("temp dir");
+    let queue = TransferQueue::current();
+    fs.register_transfers(&queue);
+    server.fs.add_file("/srv/down.bin", &noise(200 * 1024, 11));
+    let target = local.path().join("down.bin");
+    let source = local.path().join("up.bin");
+    std::fs::write(&source, noise(200 * 1024, 12)).expect("write");
+
+    let keeping = TransferOptions::default().keeping_partial_on_failure();
+    let mut failed = Vec::new();
+    for request in [
+        TransferRequest::download(TransferProtocol::Ftp, "/srv/down.bin", &target),
+        TransferRequest::upload(TransferProtocol::Ftp, &source, "/srv/up.bin"),
+    ] {
+        server.cut_next_transfer(CutAfter(50_000));
+        failed.push(run(&queue, request.with_options(keeping)).await.0);
+    }
+    std::fs::write(&target, b"mine").expect("write");
+    server.fs.add_file("/srv/up.bin", b"theirs");
+
+    for id in failed {
+        for _ in 0..2 {
+            assert!(queue.retry_with(id, ConflictPolicy::Resume));
+            let job = bounded(queue.wait(id)).await.expect("job");
+            assert!(
+                matches!(&job.state, TransferState::Failed(why) if why.ends_with("already exists")),
+                "{job:?}"
+            );
+        }
+    }
+    assert_eq!(read(&target), b"mine");
+    assert_eq!(server.fs.contents("/srv/up.bin"), Some(b"theirs".to_vec()));
+}
+
+#[tokio::test]
 async fn a_failed_transfer_without_keep_partial_leaves_nothing_behind() {
     let (server, fs) = start(&Options::plain()).await;
     let local = tempfile::tempdir().expect("temp dir");

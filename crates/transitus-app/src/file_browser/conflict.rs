@@ -15,6 +15,8 @@
 //! - Replace is offered only when the incoming and the existing item are the same kind (file over
 //!   file, folder over folder). A later conflict that cannot be replaced is asked on its own
 //!   under a stored Replace all, and the stored answer goes on for the items after it;
+//! - an upload whose name the server could not check is asked about too, with Replace and Cancel
+//!   only: replacing is never assumed, and without an answer the job would refuse to start;
 //! - Escape is a single Cancel, never Cancel all.
 
 use std::collections::VecDeque;
@@ -40,6 +42,10 @@ impl Answer {
     fn replaces(self) -> bool {
         matches!(self, Self::Replace | Self::ReplaceAll)
     }
+
+    fn renames(self) -> bool {
+        matches!(self, Self::Rename | Self::RenameAll)
+    }
 }
 
 /// What happens to one conflicting item.
@@ -58,26 +64,33 @@ pub enum ApplyAll {
     Cancel,
 }
 
-/// One item of the action whose destination already exists.
+/// One item of the action whose destination already exists, or may exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Conflict {
     /// The item's position in the action.
     pub index: usize,
-    /// What is at the destination.
-    pub existing: EntryKind,
+    /// What is at the destination; `None` when the server could not say whether anything is.
+    pub existing: Option<EntryKind>,
     /// What is being sent, when known (a typed download does not know what the server holds).
     pub incoming: Option<EntryKind>,
 }
 
 impl Conflict {
     /// Whether Replace is possible: a file over a file or a folder over a folder. An unknown
-    /// incoming kind counts as a file, so it replaces an existing file only.
+    /// incoming kind counts as a file, so it replaces an existing file only. When the server
+    /// could not say what exists, Replace is the only way to send the item at all.
     pub fn can_replace(&self) -> bool {
-        matches!(
-            (self.existing, self.incoming),
-            (EntryKind::File, None | Some(EntryKind::File))
-                | (EntryKind::Dir, Some(EntryKind::Dir))
-        )
+        match self.existing {
+            None => true,
+            Some(EntryKind::File) => matches!(self.incoming, None | Some(EntryKind::File)),
+            Some(EntryKind::Dir) => self.incoming == Some(EntryKind::Dir),
+            Some(_) => false,
+        }
+    }
+
+    /// Whether a free name can be found: not on a server that cannot say what exists.
+    pub fn can_rename(&self) -> bool {
+        self.existing.is_some()
     }
 }
 
@@ -93,11 +106,11 @@ pub fn answer_verdict(answer: Answer) -> (Verdict, Option<ApplyAll>) {
     }
 }
 
-/// What the stored "all" answer decides for `conflict`; `None` means the item is asked. Replace
-/// all never replaces what cannot be replaced.
+/// What the stored "all" answer decides for `conflict`; `None` means the item is asked. An
+/// answer never covers an item it could not be given to on its own.
 pub fn policy_verdict(policy: Option<ApplyAll>, conflict: &Conflict) -> Option<Verdict> {
     match policy? {
-        ApplyAll::Rename => Some(Verdict::Rename),
+        ApplyAll::Rename => conflict.can_rename().then_some(Verdict::Rename),
         ApplyAll::Cancel => Some(Verdict::Skip),
         ApplyAll::Replace => conflict.can_replace().then_some(Verdict::Replace),
     }
@@ -160,6 +173,11 @@ impl ConflictQueue {
         self.current().is_some_and(Conflict::can_replace)
     }
 
+    /// Whether the popup offers Rename (and Rename all) for the current conflict.
+    pub fn offers_rename(&self) -> bool {
+        self.current().is_some_and(Conflict::can_rename)
+    }
+
     /// Takes the answer to the current conflict, then decides every following conflict the stored
     /// "all" answer covers. An answer the popup could not have sent is ignored.
     pub fn answer(&mut self, answer: Answer) -> Progress {
@@ -168,6 +186,7 @@ impl ConflictQueue {
         }
         if (answer.applies_to_all() && !self.offers_all())
             || (answer.replaces() && !self.offers_replace())
+            || (answer.renames() && !self.offers_rename())
         {
             return Progress::Ask;
         }
@@ -199,7 +218,7 @@ mod tests {
     fn file(index: usize) -> Conflict {
         Conflict {
             index,
-            existing: EntryKind::File,
+            existing: Some(EntryKind::File),
             incoming: Some(EntryKind::File),
         }
     }
@@ -207,8 +226,15 @@ mod tests {
     fn folder_over_file(index: usize) -> Conflict {
         Conflict {
             index,
-            existing: EntryKind::File,
+            existing: Some(EntryKind::File),
             incoming: Some(EntryKind::Dir),
+        }
+    }
+
+    fn unanswered(index: usize) -> Conflict {
+        Conflict {
+            existing: None,
+            ..file(index)
         }
     }
 
@@ -231,7 +257,7 @@ mod tests {
         for (existing, incoming, replaceable) in kinds {
             let conflict = Conflict {
                 index: 0,
-                existing,
+                existing: Some(existing),
                 incoming,
             };
             assert_eq!(
@@ -240,6 +266,25 @@ mod tests {
                 "{existing:?} / {incoming:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_item_the_server_could_not_check_is_replaced_or_cancelled_never_renamed() {
+        let mut asked = queue(vec![file(0), unanswered(1), unanswered(2)]);
+
+        assert_eq!(asked.answer(Answer::RenameAll), Progress::Ask);
+        assert_eq!(asked.current().map(|c| c.index), Some(1));
+        assert!(asked.offers_replace() && !asked.offers_rename());
+        assert_eq!(asked.answer(Answer::Rename), Progress::Ask);
+        assert_eq!(asked.current().map(|c| c.index), Some(1), "ignored");
+        assert_eq!(
+            asked.answer(Answer::ReplaceAll),
+            Progress::Done(vec![
+                (0, Verdict::Rename),
+                (1, Verdict::Replace),
+                (2, Verdict::Replace)
+            ])
+        );
     }
 
     #[test]

@@ -773,15 +773,22 @@ impl FileBrowser {
         };
 
         let name = display_safe(item.dest_name.as_deref().unwrap_or(&item.name));
-        let mut body = column![
-            text(strings::sftp_conflict_body(pending.action.direction, &name))
-                .size(style::TEXT_BASE)
-        ]
-        .spacing(GAP);
-        if conflict.existing == EntryKind::Dir {
+        let (title, question) = if conflict.existing.is_some() {
+            (
+                strings::SFTP_CONFLICT_TITLE,
+                strings::sftp_conflict_body(pending.action.direction, &name),
+            )
+        } else {
+            (
+                strings::SFTP_CONFLICT_UNKNOWN_TITLE,
+                strings::sftp_conflict_unknown_body(&name),
+            )
+        };
+        let mut body = column![text(question).size(style::TEXT_BASE)].spacing(GAP);
+        if conflict.existing == Some(EntryKind::Dir) {
             body = body.push(text(strings::SFTP_CONFLICT_FOLDER_HINT).size(style::TEXT_BASE));
         }
-        if queue.total() > 1 {
+        if queue.total() > 1 && conflict.existing.is_some() {
             body = body.push(
                 text(strings::sftp_conflict_count(
                     queue.conflicts(),
@@ -794,7 +801,7 @@ impl FileBrowser {
 
         let mut popup = Popup::new(
             CONFLICT_POPUP,
-            strings::SFTP_CONFLICT_TITLE,
+            title,
             Message::ConflictAnswered(ticket, Answer::Cancel),
         )
         .body(body.into());
@@ -804,9 +811,11 @@ impl FileBrowser {
             first.push(button(strings::SFTP_CONFLICT_REPLACE, Answer::Replace).danger());
             second.push(button(strings::SFTP_CONFLICT_REPLACE_ALL, Answer::ReplaceAll).danger());
         }
-        first.push(button(strings::SFTP_CONFLICT_RENAME, Answer::Rename));
+        if queue.offers_rename() {
+            first.push(button(strings::SFTP_CONFLICT_RENAME, Answer::Rename));
+            second.push(button(strings::SFTP_CONFLICT_RENAME_ALL, Answer::RenameAll));
+        }
         first.push(button(strings::SFTP_CONFLICT_CANCEL, Answer::Cancel).safe());
-        second.push(button(strings::SFTP_CONFLICT_RENAME_ALL, Answer::RenameAll));
         second.push(button(strings::SFTP_CONFLICT_CANCEL_ALL, Answer::CancelAll).safe());
         for answer in first {
             popup = popup.button(answer);

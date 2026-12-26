@@ -838,10 +838,6 @@ impl FileBrowser {
     }
 }
 
-/// How the reason of a job that failed because its destination exists ends
-/// (`TransferError::Exists`).
-const EXISTS_ENDING: &str = "already exists";
-
 /// `notice` followed by the extra `notes`, separated by commas.
 fn join_notice(notice: String, notes: &[String]) -> String {
     notes

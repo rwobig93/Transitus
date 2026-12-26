@@ -348,6 +348,14 @@ pub fn sftp_conflict_body(
     }
 }
 
+pub const SFTP_CONFLICT_UNKNOWN_TITLE: &str = "Name could not be checked";
+
+pub fn sftp_conflict_unknown_body(name: &str) -> String {
+    format!(
+        "The server could not say whether {name} exists in this folder. Replace uploads it and overwrites what has that name"
+    )
+}
+
 pub fn sftp_conflict_count(conflicts: usize, total: usize) -> String {
     format!("{conflicts} of {total} items already exist")
 }

@@ -11,7 +11,7 @@ use transitus_ssh::BoxFuture;
 use transitus_ssh::sftp::{DeleteLimits, FileEntry, FsTransferBackend, MemoryFs};
 use transitus_ssh::transfer::{
     ConflictPolicy, TransferBackend, TransferContext, TransferDirection, TransferError,
-    TransferJob, TransferOutcome, TransferRequest, TransferState,
+    TransferJob, TransferOptions, TransferOutcome, TransferRequest, TransferState,
 };
 
 use super::action::ActionItem;
@@ -947,6 +947,19 @@ async fn replace_on_a_folder_merges_and_never_deletes() {
 }
 
 #[tokio::test]
+async fn replace_on_a_folder_agrees_for_every_file_of_it() {
+    let mut rig = rig_with_folder_clash().await;
+    rig.download("d").await;
+
+    rig.answer(Answer::Replace).await;
+
+    let jobs = jobs(&rig);
+    assert!(jobs.len() > 1, "{jobs:?}");
+    assert!(jobs.iter().all(|job| job.options.replace_agreed));
+    rig.finish_transfers().await;
+}
+
+#[tokio::test]
 async fn rename_on_a_folder_leaves_the_original_untouched() {
     let mut rig = rig_with_folder_clash().await;
     rig.download("d").await;
@@ -1737,12 +1750,23 @@ async fn pressed_after_failure(
     first: TransferError,
     button: fn(TransferId) -> Message,
 ) -> Vec<Run> {
+    let download = TransferRequest::download(TransferProtocol::Sftp, "/srv/f.bin", "f.bin");
+    pressed_after(first, download, &[button]).await.0
+}
+
+/// Fails `request` once, presses `buttons` on its row one after the other and returns what each
+/// run was handed, with the panel.
+async fn pressed_after(
+    first: TransferError,
+    request: TransferRequest,
+    buttons: &[fn(TransferId) -> Message],
+) -> (Vec<Run>, Rig) {
     let fs = MemoryFs::new();
     let dir = tempfile::tempdir().unwrap();
     let queue = TransferQueue::current();
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     queue.register_backend(
-        TransferProtocol::Sftp,
+        request.protocol,
         Arc::new(Flaky {
             first: std::sync::Mutex::new(Some(first)),
             seen: Arc::clone(&seen),
@@ -1754,19 +1778,16 @@ async fn pressed_after_failure(
         fs,
         dir,
     };
-    let id = queue
-        .enqueue(TransferRequest::download(
-            TransferProtocol::Sftp,
-            "/srv/f.bin",
-            rig.local_file("f.bin"),
-        ))
-        .unwrap();
+    let id = queue.enqueue(request).unwrap();
     queue.wait(id).await;
 
-    rig.send(button(id)).await;
-    queue.wait(id).await;
+    for button in buttons {
+        rig.send(button(id)).await;
+        queue.wait(id).await;
+    }
 
-    seen.lock().unwrap().clone()
+    let seen = seen.lock().unwrap().clone();
+    (seen, rig)
 }
 
 fn connection_lost() -> TransferError {
@@ -1792,14 +1813,87 @@ async fn retry_starts_an_interrupted_transfer_again_from_zero() {
 
     assert_eq!(
         runs,
-        [(ConflictPolicy::Fail, 0), (ConflictPolicy::Overwrite, 0)]
+        [(ConflictPolicy::Fail, 0), (ConflictPolicy::Fail, 0)],
+        "nobody agreed to replace anything"
     );
+
+    let agreed = TransferRequest::download(TransferProtocol::Sftp, "/srv/f.bin", "f.bin")
+        .with_options(TransferOptions::default().agreed_to_replace());
+    let (runs, _) = pressed_after(connection_lost(), agreed, &[Message::Retry]).await;
+    assert_eq!(
+        runs,
+        [
+            (ConflictPolicy::Overwrite, 0),
+            (ConflictPolicy::Overwrite, 0)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn restart_of_a_resumed_job_without_consent_does_not_overwrite() {
+    let mut rig = Rig::new().await;
+    rig.fs.add_file("/srv/f.bin", b"from the server");
+    std::fs::write(rig.local_file("f.bin"), b"mine").unwrap();
+    let queue = rig.browser.queue().clone();
+    let request = TransferRequest::download(
+        TransferProtocol::Sftp,
+        "/srv/f.bin",
+        rig.local_file("f.bin"),
+    );
+    let id = queue.enqueue(request).unwrap();
+    queue.wait(id).await;
+
+    for button in [Message::Resume, Message::Retry, Message::Resume] {
+        rig.send(button(id)).await;
+        let job = queue.wait(id).await.unwrap();
+        assert!(
+            matches!(&job.state, TransferState::Failed(why) if why.ends_with("already exists")),
+            "{job:?}"
+        );
+        assert!(!job.options.replace_agreed);
+    }
+    assert_eq!(rig.local_bytes("f.bin"), b"mine");
+}
+
+#[tokio::test]
+async fn an_scp_upload_refused_as_existing_retries_without_overwrite() {
+    for first in [
+        TransferError::Exists("/srv/f.bin".to_owned()),
+        // Part of the file may be on the server under its real name; that is no agreement.
+        connection_lost(),
+    ] {
+        let upload = TransferRequest::upload(TransferProtocol::Scp, "f.bin", "/srv/f.bin");
+        let (runs, _) = pressed_after(first, upload, &[Message::Retry]).await;
+        assert!(
+            runs.iter().all(|run| run.0 == ConflictPolicy::Fail),
+            "{runs:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_replace_keeps_the_uploaded_part_through_clear_finished() {
+    let stranded = || TransferError::Stranded("the complete upload is at `x`".to_owned());
+    let upload = || {
+        TransferRequest::upload(TransferProtocol::Sftp, "f.bin", "/srv/f.bin")
+            .with_options(TransferOptions::default().agreed_to_replace())
+    };
+    let buttons: [fn(TransferId) -> Message; 2] = [Message::Remove, |_| Message::ClearFinished];
+    for button in buttons {
+        let (_, mut rig) = pressed_after(stranded(), upload(), &[]).await;
+        let job = jobs(&rig).remove(0);
+        rig.fs.add_file(&job.remote_part(), b"the only copy");
+
+        rig.send(button(job.id)).await;
+
+        assert!(jobs(&rig).is_empty());
+        assert!(rig.fs.exists(&job.remote_part()));
+    }
 }
 
 #[tokio::test]
 async fn retry_does_not_overwrite_a_name_that_appeared_meanwhile() {
     let error = TransferError::Exists("f.bin".to_owned());
-    assert!(error.to_string().ends_with(EXISTS_ENDING));
 
     let runs = pressed_after_failure(error, Message::Retry).await;
 
@@ -4125,7 +4219,7 @@ async fn a_typed_upload_to_a_name_the_server_has_asks_and_follows_the_answer() {
 }
 
 #[tokio::test]
-async fn a_typed_upload_goes_ahead_without_asking_when_the_server_cannot_say() {
+async fn a_typed_upload_asks_before_it_replaces_what_the_server_cannot_say() {
     let mut rig = TypedRig::new().await;
     std::fs::write(rig.dir.path().join("f.txt"), b"local").unwrap();
     rig.type_path("/up").await;
@@ -4134,17 +4228,27 @@ async fn a_typed_upload_goes_ahead_without_asking_when_the_server_cannot_say() {
 
     rig.send(Message::Transfer(Side::Local)).await;
 
+    assert!(rig.is_asking());
+    let words = conflict_texts(&rig.browser);
     assert!(
-        !rig.is_asking(),
-        "an unanswered look never blocks a transfer"
+        words
+            .iter()
+            .any(|t| t.starts_with("The server could not say whether f.txt exists")),
+        "{words:?}"
     );
+    assert_eq!(
+        conflict_answers(&rig.browser),
+        [Answer::Replace, Answer::Cancel]
+    );
+    rig.answer(Answer::Cancel).await;
+    assert!(rig.jobs().is_empty());
+
+    rig.send(Message::Transfer(Side::Local)).await;
+    rig.answer(Answer::Replace).await;
     let jobs = rig.jobs();
     assert_eq!(jobs.len(), 1);
-    assert_eq!(
-        jobs[0].options.conflict,
-        ConflictPolicy::Fail,
-        "the job still refuses an existing name by itself"
-    );
+    assert_eq!(jobs[0].options.conflict, ConflictPolicy::Overwrite);
+    assert!(jobs[0].options.replace_agreed);
     rig.browser.queue().cancel_all();
 }
 

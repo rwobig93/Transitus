@@ -21,6 +21,7 @@ GitLab-side settings cannot be read from a checkout. Each row names the command 
 | Environment scopes | `RELEASE_TOKEN` scoped to `release-tagging`, `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` to `release-signing`, `WT_GITHUB_MIRROR_TOKEN` to `release-github` | `glab api projects/:id/variables \| jq '.[] \| {key, environment_scope}'` | `done` (applied by the owner before release; the secret canary below confirms it on the first protected tag) |
 | Secret canary | Every package job starts with `xtask release-guard --secrets-only`, which fails when `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD`, `RELEASE_TOKEN` or `WT_GITHUB_MIRROR_TOKEN` is in the job environment and prints their names only | `package:windows:release` and `package:linux:release` of a protected `v*` tag pipeline log `release-guard: no release secret in the environment` | `open` until the first protected tag after the scopes are set |
 | Daily advisory schedule | A pipeline schedule on `main` with a daily cron and the variable `SCHEDULE_KIND` = `advisories` | `glab api projects/:id/pipeline_schedules/<id>` shows it active with that variable | `open` |
+| ggshield key (optional) | `GITGUARDIAN_API_KEY` masked, **not** protected (merge request branches are not) and scoped to the environment `secret-scan`. Without it `secret:ggshield` passes and contacts nothing. The ignores of `.gitguardian.yaml` are mirrored in the GitGuardian dashboard | `glab api projects/:id/variables \| jq '.[] \| {key, masked, protected, environment_scope}'` | `open`, optional |
 
 ### Hardening still to apply
 
@@ -30,7 +31,7 @@ GitLab-side settings cannot be read from a checkout. Each row names the command 
 
 ### Image pinning
 
-Every Rust build job takes its image from the single `$CI_LINUX_IMAGE` variable in `.gitlab-ci.yml`: `.linux_job` in `ci/quality.yml` (used by the lint, test, deny, commit-lint, interop, `script-examples:lua-js`, `fuzz:scheduled`, package, `plan-release`, `release-notes`, `release-sbom` and `merge-sha256sums` jobs) and `.release_secret_job` in `ci/release.yml` (used by `tag-release`, `sign-manifest`, `publish-release` and `publish-github`). The other images (Semgrep, the bare Ubuntu 24.04 image of the `smoke:*` jobs (`CI_SMOKE_LINUX_IMAGE` in `ci/package.yml`, from `public.ecr.aws` to avoid Docker Hub pull limits), the Python image of the `script-examples:python` and `builtin-scripts:python` jobs, the image-build tool, and the VNC and RDP service images) are pinned by digest in the `ci/*.yml` file that uses them. The pinning convention is described next to `CI_LINUX_IMAGE`
+Every Rust build job takes its image from the single `$CI_LINUX_IMAGE` variable in `.gitlab-ci.yml`: `.linux_job` in `ci/quality.yml` (used by the lint, test, deny, commit-lint, interop, `script-examples:lua-js`, `fuzz:scheduled`, package, `plan-release`, `release-notes`, `release-sbom` and `merge-sha256sums` jobs) and `.release_secret_job` in `ci/release.yml` (used by `tag-release`, `sign-manifest`, `publish-release` and `publish-github`). The other images (Semgrep, the bare Ubuntu 24.04 image of the `smoke:*` jobs (`CI_SMOKE_LINUX_IMAGE` in `ci/package.yml`, from `public.ecr.aws` to avoid Docker Hub pull limits), the Python image of the `script-examples:python` and `builtin-scripts:python` jobs, the ggshield image of `secret:ggshield`, the image-build tool, and the VNC and RDP service images) are pinned by digest in the `ci/*.yml` file that uses them. The pinning convention is described next to `CI_LINUX_IMAGE`
 
 The analyzer image of the GitLab-managed `Jobs/Secret-Detection.gitlab-ci.yml` template, included by `ci/quality.yml`, is the one exception. It follows a major version (`SECRETS_ANALYZER_VERSION: "7"`, set explicitly in `secret_detection`) instead of a digest. The value of a secret-detection analyzer is its current pattern database, and pinning an exact digest would stop it from catching newly published patterns. A build environment is the opposite case, where reproducibility matters most
 
@@ -48,6 +49,14 @@ GitLab's Semgrep-based analyzer does not scan Rust (Rust is Advanced SAST only, 
 - `scripts/semgrep.sh` is the single implementation. `scripts/semgrep.sh --docker` runs it on a host without Semgrep
 
 To update a pin, change `CI_SEMGREP_IMAGE`, `SEMGREP_RULES_COMMIT` and `SEMGREP_RULES_SHA256` in `ci/semgrep.yml`, re-run the scan, triage what changed and update the baseline in the same commit
+
+### ggshield secret scan
+
+`secret:ggshield` (`ci/quality.yml`) scans the commits of a merge request with ggshield, and blocks the merge on a finding. It is optional: without `GITGUARDIAN_API_KEY` it prints `no GITGUARDIAN_API_KEY, scan skipped` and passes. With the key, **the file contents of the new commits are sent to GitGuardian**
+
+The variable must be masked, unprotected and scoped to the environment `secret-scan`, which only this job declares. As it is unprotected, whoever can push a merge request branch can change the job and read the key, so use a key that only allows scanning
+
+Developers can run the same check before a commit with `ggshield secret scan pre-commit`. It is not set up as a hook
 
 ### cargo-deny configuration
 
@@ -135,6 +144,7 @@ The supply-chain and CI rules of the threat model are in [security-model.md](sec
 | Minisign key only in the protected release job | Holds for which pipeline runs `sign-manifest`. For environment reachability the required scopes are `release-signing` for the `MINISIGN_*` pair , `release-tagging` for `RELEASE_TOKEN` and `release-github` for `WT_GITHUB_MIRROR_TOKEN`, and the secret canary fails any package job that still receives one, see [Secret reachability](#secret-reachability) | `open` until the scopes are confirmed |
 | SAST that covers Rust | `sast:semgrep-rust` with a triaged baseline covers Rust, Python and JavaScript, see [SAST](#sast) | `done` |
 | Secret detection on merge requests | `secret_detection` from the GitLab template, merge requests only, on the `general` runner. The template job is `allow_failure: true` and writes a report only (the Free tier has no merge request widget), so the blocking check is the `secrets` rules of `sast:semgrep-rust` | `done` |
+| Optional secret scan of merge request commits | `secret:ggshield` runs `ggshield secret scan ci` and blocks on a finding once `GITGUARDIAN_API_KEY` is set, see [ggshield](#ggshield-secret-scan) | `open`, optional |
 | cargo-fuzz for the VT parser, protocol framing and importers | `fuzz:scheduled` runs all 30 targets of `fuzz/` on the weekly schedule (`ci/fuzz.yml`) | `done` |
 | Shared runner state between merge requests and releases | Release packages build on the `windows` and `general` runners that also run merge request jobs, with the mitigations in [Release builds on shared runners](#release-builds-on-shared-runners) | `accepted risk` |
 
@@ -143,6 +153,7 @@ The supply-chain and CI rules of the threat model are in [security-model.md](sec
 - cargo-deny `[advisories]` config: <https://embarkstudios.github.io/cargo-deny/checks/advisories/cfg.html>
 - cargo-deny `[bans]` config: <https://embarkstudios.github.io/cargo-deny/checks/bans/cfg.html>
 - GitLab Secret Detection analyzer versioning: <https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure/>
+- ggshield in GitLab pipelines: <https://docs.gitguardian.com/ggshield-docs/integrations/cicd-integrations/gitlab-pipelines>
 - GitLab SAST language support: <https://docs.gitlab.com/user/application_security/sast/>
 - Semgrep CLI (`--metrics`, `--config` with local rule directories): <https://semgrep.dev/docs/cli-reference>, <https://semgrep.dev/docs/metrics>; rules: <https://github.com/semgrep/semgrep-rules>
 - GitLab `CI_DEBUG_TRACE` risk: <https://gitlab.com/gitlab-org/gitlab/-/issues/21833>, <https://docs.gitlab.com/ci/variables/>

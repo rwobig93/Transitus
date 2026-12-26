@@ -256,3 +256,32 @@ deny:advisories:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - bash scripts/xtask.sh deny --only advisories
+
+# Optional ggshield scan of the merge request's commits (docs/dev/ci-security.md). It sends their
+# content to GitGuardian, and only when the masked variable GITGUARDIAN_API_KEY exists. The check
+# is in the script because `rules` cannot see an environment-scoped variable. The environment
+# hands the key to this job alone, and nothing is compiled beside it.
+secret:ggshield:
+  extends: .mr_job
+  stage: security
+  tags:
+    - general
+  # gitguardian/ggshield v1.57.0 (Docker Hub, latest stable release), index digest checked 2026-12-26.
+  image:
+    name: "gitguardian/ggshield@sha256:d3d524a9c4b8ec938c75f5a2517b1c53805e141d5b57eeedd42ceb402c3285ff"
+    entrypoint: [""]
+  environment:
+    name: secret-scan
+    action: prepare
+  dependencies: []
+  cache: []
+  variables:
+    # `secret scan ci` reads every commit since the target branch.
+    GIT_DEPTH: "0"
+  script:
+    - |
+      if [ -z "${GITGUARDIAN_API_KEY:-}" ]; then
+        echo "no GITGUARDIAN_API_KEY, scan skipped"
+        exit 0
+      fi
+      ggshield secret scan ci

@@ -6,7 +6,7 @@ This page describes how releases are cut, signed and published, how to set the p
 
 ## How a release happens
 
-1. The merge request pipeline runs every check automatically: lint, commit lint, tests, interop, script examples, Semgrep, secret detection, cargo-deny, and the `package:windows` and `package:linux` jobs that build all five packages. The MR can only merge when its pipeline passes
+1. The merge request pipeline runs every check automatically: lint, commit lint, tests, interop, script examples, Semgrep, secret detection, the optional ggshield scan, cargo-deny, and the `package:windows` and `package:linux` jobs that build all five packages. The MR can only merge when its pipeline passes
 2. The merge lands on `main`. The `main` pipeline has two jobs and nothing else, so a merge cannot fail it on code, flaky tests or newly published advisories. `plan-release` runs `xtask version next` and stores the answer as an artifact
 3. `tag-release` reads that answer:
    - `<version> (no release)` - logs `no releasable commits since v<version> ... - not tagging` and exits 0 without contacting the remote
@@ -25,7 +25,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `test:linux`, `test:windows` | yes | - | - | - |
 | `vnc-interop:*` (4 jobs), `rdp-interop`, `ftp-interop` | yes | - | - | - |
 | `script-examples:lua-js`, `script-examples:python`, `builtin-scripts:python` | yes | - | - | - |
-| `sast:semgrep-rust`, `secret_detection` | yes | - | - | - |
+| `sast:semgrep-rust`, `secret_detection`, `secret:ggshield` (scans only with a key) | yes | - | - | - |
 | `deny:policy` | yes | - | - | - |
 | `deny:advisories` | yes | - | - | yes |
 | `package:windows` (MSI and zip), `package:linux` (deb, AppImage and tarball) | yes | - | - | - |

@@ -20,6 +20,7 @@ use transitus_script::api::{
 use transitus_script::host::{
     EngineRegistry, Manifest, MemoryLog, Parameters, RunOrigin, RunRequest, ScriptHost,
 };
+use transitus_script::rpc::Scope;
 use uuid::Uuid;
 
 /// The vault entry that `netops-ro` names in [`NoGui`].
@@ -523,6 +524,44 @@ fn every_example_opens_with_the_manifest_and_the_parameters_it_documents() {
             shipped.file
         );
     }
+}
+
+/// The texts between backticks in `text`, in order.
+fn code_spans(text: &str) -> Vec<&str> {
+    text.split('`').skip(1).step_by(2).collect()
+}
+
+#[test]
+fn the_docs_list_every_scope() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let read = |page: &str| std::fs::read_to_string(docs.join(page)).expect("page");
+    let all: Vec<&str> = Scope::ALL.iter().map(|scope| scope.as_str()).collect();
+
+    let capabilities = read("user/scripting-capabilities.md");
+    let row = capabilities
+        .lines()
+        .find_map(|line| line.strip_prefix("| `api` |"))
+        .and_then(|row| row.split('|').next())
+        .expect("the row of the `api` key");
+    assert_eq!(code_spans(row), all, "scripting-capabilities.md");
+
+    let policy = read("admin/local-api-policy.md");
+    let sentence = policy
+        .split_once("The scopes are ")
+        .and_then(|(_, rest)| rest.split(". ").next())
+        .expect("the sentence that lists the scopes");
+    assert_eq!(code_spans(sentence), all, "local-api-policy.md");
+
+    let examples = read("user/script-examples.md");
+    let table = examples
+        .split_once("| Scope | Allows |")
+        .and_then(|(_, rest)| rest.split("\n\n").next())
+        .expect("the table of scopes");
+    let rows: Vec<&str> = table
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `")?.split('`').next())
+        .collect();
+    assert_eq!(rows, all, "script-examples.md");
 }
 
 #[test]

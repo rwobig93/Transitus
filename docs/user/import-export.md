@@ -76,7 +76,7 @@ Good to know:
 
 - Keyboard: Tab walks the controls, the drop-down lists change with the arrow keys and open with Enter or Space, and Escape closes the window
 - Closing the window while the import writes asks first. **Close and stop** stops the import if it has not started writing; once it writes, it finishes, all or nothing. **Keep waiting** (also Escape and Enter) keeps the window open
-- If the data changed between the preview and **Import** so that a new conflict appears, nothing is written and the window says why. **Back** and **Preview** show the new state
+- If the data changed between the preview and **Import** so that an item, or a setting you apply, would be treated differently from what the preview showed, nothing is written and the window says why. **Back** and **Preview** show the new state
 - Button bars whose buttons run a script import only when that script is in your [script library](scripting.md); otherwise the preview says which hook is missing
 
 ## Native export file

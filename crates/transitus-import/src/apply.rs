@@ -395,19 +395,20 @@ impl EntityVisitor for Classifier<'_> {
 }
 
 impl ImportPreview {
-    /// Writes the import. The target is classified again first, so a change since the
-    /// preview cannot slip past conflict resolution; every conflict needs a resolution and
-    /// nothing is written unless all of them have one.
+    /// Writes the import. The target is classified again first: when that differs from what the
+    /// preview showed, the import is refused, so nothing is written that nobody saw. Every conflict
+    /// needs a resolution and nothing is written unless all of them have one.
     pub fn apply(
         self,
         resolutions: &Resolutions,
         target: &mut ImportTarget<'_>,
     ) -> Result<ImportReport> {
+        let (items, settings, script_changes) = target.classify(&self.bundle)?;
+        self.check_unchanged(&items, &settings, &script_changes)?;
         let mut bundle = self.bundle;
         let make_defaults = self.make_defaults;
         let apply_settings = self.apply_settings;
         let apply_scripts = self.apply_scripts;
-        let (items, _, script_changes) = target.classify(&bundle)?;
         let mut report = ImportReport {
             unmapped: std::mem::take(&mut bundle.unmapped),
             ..ImportReport::default()

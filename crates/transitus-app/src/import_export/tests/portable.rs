@@ -614,3 +614,23 @@ fn the_app_proxy_and_host_key_checks_are_risks_only_while_settings_are_ticked() 
     wizard.send(Import::ApplySettings(false));
     assert!(about_settings(&wizard).is_empty());
 }
+
+#[test]
+fn the_window_imports_nothing_when_an_item_changed_since_its_preview() {
+    let data = Data::new();
+    let file = export_file(&data, false);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("target-data");
+    let mut wizard = wizard_with_config(dir.path());
+    import_native(&mut wizard, &file);
+    let mut web = session_named(&data_dir(&data), "web");
+    web.name = "made meanwhile".into();
+    save(&target, &web);
+
+    wizard.send(Import::Import);
+
+    let error = wizard.wizard.failure().expect("refused");
+    assert!(error.contains("changed since the preview"), "{error}");
+    let store = TypedStore::<Session>::open(&target, STORE_BACKUPS).expect("store");
+    assert_eq!(store.list().expect("list"), [web.id]);
+}

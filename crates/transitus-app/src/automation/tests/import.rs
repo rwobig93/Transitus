@@ -228,6 +228,40 @@ async fn an_apply_the_user_confirms_imports_and_has_the_app_reload_the_settings(
 }
 
 #[tokio::test]
+async fn an_apply_writes_nothing_when_an_item_changed_while_the_question_was_open() {
+    let lab = Lab::new().await;
+    let source =
+        TypedStore::<Session>::open(&lab.dir.path().join("source"), STORE_BACKUPS).expect("store");
+    let id = source.list().expect("list")[0];
+    let mut session = source.load(id).expect("load").into_value();
+    session.name = "made meanwhile".to_owned();
+    let (host, mut rx) = lab.host();
+    let target = lab.target();
+    let answers = tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            if let Event::Host(HostCall::Ui(call)) = event {
+                TypedStore::<Session>::open(&target, STORE_BACKUPS)
+                    .expect("store")
+                    .save(&session)
+                    .expect("saved meanwhile");
+                call.reply.send(Ok(UiAnswer::Confirm(true)));
+                return;
+            }
+        }
+    });
+
+    let err = host
+        .import_apply(attended(), lab.job(ImportMode::Apply, true))
+        .await
+        .expect_err("changed meanwhile");
+
+    answers.await.expect("answered");
+    assert!(err.message.contains("changed since the preview"), "{err:?}");
+    assert_eq!(lab.sessions_in_target(), 1);
+    assert_eq!(lab.target_theme(), ThemeChoice::Dark);
+}
+
+#[tokio::test]
 async fn an_unattended_apply_is_refused_without_a_question_and_the_scope_skips_nothing() {
     let lab = Lab::new().await;
     let (host, mut rx) = lab.host();

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::apply::ImportTarget;
 use crate::bundle::{ImportBundle, ItemKind, ItemRef};
-use crate::error::Result;
+use crate::error::{ImportError, Result};
 use crate::risk::{ImportRisks, RiskChoices, RiskCollector};
 use crate::scripts::ScriptChange;
 use crate::settings::{SettingChange, SettingKey};
@@ -253,6 +253,38 @@ impl ImportPreview {
     pub fn apply_imported_scripts(&mut self, on: bool) -> &mut Self {
         self.apply_scripts = on;
         self
+    }
+
+    /// Fails when `items`, `settings` and `scripts`, the target as it is now, are not what this
+    /// preview showed. Settings that stay as they are do not count.
+    pub(crate) fn check_unchanged(
+        &self,
+        items: &[PreviewItem],
+        settings: &[SettingChange],
+        scripts: &[ScriptChange],
+    ) -> Result<()> {
+        let shown: HashMap<ItemRef, ItemStatus> = self
+            .items
+            .iter()
+            .map(|item| (item.item, item.status))
+            .collect();
+        for item in items {
+            let applied = match item.item.kind {
+                ItemKind::Settings => self.apply_settings,
+                ItemKind::ScriptSettings => self.apply_scripts,
+                _ => true,
+            };
+            let same = shown.get(&item.item) == Some(&item.status)
+                && match item.item.kind {
+                    ItemKind::Settings => self.settings == settings,
+                    ItemKind::ScriptSettings => self.scripts == scripts,
+                    _ => true,
+                };
+            if applied && !same {
+                return Err(ImportError::Changed(item.item));
+            }
+        }
+        Ok(())
     }
 
     /// What the items the import would write under `choices` send, run, forward, route or share.

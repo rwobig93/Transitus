@@ -908,6 +908,97 @@ fn a_conflict_without_a_resolution_aborts_before_writing() {
 }
 
 #[test]
+fn an_import_is_refused_when_an_item_changed_since_the_preview() {
+    let mut source = Install::new();
+    let mut target = Install::new();
+    let (sample, file, _) = conflicting_folder(&mut source, &target);
+    let skip = Resolutions::all(ConflictResolution::Skip);
+    let overwrite = Resolutions::all(ConflictResolution::Overwrite);
+    let refused = |result: Result<ImportReport>, item: ItemRef| {
+        assert!(
+            matches!(result, Err(ImportError::Changed(changed)) if changed == item),
+            "{result:?}"
+        );
+    };
+
+    // Shown as kept, then deleted here
+    let preview = target.preview(&file).expect("preview");
+    target
+        .stores
+        .folders
+        .delete(sample.root.id)
+        .expect("delete");
+    refused(
+        preview.apply(&skip, &mut target.target()),
+        sample.root.item(),
+    );
+    assert_eq!(target.count::<Folder>(), 0);
+    assert_eq!(target.count::<Session>(), 0);
+
+    // Shown as new, then made here
+    let preview = target.preview(&file).expect("preview");
+    let mut made = sample.root.clone();
+    made.name = "made meanwhile".into();
+    target.save(&made);
+    refused(
+        preview.apply(&overwrite, &mut target.target()),
+        sample.root.item(),
+    );
+    assert_eq!(target.load(&sample.root), Some(made));
+    assert_eq!(target.count::<Session>(), 0);
+
+    // Shown as the same, then deleted here
+    target.save(&sample.root);
+    let preview = target.preview(&file).expect("preview");
+    target
+        .stores
+        .folders
+        .delete(sample.root.id)
+        .expect("delete");
+    refused(
+        preview.apply(&skip, &mut target.target()),
+        sample.root.item(),
+    );
+    assert_eq!(target.count::<Folder>(), 0);
+}
+
+#[test]
+fn settings_that_changed_since_the_preview_refuse_only_an_import_that_applies_them() {
+    let target = Install::new();
+    let folder = SettingsFolder::new(&target._dir.path().join("config"))
+        .with_locked(transitus_core::settings::LockedFields::default());
+    let incoming = transitus_core::settings::UserSettings {
+        tooltip_delay_ms: 2500,
+        ..Default::default()
+    };
+    for apply in [true, false] {
+        let bundle = ImportBundle {
+            entities: Entities {
+                settings: Some(PortableSettings::of(&incoming)),
+                ..Entities::default()
+            },
+            ..ImportBundle::default()
+        };
+        let mut target = ImportTarget::new(&target.stores, &NoScriptEngine).with_settings(&folder);
+        let mut preview = ImportPreview::new(bundle, &target).expect("preview");
+        preview.apply_imported_settings(apply);
+        // One more setting that the import would change
+        folder
+            .update(&mut |user| user.update_checks = !user.update_checks)
+            .expect("changed here");
+
+        let result = preview.apply(&Resolutions::new(), &mut target);
+
+        assert_eq!(
+            matches!(&result, Err(ImportError::Changed(item)) if item.kind == ItemKind::Settings),
+            apply,
+            "{result:?}"
+        );
+        assert_ne!(folder.current().expect("settings").tooltip_delay_ms, 2500);
+    }
+}
+
+#[test]
 fn skip_keeps_the_existing_item_and_imported_references_point_at_it() {
     let mut source = Install::new();
     let mut target = Install::new();

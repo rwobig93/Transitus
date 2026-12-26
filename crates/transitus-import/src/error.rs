@@ -50,6 +50,8 @@ pub enum ImportError {
     VaultRequired,
     #[error("no resolution chosen for the conflicting {0}")]
     Unresolved(ItemRef),
+    #[error("{0} changed since the preview, so nothing was imported; preview the import again")]
+    Changed(ItemRef),
     #[error("{0} cannot be renamed, only skipped or overwritten")]
     CannotRename(ItemRef),
     #[error("import failed and every change was rolled back: {0}")]

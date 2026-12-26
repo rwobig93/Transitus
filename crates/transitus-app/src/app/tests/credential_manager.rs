@@ -45,6 +45,7 @@ fn a_vault_created_while_running_is_announced_as_in_use_without_a_restart() {
             "master password".to_owned(),
         )),
         keks: vault_setup::Keks::for_tests(transitus_vault::KeyringKek::new),
+        request: transitus_vault::LockRequest::default(),
     }
     .run();
     let _ = app.update(Message::VaultSetup(vault_setup::Message::Finished(created)));
@@ -114,6 +115,7 @@ async fn trigger_events_follow_the_vault_unlocking_and_locking() {
             "master password".to_owned(),
         )),
         keks: vault_setup::Keks::for_tests(transitus_vault::KeyringKek::new),
+        request: transitus_vault::LockRequest::default(),
     }
     .run();
     let _ = app.update(Message::VaultSetup(vault_setup::Message::Finished(created)));

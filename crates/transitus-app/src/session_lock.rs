@@ -43,8 +43,9 @@
 //!
 //! # Locking on screen lock and suspend
 //!
-//! `Instant` does not advance during suspend on Linux, so the idle lock alone never fires after
-//! a resume. iced 0.14 and winit 0.30 expose no suspend, resume or session-lock event on desktop
+//! `Instant` does not advance during suspend on Linux, so the periodic tick adds the time the
+//! machine was suspended to the idle time. That locks after the resume at the earliest. iced 0.14
+//! and winit 0.30 expose no suspend, resume or session-lock event on desktop
 //! (winit's `Suspended`/`Resumed` are mobile app lifecycle events and iced does not forward
 //! them), so `os_session` asks the OS itself where it can. A reported screen lock or suspend
 //! locks the vault while `lock_vault_on_screen_lock` is on ([`SessionLock::on_session_event`]).
@@ -53,6 +54,16 @@
 //! detects a *resume*: a periodic tick that arrives much later than scheduled, on either the
 //! monotonic or the wall clock, means the process was frozen (in practice, suspended).
 //! [`ResumeDetector`] reports that and the vault locks while the same setting is on.
+//!
+//! # Locking while the vault is busy
+//!
+//! An unlock, a rotation and a password change hold the vault for seconds, and the UI thread
+//! never waits for that. Every lock therefore first asks through a
+//! [`LockRequest`](transitus_vault::LockRequest), which makes the vault answer as locked to every
+//! reader at once, and then locks the vault if it is free. Otherwise the work locks it when it is
+//! done ([`HeldVault`]), or the next tick does. An unlock that a lock was asked for meanwhile
+//! fails, a vault created meanwhile is adopted locked, and a rotation or password change runs to
+//! its end first, since stopping half way needs a repair.
 //!
 //! # What locking clears
 //!
@@ -70,7 +81,7 @@
 //! unlock dialog first ([`SessionLock::defer_sources`]). Skip works as for the vault, with a
 //! cool-down per source. Every source call runs off the UI thread.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -86,7 +97,9 @@ use transitus_core::settings::EffectiveSettings;
 use transitus_core::storage::TypedStore;
 use transitus_core::sync::MutexExt;
 use transitus_script::host::ScriptIdentities;
-use transitus_vault::{KeyringKek, MasterPasswordKek, SourceId, SourceUnlock, VAULT_FILE, Vault};
+use transitus_vault::{
+    KeyringKek, LockMark, LockRequest, MasterPasswordKek, SourceId, SourceUnlock, VAULT_FILE, Vault,
+};
 use uuid::Uuid;
 
 use crate::dialogs::home::DialogOwner;
@@ -101,11 +114,13 @@ use crate::widgets::icon::Icon;
 use crate::workspace::TabId;
 use crate::{layout, strings, style};
 
+mod held;
 #[cfg(test)]
 pub(crate) mod link_fixture;
 mod slot;
 mod sources;
 
+pub use held::HeldVault;
 pub use slot::VaultSlot;
 pub use sources::{ExternalSources, Reader, SourcePolicy, is_source_blocked, locked_source};
 
@@ -540,6 +555,8 @@ pub struct UnlockAttempt {
     /// `None`: through the OS keyring.
     password: Option<Secret<String>>,
     min_time: Duration,
+    /// The locks asked for before the user pressed Unlock. A later one ends the attempt locked.
+    mark: LockMark,
 }
 
 impl UnlockAttempt {
@@ -559,11 +576,18 @@ impl UnlockAttempt {
             vault,
             password,
             min_time,
+            mark,
         } = self;
         let typed = password.is_some();
+        let request;
         let result = {
-            let mut vault = vault.lock_recover();
-            match password {
+            let mut vault = HeldVault::of(&vault);
+            request = vault.lock_request();
+            // Before the key derivation, so that a wrong password cannot leave the vault open.
+            if request.pending() {
+                vault.lock();
+            }
+            let result = match password {
                 Some(password) => {
                     MasterPasswordKek::new(password).and_then(|kek| vault.unlock(&kek))
                 }
@@ -571,13 +595,23 @@ impl UnlockAttempt {
                     let kek = KeyringKek::new(vault.id());
                     vault.unlock(&kek)
                 }
+            };
+            // Also a request that is settled already: this attempt opened the vault after it.
+            if request.asked_since(mark) {
+                vault.lock();
             }
+            result
         };
         let result = result.map_err(|err| {
             tracing::info!(error = %err, "the vault was not unlocked");
             Failure::of(&err, typed)
         });
         pause(min_time.saturating_sub(started.elapsed()));
+        if result.is_ok() && request.asked_since(mark) {
+            return Err(Failure::Other(
+                strings::VAULT_UNLOCK_LOCKED_AGAIN.to_owned(),
+            ));
+        }
         result
     }
 }
@@ -677,6 +711,21 @@ pub struct SessionLock {
     method: UnlockMethod,
     /// Read from the vault after every change; the view never waits for the vault's lock.
     state: VaultState,
+    /// The vault was busy when its state was to be read: read it on the next tick.
+    state_unread: bool,
+    /// Shared with the vault: asks for a lock while something holds it.
+    lock_request: LockRequest,
+    /// The locks asked for before the unlock attempt the dialog runs.
+    attempt_mark: LockMark,
+    /// Time the machine was suspended that is not counted as idle time yet.
+    suspended: Duration,
+    /// The ids and tags of the last listing, for a listing while the vault is busy.
+    listed: RefCell<Vec<CredentialName>>,
+    /// A listing came from `listed`; see [`SessionLock::take_unlisted`].
+    unlisted: Cell<bool>,
+    /// What a password change or a rotation came to after the vault was locked; taken by
+    /// [`SessionLock::take_notice`].
+    notice: Option<String>,
     detector: ResumeDetector,
     /// A tick saw a resume that nobody asked about yet.
     resumed: bool,
@@ -712,6 +761,9 @@ pub struct SessionLock {
     /// A source the credential manager asked to unlock with the dialog; taken by
     /// [`SessionLock::manager_source_unlock`].
     source_unlock_asked: Option<SourceId>,
+    /// The vault was busy when the source configuration was to be applied after an unlock:
+    /// apply it on the next tick.
+    sources_unread: bool,
 }
 
 impl SessionLock {
@@ -725,7 +777,11 @@ impl SessionLock {
         lock
     }
 
-    pub fn new(vault: Option<Vault>) -> Self {
+    pub fn new(mut vault: Option<Vault>) -> Self {
+        let lock_request = LockRequest::default();
+        if let Some(vault) = &mut vault {
+            vault.share_lock_request(lock_request.clone());
+        }
         let method = vault
             .as_ref()
             .map_or(UnlockMethod::Unavailable, UnlockMethod::of);
@@ -738,6 +794,13 @@ impl SessionLock {
             ),
             method,
             state: VaultState::Missing,
+            state_unread: false,
+            attempt_mark: lock_request.mark(),
+            lock_request,
+            suspended: Duration::ZERO,
+            listed: RefCell::default(),
+            unlisted: Cell::new(false),
+            notice: None,
             detector: ResumeDetector::new(Instant::now(), SystemTime::now()),
             resumed: false,
             idle: None,
@@ -759,6 +822,7 @@ impl SessionLock {
             source_dirs: None,
             source_policy: SourcePolicy::default(),
             source_unlock_asked: None,
+            sources_unread: false,
         };
         lock.refresh_state();
         lock
@@ -807,17 +871,28 @@ impl SessionLock {
     /// Reads `credential-sources.toml` again and attaches what it names; the credential
     /// manager calls this after it saved the file. Unchanged sources stay unlocked.
     pub fn reload_sources(&mut self) {
-        let (Some((config_dir, data_dir)), Some(vault)) = (&self.source_dirs, self.vault.get())
-        else {
-            return;
-        };
-        let config = ExternalSources::load_config(config_dir);
-        self.sources.sync(
-            &mut vault.lock_recover(),
-            &config,
-            &self.source_policy,
-            data_dir,
-        );
+        if let Some(vault) = self.vault.get() {
+            self.sync_sources(&mut vault.lock_recover());
+        }
+    }
+
+    /// [`Self::reload_sources`] when an unlock left it to do and nothing holds the vault.
+    fn reload_unread_sources(&mut self) {
+        if self.sources_unread
+            && let Some(vault) = self.vault.get()
+            && let Some(mut vault) = try_guard(&vault)
+        {
+            self.sync_sources(&mut vault);
+            self.sources_unread = false;
+        }
+    }
+
+    fn sync_sources(&self, vault: &mut Vault) {
+        if let Some((config_dir, data_dir)) = &self.source_dirs {
+            let config = ExternalSources::load_config(config_dir);
+            self.sources
+                .sync(vault, &config, &self.source_policy, data_dir);
+        }
     }
 
     /// The app's external credential sources (configuration, hub), shared with the vault slot.
@@ -870,6 +945,7 @@ impl SessionLock {
             dir: dirs.vault.clone(),
             chosen,
             keks: self.keks.clone(),
+            request: self.lock_request.clone(),
         })
     }
 
@@ -880,6 +956,8 @@ impl SessionLock {
                 strings::VAULT_UNLOCK_NO_VAULT.to_owned(),
             ))));
         };
+        // There is no vault a request from before, such as one during a failed creation, is for.
+        self.lock_request.settle(self.lock_request.mark());
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || attempt.run())
@@ -896,7 +974,11 @@ impl SessionLock {
 
     /// Takes a vault created while the app runs. Only when there was none.
     fn adopt(&mut self, vault: Arc<Mutex<Vault>>) {
-        let method = UnlockMethod::of(&vault.lock_recover());
+        let method = {
+            let mut vault = vault.lock_recover();
+            vault.share_lock_request(self.lock_request.clone());
+            UnlockMethod::of(&vault)
+        };
         if !self.vault.fill(vault) {
             return;
         }
@@ -971,9 +1053,10 @@ impl SessionLock {
             return Task::none();
         };
         if self.state != VaultState::Unlocked {
-            // A message in flight when the vault locked still carries typed text or a paste.
-            self.manager.discard();
-            message.wipe();
+            self.settle_lock();
+            if let Some(notice) = self.manager.locked(message) {
+                self.notice = Some(notice);
+            }
             return Task::none();
         }
         let sources = self.dirs.as_ref().map(|dirs| &dirs.sources);
@@ -999,6 +1082,12 @@ impl SessionLock {
             }
             None => task,
         }
+    }
+
+    /// How a password change or a rotation ended that the vault was locked during, for the user.
+    /// Ask after every manager message.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     /// Starts unlocking `source` for the credential manager: from its vault entry on a
@@ -1240,15 +1329,33 @@ impl SessionLock {
         &mut self,
         message: vault_unlock::Message,
     ) -> (Task<vault_unlock::Message>, Vec<Deferred>) {
+        // A lock asked for after the attempt ended and before its answer arrived.
+        let locked_again = self.lock_request.asked_since(self.attempt_mark);
+        let message = match message {
+            vault_unlock::Message::Finished(Ok(())) if locked_again => {
+                vault_unlock::Message::Finished(Err(Failure::Other(
+                    strings::VAULT_UNLOCK_LOCKED_AGAIN.to_owned(),
+                )))
+            }
+            message => message,
+        };
+        let opened = matches!(message, vault_unlock::Message::Finished(Ok(())));
         let (task, request) = self.dialog.update(message);
         match request {
             None => (task, Vec::new()),
-            Some(Request::Attempt { password, min_time }) => (
-                Task::batch([task, self.attempt(password, min_time)]),
-                Vec::new(),
-            ),
+            Some(Request::Attempt { password, min_time }) => {
+                self.attempt_mark = self.lock_request.mark();
+                (
+                    Task::batch([task, self.attempt(password, min_time)]),
+                    Vec::new(),
+                )
+            }
             Some(Request::Closed) => {
                 self.refresh_state();
+                if opened && self.state_unread {
+                    // A reader holds the vault already; what waited for the unlock goes on.
+                    self.show_state(VaultState::Unlocked);
+                }
                 self.hub.answer(self.state == VaultState::Unlocked);
                 (task, std::mem::take(&mut self.deferred))
             }
@@ -1270,6 +1377,7 @@ impl SessionLock {
             vault,
             password,
             min_time,
+            mark: self.attempt_mark,
         };
         Task::perform(
             async move {
@@ -1574,11 +1682,15 @@ impl SessionLock {
             return true;
         }
         if let Some(missed) = suspended
-            && let Some(vault) = self.vault.get()
-            && let Some(mut vault) = try_guard(&vault)
+            && self.vault.is_filled()
         {
-            vault.age_idle_by(missed);
+            self.suspended = self.suspended.saturating_add(missed);
         }
+        self.settle_lock();
+        if self.state_unread {
+            self.refresh_state();
+        }
+        self.reload_unread_sources();
         self.check_idle_at(monotonic)
     }
 
@@ -1587,10 +1699,12 @@ impl SessionLock {
         std::mem::take(&mut self.resumed)
     }
 
-    /// Locks an unlocked vault on a screen lock or a suspend while the lock on screen lock
-    /// setting is on; with it off neither locks. Returns whether it locked.
+    /// Locks an unlocked vault, or one being unlocked or created, on a screen lock or a suspend
+    /// while the lock on screen lock setting is on; with it off neither locks. Returns whether it
+    /// locked.
     pub fn on_session_event(&mut self, event: SessionEvent) -> bool {
-        if !self.lock_on_screen_lock || self.state != VaultState::Unlocked {
+        let opening = self.dialog.is_busy() || self.setup.is_busy();
+        if !self.lock_on_screen_lock || !(opening || self.state == VaultState::Unlocked) {
             return false;
         }
         tracing::info!(
@@ -1603,11 +1717,15 @@ impl SessionLock {
 
     /// Locks the vault when the user has been idle for the configured time at `now`.
     pub fn check_idle_at(&mut self, now: Instant) -> bool {
-        let (Some(vault), Some(threshold)) = (self.vault.get(), self.idle) else {
+        let Some(vault) = self.vault.get() else {
             return false;
         };
-        // An unlock attempt holds the vault: check again on the next tick.
+        // Something holds the vault: check again on the next tick.
         let Some(mut vault) = try_guard(&vault) else {
+            return false;
+        };
+        vault.age_idle_by(std::mem::take(&mut self.suspended));
+        let Some(threshold) = self.idle else {
             return false;
         };
         let locked = vault.check_idle_at(now, threshold);
@@ -1633,23 +1751,56 @@ impl SessionLock {
         std::mem::take(&mut self.released)
     }
 
-    /// Locks the vault if one is attached; locking an already locked vault is a no-op.
+    /// Locks the vault if one is attached or being created; locking an already locked vault is
+    /// a no-op. Never waits: a vault that is busy reads as locked from now on and locks when it
+    /// is free (see the module docs).
     pub fn lock(&mut self) {
-        if let Some(vault) = self.vault.get() {
-            vault.lock_recover().lock();
+        if self.vault.is_filled() || self.setup.is_busy() {
+            self.lock_request.ask();
         }
         self.refresh_state();
     }
 
-    /// Reads the state from the vault. Only called when no unlock attempt runs, so the wait is
-    /// at most one entry read. A vault that is not unlocked closes the credential manager.
+    /// Locks the vault when that was asked for and nothing holds it.
+    fn settle_lock(&self) {
+        if self.lock_request.pending()
+            && let Some(vault) = self.vault.get()
+            && let Some(mut vault) = try_guard(&vault)
+        {
+            vault.lock();
+        }
+    }
+
+    /// Locks the vault if that is due and shows its state. While something holds the vault, the
+    /// shown state stays and the next tick reads it.
     fn refresh_state(&mut self) {
-        let was = self.state;
-        self.state = match self.vault.get().as_deref() {
-            None => VaultState::Missing,
-            Some(vault) if vault.lock_recover().is_unlocked() => VaultState::Unlocked,
-            Some(_) => VaultState::Locked,
+        self.settle_lock();
+        let state = self.read_state();
+        self.state_unread = state.is_none();
+        if let Some(state) = state {
+            self.show_state(state);
+        }
+    }
+
+    /// The vault's state; `None` while something holds it and no lock is due.
+    fn read_state(&self) -> Option<VaultState> {
+        let Some(vault) = self.vault.get() else {
+            return Some(VaultState::Missing);
         };
+        if self.lock_request.pending() {
+            return Some(VaultState::Locked);
+        }
+        let vault = try_guard(&vault)?;
+        Some(if vault.is_unlocked() {
+            VaultState::Unlocked
+        } else {
+            VaultState::Locked
+        })
+    }
+
+    /// Takes over `state`. A vault that is not unlocked closes the credential manager.
+    fn show_state(&mut self, state: VaultState) {
+        let was = std::mem::replace(&mut self.state, state);
         if self.state != VaultState::Unlocked {
             self.manager.discard();
             if let Some(source) = self.source_dialog.abandon() {
@@ -1659,15 +1810,35 @@ impl SessionLock {
             }
         } else if was != VaultState::Unlocked {
             // An edit of the source configuration applies at the next unlock.
-            self.reload_sources();
+            self.sources_unread = true;
+            self.reload_unread_sources();
         }
     }
 
     /// The credentials in the vault, for pickers: with their labels while the vault is
     /// unlocked (only the labels are decrypted), ids alone while it is locked. Empty without a
-    /// vault.
+    /// vault. While a lock waits for work that holds the vault, these are the ids listed last.
     pub fn credential_names(&self) -> Vec<CredentialName> {
-        self.credential_reader().read()
+        if self.lock_request.pending()
+            && let Some(vault) = self.vault.get()
+            && try_guard(&vault).is_none()
+        {
+            self.unlisted.set(true);
+            return self.listed.borrow().clone();
+        }
+        let names = self.credential_reader().read();
+        self.unlisted.set(false);
+        *self.listed.borrow_mut() = names
+            .iter()
+            .map(|name| CredentialName::new(name.id, None).with_tags(name.tags.clone()))
+            .collect();
+        names
+    }
+
+    /// Whether [`Self::credential_names`] could not read a busy vault that can be read now, so
+    /// whoever shows the names should ask again.
+    pub fn take_unlisted(&self) -> bool {
+        self.unlisted.get() && !self.lock_request.pending() && self.unlisted.replace(false)
     }
 
     /// Reads what [`Self::credential_names`] answers on whichever thread asks, so a window

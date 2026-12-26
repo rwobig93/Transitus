@@ -11,8 +11,9 @@
 //! The work is a [`Rotation`] the dialog hands to its owner as a request: it runs on a blocking
 //! thread and holds the vault lock for the whole call, so everything else that uses the shared
 //! vault (connects, script secrets) waits until it is done. Closing the window meanwhile asks
-//! first and does not stop it. A rotation that fails part-way leaves the vault openable with
-//! every key source; the manager then offers to finish it.
+//! first and does not stop it, and a lock asked for meanwhile takes effect at its end. A rotation
+//! that fails part-way leaves the vault openable with every key source; the manager then offers
+//! to finish it.
 
 use std::fmt;
 use std::sync::Mutex;
@@ -23,11 +24,12 @@ use transitus_core::logging::Secret;
 use transitus_vault::{KekProvider, Vault, VaultError};
 
 use super::master_password::KeyFailure;
-use super::{Message, ROTATE_POPUP, guard};
+use super::{Message, ROTATE_POPUP};
 use crate::dialogs::form_rows;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::dialogs::vault_setup::Keks;
+use crate::session_lock::HeldVault;
 use crate::strings;
 use crate::widgets::hold_reveal::hold_reveal;
 
@@ -55,11 +57,17 @@ impl fmt::Debug for Rotation {
 }
 
 impl Rotation {
+    /// A rotation of a vault that opens through its keyring entry.
+    #[cfg(test)]
+    pub fn through_the_keyring() -> Self {
+        Self { password: None }
+    }
+
     /// Rotates the data key, or finishes an unfinished rotation. Holds the vault lock for the
     /// whole call. A password that does not open the slot changes nothing.
     pub fn run(self, vault: &Mutex<Vault>, keks: &Keks) -> Result<(), KeyFailure> {
         let with_password = self.password.is_some();
-        let mut vault = guard(vault);
+        let mut vault = HeldVault::of(vault);
         let was_pending = vault.rotation_pending().unwrap_or(false);
         let password_kek;
         let keyring_kek;

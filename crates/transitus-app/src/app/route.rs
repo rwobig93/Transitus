@@ -359,6 +359,9 @@ impl App {
         self.session_lock
             .set_manager_window(self.credentials_window());
         let task = self.session_lock.manager_update(message);
+        if let Some(notice) = self.session_lock.take_notice() {
+            self.sessions.notify(notice);
+        }
         if !self.session_lock.is_manager_open() {
             self.refresh_editor_credentials();
         }

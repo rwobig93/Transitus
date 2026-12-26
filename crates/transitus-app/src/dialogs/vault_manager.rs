@@ -1618,11 +1618,7 @@ impl Open {
                     Task::none()
                 };
                 self.error = None;
-                self.notice = Some(if changed.unattended_dropped {
-                    strings::VAULT_MANAGER_PASSWORD_CHANGED_UNATTENDED
-                } else {
-                    strings::VAULT_MANAGER_PASSWORD_CHANGED
-                });
+                self.notice = Some(changed.notice());
                 task
             }
             Err(failure) => {
@@ -1758,7 +1754,7 @@ impl VaultManager {
     /// A closed dialog whose turning off of unattended unlock deletes keyring entries through
     /// `retire` instead of the OS keyring.
     #[cfg(test)]
-    fn with_retire(
+    pub(crate) fn with_retire(
         retire: impl Fn(Uuid) -> transitus_vault::Result<()> + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -1881,11 +1877,7 @@ impl VaultManager {
                 None => {}
             },
             Message::PasswordChanged(result) => {
-                if let Ok(changed) = &result
-                    && changed.unattended_dropped
-                {
-                    self.retire.run(changed.vault_id);
-                }
+                self.retire_dropped(&result);
                 if let Some(open) = self.open.as_mut() {
                     return Self::forward(open, Message::PasswordChanged(result), vault, sources);
                 }
@@ -1896,6 +1888,37 @@ impl VaultManager {
             },
         }
         (Task::none(), None)
+    }
+
+    /// Deletes the keyring entry of the unattended slot a password change dropped.
+    fn retire_dropped(&self, result: &Result<Changed, KeyFailure>) {
+        if let Ok(changed) = result
+            && changed.unattended_dropped
+        {
+            self.retire.run(changed.vault_id);
+        }
+    }
+
+    /// Takes a message that arrives after the vault locked and closes the dialog. A password
+    /// change or a rotation that ran meanwhile still ended: what it came to is returned, for a
+    /// notice. Any other message is wiped; it can carry typed text or a paste.
+    pub fn locked(&mut self, message: Message) -> Option<String> {
+        self.discard();
+        match message {
+            Message::PasswordChanged(result) => {
+                self.retire_dropped(&result);
+                Some(match result {
+                    Ok(changed) => changed.notice().to_owned(),
+                    Err(failure) => strings::vault_key_failed_locked(&failure),
+                })
+            }
+            Message::Rotated(Ok(())) => Some(strings::VAULT_MANAGER_ROTATED.to_owned()),
+            Message::Rotated(Err(failure)) => Some(strings::vault_key_failed_locked(&failure)),
+            message => {
+                message.wipe();
+                None
+            }
+        }
     }
 
     /// Hands `message` to the open dialog, with what it asks its owner to run.

@@ -19,6 +19,7 @@ use crate::entry::{
 use crate::error::{Result, VaultError};
 use crate::kek::{KekProvider, Slot};
 use crate::label_cache::{LabelCache, Listed};
+use crate::lock_request::LockRequest;
 use crate::rotate::PendingRotation;
 use crate::script_secret::{AllowedScripts, ScriptSecretRecord};
 use crate::source::{CredentialSource, SourceId, SourceRegistry};
@@ -285,7 +286,7 @@ impl Vault {
     /// The in-memory DEKs must be the ones `file` names, or this process would write under
     /// a key another process has rotated away.
     pub(crate) fn check_keys(&self, file: &VaultFile) -> Result<()> {
-        if self.unlocked()?.ids() == file.key_ids() {
+        if self.held_keys()?.ids() == file.key_ids() {
             Ok(())
         } else {
             Err(VaultError::KeyChanged)
@@ -313,16 +314,37 @@ impl Vault {
         Ok(wrapped)
     }
 
+    /// The keys for a new operation; [`VaultError::Locked`] also while a lock is requested.
     pub(crate) fn unlocked(&self) -> Result<&DekRing> {
+        if self.lock_request().pending() {
+            return Err(VaultError::Locked);
+        }
+        self.held_keys()
+    }
+
+    /// The keys for the next step of an operation that already runs, such as a rotation: it goes
+    /// on to its end when a lock is requested meanwhile, because stopping half way needs a repair.
+    pub(crate) fn held_keys(&self) -> Result<&DekRing> {
         self.keys.as_ref().ok_or(VaultError::Locked)
+    }
+
+    /// Where a lock can be asked for while another thread holds this vault.
+    pub fn lock_request(&self) -> LockRequest {
+        self.sources.lock_request()
+    }
+
+    /// Answers to `request` from now on, instead of the one the vault was opened with.
+    pub fn share_lock_request(&mut self, request: LockRequest) {
+        self.sources.set_lock_request(request);
     }
 
     pub fn id(&self) -> Uuid {
         self.id
     }
 
+    /// Whether the entries can be read: not while a lock is requested.
     pub fn is_unlocked(&self) -> bool {
-        self.keys.is_some()
+        self.unlocked().is_ok()
     }
 
     /// Unwraps the DEK from `provider`'s key slot. Only the DEK is decrypted; no entry is.
@@ -377,12 +399,16 @@ impl Vault {
     }
 
     /// Drops (and thereby zeroizes) the in-memory DEKs and locks every attached source.
-    /// Idempotent. Call from idle timeout and OS suspend / screen-lock handlers.
+    /// Idempotent, and settles a pending [`LockRequest`]. Call from idle timeout and OS suspend /
+    /// screen-lock handlers.
     pub fn lock(&mut self) {
+        let request = self.lock_request();
+        let seen = request.mark();
         self.sources.lock_all();
         if self.keys.take().is_some() {
             tracing::info!(vault_id = %self.id, "vault locked");
         }
+        request.settle(seen);
     }
 
     /// Attaches an external credential source, replacing (and locking) any source with the
@@ -1003,7 +1029,7 @@ impl Vault {
     /// [`Vault::check_idle`] against an explicit `now`, for deterministic tests.
     pub fn check_idle_at(&mut self, now: Instant, threshold: Duration) -> bool {
         let idle = now.saturating_duration_since(self.last_activity) >= threshold;
-        if idle && self.is_unlocked() {
+        if idle && self.keys.is_some() {
             tracing::info!(vault_id = %self.id, "vault idle timeout reached");
             self.lock();
             return true;

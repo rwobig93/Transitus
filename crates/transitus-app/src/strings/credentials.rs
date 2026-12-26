@@ -24,6 +24,8 @@ pub const VAULT_UNLOCK_KEYRING_ON_DEMAND_INTRO: &str = "A connection needs a sto
 pub const VAULT_UNLOCK_CLOSE: &str = "Close";
 pub const VAULT_UNLOCK_BUSY: &str = "Unlocking...";
 pub const VAULT_UNLOCK_INTERRUPTED: &str = "the unlock was interrupted";
+pub const VAULT_UNLOCK_LOCKED_AGAIN: &str =
+    "the vault was locked again while it was being unlocked";
 pub const VAULT_UNLOCK_NO_VAULT: &str = "there is no vault";
 pub const SECTION_VAULT: &str = "Credential vault";
 pub const LABEL_VAULT_IDLE_LOCK: &str = "Lock vault when idle";
@@ -390,6 +392,15 @@ pub const VAULT_MANAGER_ROTATE_RESUME: &str = "Rotating again continues where it
 pub const VAULT_MANAGER_ROTATE_UNATTENDED_TITLE: &str = "Turn off unattended unlock first";
 pub const VAULT_MANAGER_ROTATE_UNATTENDED: &str = "Unattended unlock keeps a key in the keyring of another account, which this window cannot update, so the data key cannot be rotated while it is on. Turn it off, rotate, then turn it on again with transitus-cli";
 pub const VAULT_MANAGER_ROTATE_UNATTENDED_BUTTON: &str = "Turn off unattended unlock";
+
+/// The notice for a master password change or a data key rotation that failed after the vault
+/// was locked.
+pub fn vault_key_failed_locked(failure: &KeyFailure) -> String {
+    format!(
+        "The vault's keys were not changed as asked. {}",
+        vault_key_failed(failure)
+    )
+}
 
 /// Why a master password change or a data key rotation failed.
 pub fn vault_key_failed(failure: &KeyFailure) -> String {

@@ -216,7 +216,7 @@ impl Vault {
     }
 
     fn reencrypt(&self, id: CredentialRef) -> Result<()> {
-        let keys = self.unlocked()?;
+        let keys = self.held_keys()?;
         let (_, new) = keys.pending().ok_or(VaultError::KeyChanged)?;
         let _lock = self.vault_lock()?;
         self.check_keys(&self.reload()?)?;
@@ -262,7 +262,7 @@ impl Vault {
     /// [`Vault::reencrypt`] for a script secret: all three blobs move to the new DEK in one
     /// file write.
     fn reencrypt_script_secret(&self, id: ScriptSecretId) -> Result<()> {
-        let keys = self.unlocked()?;
+        let keys = self.held_keys()?;
         let (_, new) = keys.pending().ok_or(VaultError::KeyChanged)?;
         let _lock = self.vault_lock()?;
         self.check_keys(&self.reload()?)?;

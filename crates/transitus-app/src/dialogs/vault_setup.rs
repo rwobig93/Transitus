@@ -37,8 +37,8 @@ use iced::widget::{column, container, text};
 use iced::{Element, Task};
 use transitus_core::logging::Secret;
 use transitus_vault::{
-    KekProvider, KeyringKek, MasterPasswordKek, Result as VaultResult, VAULT_FILE, Vault,
-    VaultError,
+    KekProvider, KeyringKek, LockRequest, MasterPasswordKek, Result as VaultResult, VAULT_FILE,
+    Vault, VaultError,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -223,12 +223,20 @@ pub struct CreateAttempt {
     pub dir: PathBuf,
     pub chosen: Chosen,
     pub keks: Keks,
+    /// A lock asked for while the vault is created: the new vault comes out locked.
+    pub request: LockRequest,
 }
 
 impl CreateAttempt {
-    /// Creates the vault, unlocked. The password is wiped when the key derivation is done.
+    /// Creates the vault, unlocked unless a lock was asked for meanwhile. The password is wiped
+    /// when the key derivation is done.
     pub fn run(self) -> Result<NewVault, SetupFailure> {
-        let Self { dir, chosen, keks } = self;
+        let Self {
+            dir,
+            chosen,
+            keks,
+            request,
+        } = self;
         if holds_a_vault(&dir) {
             return Err(SetupFailure::Exists);
         }
@@ -251,7 +259,13 @@ impl CreateAttempt {
             }
         };
         match vault {
-            Ok(vault) => Ok(NewVault(Arc::new(Mutex::new(vault)))),
+            Ok(mut vault) => {
+                vault.share_lock_request(request.clone());
+                if request.pending() {
+                    vault.lock();
+                }
+                Ok(NewVault(Arc::new(Mutex::new(vault))))
+            }
             Err(failure) => {
                 tracing::info!(?failure, "the vault was not created");
                 Err(failure)
@@ -336,6 +350,11 @@ impl fmt::Debug for VaultSetup {
 }
 
 impl VaultSetup {
+    /// Whether a creation runs now.
+    pub fn is_busy(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| open.busy)
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }

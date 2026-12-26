@@ -88,6 +88,7 @@ fn attempt(dir: &Path, chosen: Chosen, keks: Keks) -> Result<NewVault, SetupFail
         dir: dir.to_owned(),
         chosen,
         keks,
+        request: LockRequest::default(),
     }
     .run()
 }

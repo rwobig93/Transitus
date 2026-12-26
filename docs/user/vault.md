@@ -256,6 +256,8 @@ Reading a credential is not use: connections, reconnects, scripts, button bars a
 
 Locking wipes the data key from memory and locks every [credential source](#locking-and-sources). Connections that are already open keep running; the next one that needs a stored credential asks to unlock the vault again
 
+A lock always takes effect, also while Transitus is busy with the vault. An unlock or the creation of a vault that is running then ends with a locked vault. A data key rotation or a change of the master password finishes first and then locks, because stopping half way would need a repair; the toolbar shows the vault as locked at once, no credential is read in between, and a notice says how the change ended
+
 ## Unattended unlock
 
 Unattended unlock lets the scheduled and headless `transitus-cli` runs of one account open the vault without the master password: a headless Lua or JavaScript script can list the vault and read the credentials its manifest grants, and `transitus-cli export --with-credentials` can include credentials in a backup. It is off until you turn it on, and it is turned on for one account at a time

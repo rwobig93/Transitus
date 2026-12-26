@@ -44,6 +44,7 @@ mod kek;
 mod key;
 mod label_cache;
 mod link;
+mod lock_request;
 mod rotate;
 mod script_secret;
 mod sealing;
@@ -69,6 +70,7 @@ pub use kdf::KdfParams;
 pub use kek::KeyringStore;
 pub use kek::{INTERACTIVE_SERVICE, KekProvider, KeyringKek, MasterPasswordKek, OsKeyring, Slot};
 pub use link::{Opened, PendingFetch};
+pub use lock_request::{LockMark, LockRequest};
 pub use script_secret::{MAX_ALLOWED_SCRIPTS, MAX_SCRIPT_SECRETS};
 pub use sealing::{NONCE_LEN, SALT_LEN, SealingKey, random_nonce, random_salt};
 pub use source::{

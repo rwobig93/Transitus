@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::entry::{CustomField, EntryFields, EntryHost, EntryKind};
 use crate::error::{Result, VaultError};
+use crate::lock_request::LockRequest;
 
 /// Stable id of a source, taken from its configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -180,7 +181,7 @@ pub trait CredentialSource: Send + Sync {
 
 /// The owning vault's lock state as sources see it. `epoch` advances on every vault lock,
 /// so an unlock that started before a lock is recognised afterwards even if the vault was
-/// unlocked again in between.
+/// unlocked again in between. While a lock is requested the gate reads as closed.
 #[derive(Default)]
 pub(crate) struct VaultGate(Mutex<GateState>);
 
@@ -188,6 +189,13 @@ pub(crate) struct VaultGate(Mutex<GateState>);
 struct GateState {
     open: bool,
     epoch: u64,
+    request: LockRequest,
+}
+
+impl GateState {
+    fn is_open(&self) -> bool {
+        self.open && !self.request.pending()
+    }
 }
 
 impl VaultGate {
@@ -207,16 +215,16 @@ impl VaultGate {
 
     fn ticket(&self) -> Option<u64> {
         let state = self.state();
-        state.open.then_some(state.epoch)
+        state.is_open().then_some(state.epoch)
     }
 
     fn holds(&self, ticket: u64) -> bool {
         let state = self.state();
-        state.open && state.epoch == ticket
+        state.is_open() && state.epoch == ticket
     }
 
     fn is_open(&self) -> bool {
-        self.state().open
+        self.state().is_open()
     }
 }
 
@@ -368,6 +376,14 @@ impl SourceRegistry {
 
     pub(crate) fn open(&self) {
         self.gate.open();
+    }
+
+    pub(crate) fn lock_request(&self) -> LockRequest {
+        self.gate.state().request.clone()
+    }
+
+    pub(crate) fn set_lock_request(&self, request: LockRequest) {
+        self.gate.state().request = request;
     }
 
     /// Closes the gate before locking, so an unlock in flight either sees the closed gate

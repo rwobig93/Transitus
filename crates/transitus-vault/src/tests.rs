@@ -23,6 +23,7 @@ mod fields;
 mod find;
 mod labels;
 mod links;
+mod lock_requests;
 mod script_secrets;
 mod sources;
 mod tags;

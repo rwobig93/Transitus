@@ -213,7 +213,6 @@ impl VaultUnlock {
     }
 
     /// Whether an attempt runs now.
-    #[cfg(test)]
     pub fn is_busy(&self) -> bool {
         self.open.as_ref().is_some_and(|open| open.busy)
     }

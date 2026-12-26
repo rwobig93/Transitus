@@ -540,6 +540,9 @@ impl App {
         if profiles_focused {
             self.refresh_profile_editor_offers();
         }
+        if self.session_lock.take_unlisted() {
+            self.refresh_editor_credentials();
+        }
         if self.session_lock.state() != vault {
             self.refresh_editor_credentials();
             if self.session_lock.state() == session_lock::VaultState::Locked {

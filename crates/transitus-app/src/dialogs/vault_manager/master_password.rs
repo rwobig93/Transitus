@@ -23,10 +23,11 @@ use transitus_core::logging::Secret;
 use transitus_vault::{Slot, Vault, VaultError};
 use uuid::Uuid;
 
-use super::{Message, guard};
+use super::Message;
 use crate::dialogs::form_rows;
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::dialogs::vault_setup::{Keks, PasswordProblem};
+use crate::session_lock::HeldVault;
 use crate::strings;
 use crate::style;
 use crate::widgets::hold_reveal::hold_reveal;
@@ -76,6 +77,17 @@ pub struct Changed {
     pub unattended_dropped: bool,
 }
 
+impl Changed {
+    /// What the user is told about it.
+    pub fn notice(&self) -> &'static str {
+        if self.unattended_dropped {
+            strings::VAULT_MANAGER_PASSWORD_CHANGED_UNATTENDED
+        } else {
+            strings::VAULT_MANAGER_PASSWORD_CHANGED
+        }
+    }
+}
+
 /// A password change to run off the UI thread.
 pub struct Change {
     current: Secret<String>,
@@ -98,7 +110,7 @@ impl Change {
         let new = keks
             .password(self.new)
             .map_err(|err| KeyFailure::of(&err))?;
-        let mut vault = guard(vault);
+        let mut vault = HeldVault::of(vault);
         let had_unattended = Self::has_unattended(&vault);
         vault
             .switch_kek(&old, &new)

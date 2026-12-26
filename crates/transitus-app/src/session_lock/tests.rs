@@ -98,6 +98,7 @@ fn attempt_pausing(
         vault: lock.vault().expect("vault"),
         password: Some(Secret::new(password.to_owned())),
         min_time,
+        mark: lock.lock_request.mark(),
     }
     .run_with(|pause| paused.set(Some(pause)));
     (result, paused.get().expect("the attempt asked for a pause"))
@@ -1217,6 +1218,7 @@ fn the_vault_is_free_while_an_attempt_waits_out_its_minimum_time() {
         vault: vault.clone(),
         password: Some(Secret::new("wrong horse".to_owned())),
         min_time: Duration::from_secs(30),
+        mark: lock.lock_request.mark(),
     };
 
     let mut waited = None;
@@ -1743,3 +1745,318 @@ async fn a_jump_host_from_a_profile_reads_its_credential_through_the_unlock_path
 }
 
 mod sources;
+
+/// Opens the unlock dialog, types `password` and presses Unlock. The attempt the blocking task
+/// would run is returned instead.
+fn press_unlock(lock: &mut SessionLock, password: &str) -> UnlockAttempt {
+    let _ = lock.update(Message::OpenUnlock);
+    let _ = lock.dialog_update(vault_unlock::Message::Input(password.to_owned()));
+    let _ = lock.dialog_update(vault_unlock::Message::Unlock);
+    assert!(lock.dialog.is_busy(), "an attempt was requested");
+    UnlockAttempt {
+        vault: lock.vault().expect("vault"),
+        password: Some(Secret::new(password.to_owned())),
+        min_time: Duration::ZERO,
+        mark: lock.attempt_mark,
+    }
+}
+
+fn locked_again() -> Failure {
+    Failure::Other(strings::VAULT_UNLOCK_LOCKED_AGAIN.to_owned())
+}
+
+/// The vault holds no key any more, which a pending request alone does not show.
+fn assert_locked(lock: &SessionLock) {
+    assert!(!lock.lock_request.pending(), "the lock is still due");
+    assert!(!lock.vault_is_unlocked());
+    assert_eq!(lock.state(), VaultState::Locked);
+}
+
+#[test]
+fn a_screen_lock_during_an_unlock_attempt_leaves_the_vault_locked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    password_vault(dir.path());
+    let mut lock = locked_at_start(dir.path());
+    lock.set_lock_on_screen_lock(true);
+
+    // Before the attempt gets hold of the vault.
+    let attempt = press_unlock(&mut lock, PASSWORD);
+    assert!(lock.on_session_event(SessionEvent::ScreenLocked));
+    let result = attempt.run_with(|_| {});
+    assert_eq!(result, Err(locked_again()));
+    let _ = lock.dialog_update(vault_unlock::Message::Finished(result));
+    assert_locked(&lock);
+    assert!(lock.dialog.is_open(), "it can be tried again");
+
+    // While the attempt waits out its minimum time, with the vault already open.
+    let attempt = press_unlock(&mut lock, PASSWORD);
+    let result = attempt.run_with(|_| {
+        assert!(lock.vault_is_unlocked());
+        assert!(lock.on_session_event(SessionEvent::ScreenLocked));
+    });
+    assert_eq!(result, Err(locked_again()));
+    assert_locked(&lock);
+    let _ = lock.dialog_update(vault_unlock::Message::Finished(result));
+
+    // After the attempt ended, before the dialog hears of it.
+    let result = press_unlock(&mut lock, PASSWORD).run_with(|_| {});
+    assert_eq!(result, Ok(()));
+    assert!(lock.on_session_event(SessionEvent::Suspending));
+    let _ = lock.dialog_update(vault_unlock::Message::Finished(result));
+    assert_locked(&lock);
+    assert!(lock.dialog.is_open() && !lock.dialog.is_busy());
+}
+
+#[test]
+fn with_the_setting_off_a_screen_lock_during_an_attempt_does_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    password_vault(dir.path());
+    let mut lock = locked_at_start(dir.path());
+    lock.set_lock_on_screen_lock(false);
+
+    let attempt = press_unlock(&mut lock, PASSWORD);
+    assert!(!lock.on_session_event(SessionEvent::ScreenLocked));
+    let result = attempt.run_with(|_| {});
+    assert_eq!(result, Ok(()));
+    let _ = lock.dialog_update(vault_unlock::Message::Finished(result));
+
+    assert_eq!(lock.state(), VaultState::Unlocked);
+}
+
+#[test]
+fn a_screen_lock_during_a_vault_creation_leaves_the_new_vault_locked() {
+    // Before the creation ends, and between its end and the dialog hearing of it.
+    for after_it_ended in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut lock = without_a_vault(dir.path());
+        lock.set_lock_on_screen_lock(true);
+        assert!(!lock.on_session_event(SessionEvent::ScreenLocked));
+        let _ = lock.open_setup();
+        let _ = lock.setup_update(vault_setup::Message::Password(PASSWORD.to_owned()));
+        let _ = lock.setup_update(vault_setup::Message::Confirm(PASSWORD.to_owned()));
+        let (_, request) = lock.setup.update(vault_setup::Message::Create);
+        let Some(vault_setup::Request::Create(chosen)) = request else {
+            panic!("no creation: {request:?}");
+        };
+        let creation = lock.creation(chosen).expect("a vault folder");
+
+        let result = if after_it_ended {
+            let result = creation.run();
+            assert!(lock.on_session_event(SessionEvent::ScreenLocked));
+            result
+        } else {
+            assert!(lock.on_session_event(SessionEvent::ScreenLocked));
+            creation.run()
+        };
+        let _ = lock.setup_update(vault_setup::Message::Finished(result));
+
+        assert_locked(&lock);
+        assert!(!lock.setup.is_open(), "the vault was created");
+        let result = press_unlock(&mut lock, PASSWORD).run_with(|_| {});
+        let _ = lock.dialog_update(vault_unlock::Message::Finished(result));
+        assert_eq!(lock.state(), VaultState::Unlocked);
+    }
+}
+
+#[test]
+fn locking_while_the_vault_is_busy_returns_at_once_and_shows_locked() {
+    let (mut lock, start, _dir) = manager_with_typed_text();
+    let vault = lock.vault().expect("vault");
+    let held = vault.lock().expect("hold the vault");
+    let (done, finished) = std::sync::mpsc::channel();
+    let locking = std::thread::spawn(move || {
+        let _ = lock.update(Message::Lock);
+        let _ = done.send(lock.state());
+        lock
+    });
+    let state = finished.recv_timeout(Duration::from_secs(5));
+    drop(held);
+
+    assert_eq!(state, Ok(VaultState::Locked));
+    let mut lock = locking.join().expect("thread");
+    assert!(!lock.is_manager_open());
+    assert!(lock.lock_request.pending(), "nothing locked it yet");
+    lock.tick_at(start, SystemTime::now());
+    assert_locked(&lock);
+}
+
+/// An in-memory keyring whose reads ask for a lock of the vault.
+struct LockingKeyring(MemoryKeyring, LockRequest);
+
+impl KeyringStore for LockingKeyring {
+    fn get(&self, service: &str, account: &str) -> VaultResult<Option<Secret<Vec<u8>>>> {
+        self.1.ask();
+        self.0.get(service, account)
+    }
+
+    fn set(&self, service: &str, account: &str, secret: &[u8]) -> VaultResult<()> {
+        self.0.set(service, account, secret)
+    }
+
+    fn delete(&self, service: &str, account: &str) -> VaultResult<()> {
+        self.0.delete(service, account)
+    }
+}
+
+#[test]
+fn a_lock_during_a_rotation_locks_when_the_rotation_ends() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let keyring = MemoryKeyring::default();
+    let mut vault = keyring_vault(dir.path(), &keyring);
+    let entry = VaultEntry::new(EntryKind::Password(Secret::new("hunter2".to_owned())));
+    vault.put_entry(&entry).expect("put");
+    let mut lock = SessionLock::new(Some(vault));
+    let _ = lock.open_manager();
+    let request = lock.lock_request.clone();
+    let shared = keyring.clone();
+    let keks = Keks::for_tests(move |id| {
+        KeyringKek::with_store(
+            Box::new(LockingKeyring(shared.clone(), request.clone())),
+            id,
+        )
+    });
+
+    let vault = lock.vault().expect("vault");
+    let result = vault_manager::Rotation::through_the_keyring().run(&vault, &keks);
+    assert_eq!(result, Ok(()));
+    assert!(!lock.lock_request.pending(), "locked before the UI knows");
+    lock.refresh_state();
+    let _ = lock.manager_update(vault_manager::Message::Rotated(result));
+
+    assert_locked(&lock);
+    assert_eq!(
+        lock.take_notice().as_deref(),
+        Some(strings::VAULT_MANAGER_ROTATED)
+    );
+    let mut vault = vault.lock_recover();
+    let kek = KeyringKek::with_store(Box::new(keyring), vault.id());
+    vault.unlock(&kek).expect("unlock");
+    assert!(!vault.rotation_pending().expect("header"));
+    assert!(vault.get_entry(entry.id).is_ok());
+}
+
+#[test]
+fn a_lock_during_a_password_change_locks_when_the_change_ends() {
+    let (mut lock, _start, _dir) = manager_with_typed_text();
+    let retired = Arc::new(Mutex::new(Vec::new()));
+    let seen = retired.clone();
+    lock.manager = VaultManager::with_retire(move |id| {
+        seen.lock_recover().push(id);
+        Ok(())
+    });
+    let vault = lock.vault().expect("vault");
+    let held = HeldVault::of(&vault);
+    let vault_id = held.id();
+    lock.lock();
+    assert_eq!(lock.state(), VaultState::Locked);
+    drop(held);
+    assert_locked(&lock);
+
+    let _ = lock.manager_update(vault_manager::Message::PasswordChanged(Ok(
+        vault_manager::Changed {
+            vault_id,
+            unattended_dropped: true,
+        },
+    )));
+
+    assert_eq!(
+        lock.take_notice().as_deref(),
+        Some(strings::VAULT_MANAGER_PASSWORD_CHANGED_UNATTENDED)
+    );
+    assert_eq!(
+        *retired.lock_recover(),
+        [vault_id],
+        "the keyring entry of the dropped slot is still deleted"
+    );
+}
+
+#[test]
+fn no_credential_is_read_between_a_lock_request_and_the_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = password_vault(dir.path());
+    let mut lock = locked_at_start(dir.path());
+    assert_eq!(attempt(&lock, PASSWORD, Duration::ZERO), Ok(()));
+    lock.refresh_state();
+    assert_eq!(lock.credential_names().len(), 1);
+    let vault = lock.vault().expect("vault");
+    let held = vault.lock().expect("hold the vault");
+
+    lock.lock();
+
+    assert!(matches!(held.get_entry(id), Err(VaultError::Locked)));
+    // This thread holds the vault: a listing that waited for it would never return.
+    let names = lock.credential_names();
+    assert_eq!(names.iter().map(|name| name.id).collect::<Vec<_>>(), [id]);
+    assert!(!lock.take_unlisted(), "still busy");
+    drop(held);
+    assert!(matches!(
+        vault.lock_recover().get_entry(id),
+        Err(VaultError::Locked)
+    ));
+    lock.refresh_state();
+    assert!(lock.take_unlisted(), "the names can be read again");
+    assert!(!lock.take_unlisted(), "once");
+}
+
+#[test]
+fn a_new_unlock_attempt_after_a_lock_request_opens_the_vault() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    password_vault(dir.path());
+    let mut lock = locked_at_start(dir.path());
+    assert_eq!(attempt(&lock, PASSWORD, Duration::ZERO), Ok(()));
+    lock.refresh_state();
+    let vault = lock.vault().expect("vault");
+    let held = vault.lock().expect("hold the vault");
+    lock.lock();
+    drop(held);
+    assert!(lock.lock_request.pending());
+
+    let result = press_unlock(&mut lock, PASSWORD).run_with(|_| {});
+    assert_eq!(result, Ok(()));
+    let _ = lock.dialog_update(vault_unlock::Message::Finished(result));
+
+    assert_eq!(lock.state(), VaultState::Unlocked);
+    assert!(lock.vault_is_unlocked());
+    lock.tick_at(Instant::now(), SystemTime::now());
+    assert_eq!(
+        lock.state(),
+        VaultState::Unlocked,
+        "nothing is due any more"
+    );
+}
+
+#[test]
+fn a_wrong_password_after_a_lock_request_leaves_the_vault_locked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    password_vault(dir.path());
+    let mut lock = locked_at_start(dir.path());
+    assert_eq!(attempt(&lock, PASSWORD, Duration::ZERO), Ok(()));
+    lock.refresh_state();
+    let vault = lock.vault().expect("vault");
+    let held = vault.lock().expect("hold the vault");
+    lock.lock();
+    drop(held);
+
+    let result = press_unlock(&mut lock, "wrong horse").run_with(|_| {});
+    assert_eq!(result, Err(Failure::WrongPassword));
+    let _ = lock.dialog_update(vault_unlock::Message::Finished(result));
+
+    assert_locked(&lock);
+}
+
+#[test]
+fn a_suspend_while_the_vault_is_busy_still_counts_toward_the_idle_time() {
+    let (mut lock, start, _dir) = idle_lock();
+    lock.set_lock_on_screen_lock(false);
+    let wall = SystemTime::now();
+    let mono = start + TICK_INTERVAL;
+    let vault = lock.vault().expect("vault");
+    let held = vault.lock().expect("hold the vault");
+
+    assert!(!lock.tick_at(mono, wall + 20 * MINUTE), "20 minutes asleep");
+    assert_eq!(lock.state(), VaultState::Unlocked);
+    drop(held);
+
+    assert!(lock.tick_at(mono + TICK_INTERVAL, wall + 20 * MINUTE + TICK_INTERVAL));
+    assert_locked(&lock);
+}

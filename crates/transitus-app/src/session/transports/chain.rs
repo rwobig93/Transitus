@@ -7,7 +7,10 @@ use crate::session::prompt::EnteredCredential;
 pub(super) struct SshShared {
     pub(super) username: String,
     pub(super) verifier: Arc<dyn HostKeyVerifier>,
+    /// Asks for jump hosts and anything that is not the destination's own sign-in.
     pub(super) prompter: Arc<dyn AuthPrompter>,
+    /// The destination's prompter, the only one that may answer with a typed secret.
+    pub(super) destination_prompter: Arc<dyn AuthPrompter>,
     pub(super) auth: AuthFactory,
     pub(super) profiles: ProfileSet,
     pub(super) keepalive: Option<KeepaliveProfile>,
@@ -25,7 +28,8 @@ impl SshShared {
     /// These settings answering the destination's sign-in question with `typed`, the password
     /// or key file typed for a one-time connect.
     pub(super) fn entering(mut self, ssh: &SshTarget, typed: Option<&EnteredCredential>) -> Self {
-        self.prompter = EnteredSignIn::wrap(self.prompter, &ssh.host, typed);
+        self.destination_prompter =
+            EnteredSignIn::wrap(self.destination_prompter, &ssh.host, typed);
         self
     }
 
@@ -293,7 +297,7 @@ impl Transport for ChainSshTransport {
                 config,
                 self.shared.verifier.clone(),
                 self.registry.clone(),
-                self.shared.prompter.clone(),
+                self.shared.destination_prompter.clone(),
             );
             let client = self.connector.open_ssh(&self.chain, setup).await?;
             let mut session = match client.open_session(&self.request).await {

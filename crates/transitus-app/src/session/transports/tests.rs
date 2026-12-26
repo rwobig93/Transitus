@@ -1308,6 +1308,58 @@ async fn a_typed_one_time_credential_answers_only_the_destinations_sign_in_quest
     );
 }
 
+#[tokio::test]
+async fn a_jump_host_with_the_destination_name_is_not_answered() {
+    use transitus_ssh::prompt::{PromptKind, PromptRequest, PromptResponse};
+
+    use crate::session::prompt::EnteredCredential;
+
+    let inner = Arc::new(CountingPrompter::default());
+    let mut connector = connector(false, AlgorithmPolicy::default());
+    connector.env.prompter = inner.clone();
+    let target = SshTarget {
+        host: "core.lan".into(),
+        port: 22,
+        ..direct_target(false)
+    };
+    let typed = EnteredCredential::Password {
+        username: "root".into(),
+        password: zeroize::Zeroizing::new("typed".into()),
+    };
+    let shared = connector
+        .shared(
+            "root",
+            connector.profiles(None, ProfileProtocol::Ssh),
+            None,
+            HOP_ATTEMPT,
+        )
+        .entering(&target, Some(&typed));
+    let sign_in = PromptRequest {
+        kind: PromptKind::SignIn {
+            password: true,
+            key_file: true,
+        },
+        host: "core.lan".into(),
+        username: "root".into(),
+        name: "Sign in".into(),
+        instructions: String::new(),
+        fields: Vec::new(),
+        attempt: 1,
+    };
+
+    let hop = AppChainEnv(shared.clone())
+        .ssh_hop(&SshHop::ad_hoc("core.lan", 2222))
+        .await
+        .unwrap_or_else(|err| panic!("{err}"));
+    let answered = hop.prompter.prompt(&sign_in).await;
+
+    assert!(matches!(answered, PromptResponse::Unavailable));
+    assert_eq!(inner.0.load(Ordering::SeqCst), 1);
+    let answered = shared.destination_prompter.prompt(&sign_in).await;
+    assert!(matches!(answered, PromptResponse::Answers(_)));
+    assert_eq!(inner.0.load(Ordering::SeqCst), 1);
+}
+
 /// Dials `target` on `server` through a connector over `vault`; the prompter must stay
 /// silent.
 async fn dial_without_prompts(

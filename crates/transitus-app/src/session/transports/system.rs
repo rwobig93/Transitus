@@ -87,6 +87,7 @@ impl SystemConnector {
         SshShared {
             username: username.to_owned(),
             verifier,
+            destination_prompter: prompter.clone(),
             prompter,
             auth: self.env.auth.clone(),
             keepalive: profiles.keepalive.clone(),
@@ -227,7 +228,7 @@ impl SystemConnector {
                     config,
                     shared.verifier.clone(),
                     registry,
-                    shared.prompter.clone(),
+                    shared.destination_prompter.clone(),
                     request,
                 );
                 let keepalive = transport.keepalive();
@@ -313,7 +314,7 @@ impl SystemConnector {
             config,
             verifier: shared.verifier.clone(),
             registry,
-            prompter: shared.prompter.clone(),
+            prompter: shared.destination_prompter.clone(),
             chain,
             attempts: ConnectAttempts::from(&ssh.connect),
             knock_notice: ssh

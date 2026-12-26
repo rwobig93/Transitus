@@ -468,7 +468,8 @@ pub(super) fn existing_files<'a>(
 
 /// Answers the destination's sign-in question with the password or key file typed for a
 /// one-time connect, so it signs in that way without asking; the questions of jump hosts (another
-/// host) and every other question go to `inner`. Each authentication of the connect, a retry or
+/// host) and every other question go to `inner`. Only the destination's connection is given this
+/// prompter: a jump host may have the destination's name. Each authentication of the connect, a retry or
 /// a reconnect included, is answered the same way.
 pub(super) struct EnteredSignIn {
     inner: Arc<dyn AuthPrompter>,

@@ -213,8 +213,9 @@ test:windows:
     - .windows_job
     - .mr_job
   stage: test
-  # Healthy 511-593 s (pipelines 946-953).
-  timeout: 25m
+  # 910 s on Cael-Runner-01. Cael-Runner-02 is slower: 15-17 min to compile, then about 10 min
+  # of tests, and two runs with no failed test were cut off at 25m (pipeline 1630).
+  timeout: 45m
   script:
     - .\scripts\xtask.ps1 test
 

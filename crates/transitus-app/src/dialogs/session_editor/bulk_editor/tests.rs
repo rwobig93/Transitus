@@ -5,7 +5,7 @@ use iced::advanced::widget::{Id, Operation};
 use iced::keyboard::key::Named;
 use iced::{Rectangle, Theme};
 use transitus_core::model::{
-    Folder, ProtocolConfig, RdpDriveShare, RdpShare, Session, TabTitleMode,
+    Folder, ProtocolConfig, RdpDriveShare, RdpShare, Session, TabTitleMode, Tags,
 };
 use transitus_core::storage::TypedStore;
 
@@ -17,8 +17,10 @@ use super::super::protocol_tabs::{
 use super::super::sections::SectionId;
 use super::super::ssh_forwarding::ForwardingEdit;
 use super::super::store::test_support::{delete_session, folder, ssh_session, store_with};
+use super::super::tab_title::TabTitleEdit;
 use super::super::terminal::TerminalEdit;
 use super::*;
+use crate::child_window::ChildKind;
 use crate::dialogs::keys::harness::Ui;
 use crate::panels::focus_probe::Probe;
 use crate::widgets::annotated::probe::collect;
@@ -585,6 +587,66 @@ fn a_session_that_cannot_be_saved_is_listed_and_the_others_keep_the_change() {
         panic!("ssh");
     };
     assert_eq!(config.port, Some(2222), "the other session was saved");
+}
+
+#[test]
+fn a_problem_of_the_tag_lists_is_named_by_the_tags_tab() {
+    let (lab, mut sessions) = two_ssh();
+    let full: Vec<String> = (0..Tags::MAX_COUNT).map(|at| format!("tag{at}")).collect();
+    for session in &mut sessions {
+        session.tags = Tags::normalize(&full).expect("tags");
+    }
+    let (_dir, mut editors, window) = opened(&[lab], &sessions);
+
+    send(
+        &mut editors,
+        window,
+        vec![
+            Message::Edit(Edit::Tags(ListEdit::Input("one more".to_owned()))),
+            Message::Edit(Edit::Tags(ListEdit::Add)),
+            Message::Save,
+        ],
+    );
+
+    assert_eq!(state(&editors, window).problems().len(), 1);
+    let shown = texts(editors.view(window));
+    let start = format!("{}: ", strings::EDITOR_TAB_TAGS);
+    assert!(
+        shown.iter().any(|line| line.starts_with(&start)),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn many_unsaved_sessions_leave_the_buttons_in_the_smallest_window() {
+    let lab = folder("Lab", None);
+    let sessions: Vec<Session> = (0..30)
+        .map(|at| ssh_session(&format!("web{at:02}"), lab.id, "h"))
+        .collect();
+    let (dir, store) = store_with(std::slice::from_ref(&lab), &sessions);
+    let (mut editors, window, generation) = opening(dir.path(), &sessions);
+    let result = Arc::new(store.load_bulk(&ids_of(&sessions), None));
+    let _ = editors.update(window, Message::BulkLoaded { generation, result });
+    send(
+        &mut editors,
+        window,
+        vec![Message::Edit(Edit::Port("2222".to_owned()))],
+    );
+    for session in &sessions[1..] {
+        delete_session(&store, session.id);
+    }
+    let _ = editors.update(window, Message::Save);
+    assert_eq!(state(&editors, window).failed().len(), 29);
+
+    let smallest = ChildKind::BulkProperties.min_size();
+    let save = editors.editors[&window].ids.save.clone();
+    let mut ui = Ui::sized(editors.view(window), smallest);
+
+    let bounds = ui.focusable_bounds(save).expect("Save");
+    assert!(
+        bounds.height > 20.0 && bounds.y + bounds.height <= smallest.height,
+        "{bounds:?}"
+    );
 }
 
 #[test]
@@ -1231,4 +1293,218 @@ fn collapse_all_and_expand_all_close_and_open_every_section_and_the_settings_set
     );
     assert_eq!(bulk.open_sections().len(), 1);
     assert!(!bulk.expand_on_search());
+}
+
+/// Every field of the editor.
+const EVERY_FIELD: [FieldId; 94] = [
+    FieldId::Name,
+    FieldId::Description,
+    FieldId::Tags,
+    FieldId::Accent,
+    FieldId::Notes,
+    FieldId::Folder,
+    FieldId::Protocol,
+    FieldId::ProtocolProfile,
+    FieldId::Host,
+    FieldId::Port,
+    FieldId::Credential,
+    FieldId::CleartextCredential,
+    FieldId::Jump,
+    FieldId::JumpSession,
+    FieldId::ProxyHost,
+    FieldId::ProxyPort,
+    FieldId::ProxyUser,
+    FieldId::ProxyCredential,
+    FieldId::ProxyVersion,
+    FieldId::TerminalColor,
+    FieldId::TerminalHighlight,
+    FieldId::TerminalKeepalive,
+    FieldId::TerminalKeyMapping,
+    FieldId::SessionLogging,
+    FieldId::TerminalCopyOnSelect,
+    FieldId::TerminalConfirmPaste,
+    FieldId::TerminalAlternateScroll,
+    FieldId::TerminalWordDelimiters,
+    FieldId::TerminalCursorBlink,
+    FieldId::TerminalScrollback,
+    FieldId::TerminalTextBlink,
+    FieldId::TerminalFontFamily,
+    FieldId::TerminalFontSize,
+    FieldId::TerminalLineHeight,
+    FieldId::TerminalLetterSpacing,
+    FieldId::TerminalBoldIsBright,
+    FieldId::TerminalBoldWeight,
+    FieldId::TerminalScriptsRead,
+    FieldId::TabTitle,
+    FieldId::TabTitleTemplate,
+    FieldId::SshUsername,
+    FieldId::SshAuthMethod,
+    FieldId::SshProfile,
+    FieldId::Forwarding,
+    FieldId::ForwardBinds,
+    FieldId::AgentForwarding,
+    FieldId::X11,
+    FieldId::SshAlgorithms,
+    FieldId::SshDelegation,
+    FieldId::SshSmartCardKey,
+    FieldId::SshTransferMode,
+    FieldId::TransferLimit,
+    FieldId::SshPortKnock,
+    FieldId::ConnectTimeout,
+    FieldId::ConnectAttempts,
+    FieldId::TelnetTerminalType,
+    FieldId::SerialDevice,
+    FieldId::SerialBaudRate,
+    FieldId::SerialDataBits,
+    FieldId::SerialParity,
+    FieldId::SerialStopBits,
+    FieldId::SerialFlowControl,
+    FieldId::VncSecurity,
+    FieldId::VncUsername,
+    FieldId::VncPlaintext,
+    FieldId::VncViewOnly,
+    FieldId::VncScale,
+    FieldId::VncClipboard,
+    FieldId::VncActionBar,
+    FieldId::RdpNla,
+    FieldId::RdpScale,
+    FieldId::RdpMonitors,
+    FieldId::RdpClipboard,
+    FieldId::RdpDrive,
+    FieldId::RdpDriveReadOnly,
+    FieldId::RdpSmartCard,
+    FieldId::RdpSmartCardSignIn,
+    FieldId::RdpWebAuthn,
+    FieldId::RdpWebAuthnPrompt,
+    FieldId::RdpAudioOutput,
+    FieldId::RdpH264,
+    FieldId::RdpGraphicsPipeline,
+    FieldId::RdpActionBar,
+    FieldId::RdpActionBarPosition,
+    FieldId::RdpGateway,
+    FieldId::RdpGatewayHost,
+    FieldId::RdpGatewayPort,
+    FieldId::RdpGatewaySignIn,
+    FieldId::RdpGatewayUsage,
+    FieldId::RdpGatewayTransport,
+    FieldId::RdpGatewayVault,
+    FieldId::FtpSecurity,
+    FieldId::FtpUsername,
+    FieldId::FtpPassive,
+];
+
+/// The summary line of the window, if it shows one.
+fn summary(editors: &BulkEditors, window: window::Id) -> Option<String> {
+    texts(editors.view(window))
+        .into_iter()
+        .find(|text| text.starts_with("Changes in "))
+}
+
+#[test]
+fn the_summary_lists_each_changed_setting_and_the_session_count() {
+    let (lab, sessions) = two_ssh();
+    let (_dir, mut editors, window) = opened(&[lab], &sessions);
+    assert_eq!(summary(&editors, window), None);
+
+    send(
+        &mut editors,
+        window,
+        vec![
+            Message::Edit(Edit::Port("2222".to_owned())),
+            Message::Edit(Edit::Description("Rack 4".to_owned())),
+        ],
+    );
+
+    let shown = summary(&editors, window).expect("a summary");
+    assert!(shown.starts_with("Changes in 2 sessions: "), "{shown}");
+    assert!(shown.contains(strings::EDITOR_LABEL_PORT), "{shown}");
+    assert!(shown.contains(strings::EDITOR_LABEL_DESCRIPTION), "{shown}");
+    assert!(!shown.contains("2222"), "no values: {shown}");
+}
+
+/// What the summary calls a change of `field` alone; the rows of one unit share its name.
+fn summary_name(field: FieldId) -> &'static str {
+    match field {
+        FieldId::Description => "Description",
+        FieldId::Tags => "Tags",
+        FieldId::Accent => "Color",
+        FieldId::Folder => "Folder",
+        FieldId::ProtocolProfile => "Protocol profile",
+        FieldId::Host => "Host",
+        FieldId::Port => "Port",
+        FieldId::Credential => "Credential",
+        FieldId::Jump
+        | FieldId::JumpSession
+        | FieldId::ProxyHost
+        | FieldId::ProxyPort
+        | FieldId::ProxyUser
+        | FieldId::ProxyCredential
+        | FieldId::ProxyVersion => "Connect through",
+        FieldId::TerminalColor => "Color profile",
+        FieldId::TerminalHighlight => "Highlight profile",
+        FieldId::TerminalKeepalive => "Keepalive profile",
+        FieldId::TerminalKeyMapping => "Key mapping",
+        FieldId::SessionLogging => "Logging",
+        FieldId::TerminalCursorBlink => "Cursor blinks",
+        FieldId::TerminalScrollback => "Scrollback lines",
+        FieldId::TerminalTextBlink => "Blinking text",
+        FieldId::TerminalFontFamily => "Font",
+        FieldId::TerminalFontSize => "Font size",
+        FieldId::TerminalLineHeight => "Line height",
+        FieldId::TerminalLetterSpacing => "Letter spacing",
+        FieldId::TerminalBoldIsBright => "Bold uses bright colors",
+        FieldId::TerminalBoldWeight => "Bold weight",
+        FieldId::TerminalScriptsRead => "Scripts may read this tab",
+        FieldId::TabTitle => "Show in tab",
+        FieldId::TabTitleTemplate => "Show in tab, Template",
+        FieldId::SshUsername => "Username",
+        FieldId::SshAuthMethod => "Authentication",
+        FieldId::SshProfile => "Algorithm profile",
+        FieldId::Forwarding => "Port forwards",
+        FieldId::AgentForwarding => "Forward the SSH agent",
+        FieldId::X11 => "X11 forwarding",
+        FieldId::SshAlgorithms => "Protocol algorithm override",
+        FieldId::SshDelegation => "Delegate Kerberos ticket",
+        FieldId::SshSmartCardKey => "Smart card key (optional)",
+        FieldId::SshTransferMode => "File transfer",
+        FieldId::TransferLimit => "Transfers at once",
+        FieldId::SshPortKnock => "Knock sequence",
+        FieldId::ConnectTimeout => "Connect timeout (seconds)",
+        FieldId::ConnectAttempts => "Connect attempts",
+        other => panic!("no expected name for {other:?}"),
+    }
+}
+
+#[test]
+fn every_settable_field_appears_in_the_summary() {
+    let (lab, sessions) = two_ssh();
+    let (_dir, mut editors, window) = opened(&[lab], &sessions);
+    let settable: Vec<FieldId> = EVERY_FIELD
+        .into_iter()
+        .filter(|field| state(&editors, window).form().applies_to_all(*field))
+        .collect();
+    assert!(settable.len() > 20, "{settable:?}");
+
+    for field in settable {
+        let State::Ready(ready) = &mut editors.editors.get_mut(&window).expect("window").state
+        else {
+            panic!("the editor is not ready");
+        };
+        // The template row is only drawn while the tab title comes from a template.
+        if field == FieldId::TabTitleTemplate {
+            ready.edit(Edit::TabTitle(TabTitleEdit::Mode(TabTitleMode::Template)));
+        }
+        ready.touch(field);
+        let shown = summary(&editors, window).expect("a summary");
+        let names = shown.split_once(": ").map_or("", |(_, names)| names);
+        assert_eq!(names, summary_name(field), "{field:?}");
+        let State::Ready(ready) = &mut editors.editors.get_mut(&window).expect("window").state
+        else {
+            panic!("the editor is not ready");
+        };
+        ready.reset(field);
+        if field == FieldId::TabTitleTemplate {
+            ready.reset(FieldId::TabTitle);
+        }
+    }
 }

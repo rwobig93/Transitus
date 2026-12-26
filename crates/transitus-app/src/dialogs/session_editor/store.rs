@@ -728,7 +728,7 @@ impl EditorStore {
     pub fn save_bulk(
         &self,
         form: &super::bulk::BulkForm,
-    ) -> Result<super::bulk::BulkResult, Vec<FormError>> {
+    ) -> Result<super::bulk::BulkResult, Vec<super::bulk::BulkProblem>> {
         let mut result = super::bulk::BulkResult::default();
         let mut stored = Vec::new();
         for (id, kind) in form.targets() {

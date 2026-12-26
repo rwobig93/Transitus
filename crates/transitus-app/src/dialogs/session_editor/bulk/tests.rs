@@ -78,6 +78,11 @@ fn form(sessions: &[Session]) -> BulkForm {
     BulkForm::from_sessions(sessions, FieldPolicy::default())
 }
 
+/// What blocked a save, without the sessions each error names.
+fn errors_of(problems: Vec<BulkProblem>) -> Vec<FormError> {
+    problems.into_iter().map(|problem| problem.error).collect()
+}
+
 #[test]
 fn an_edit_changes_only_its_field_in_every_session() {
     let lab = folder("Lab", None);
@@ -225,9 +230,11 @@ fn adding_bulk_tags_past_the_limit_is_reported_for_the_session_it_overflows() {
 
     bulk_tag(&mut bulk, false, "extra");
 
-    let errors = store
-        .save_bulk(&bulk)
-        .expect_err("the full session overflows");
+    let errors = errors_of(
+        store
+            .save_bulk(&bulk)
+            .expect_err("the full session overflows"),
+    );
     assert_eq!(
         errors,
         vec![FormError::new(
@@ -475,7 +482,7 @@ fn only_problems_the_edit_causes_are_reported_and_a_problem_writes_nothing() {
 
     let mut bad = form(&sessions);
     bad.edit(Edit::Host("bad host".to_owned())).expect("host");
-    let errors = store.save_bulk(&bad).expect_err("invalid");
+    let errors = errors_of(store.save_bulk(&bad).expect_err("invalid"));
 
     assert_eq!(
         errors,
@@ -776,7 +783,7 @@ fn moving_into_a_folder_holding_a_session_of_the_same_name_is_refused_and_writes
     let mut bulk = form(&[a.clone(), b.clone()]);
 
     bulk.edit(Edit::Folder(Some(core.id))).expect("folder");
-    let errors = store.save_bulk(&bulk).expect_err("a name is taken");
+    let errors = errors_of(store.save_bulk(&bulk).expect_err("a name is taken"));
 
     assert_eq!(
         errors,
@@ -800,7 +807,7 @@ fn two_selected_sessions_with_one_name_cannot_move_into_one_folder() {
     let mut bulk = form(&[a.clone(), b.clone()]);
 
     bulk.edit(Edit::Folder(Some(core.id))).expect("folder");
-    let errors = store.save_bulk(&bulk).expect_err("the names collide");
+    let errors = errors_of(store.save_bulk(&bulk).expect_err("the names collide"));
 
     assert_eq!(
         errors,
@@ -1132,7 +1139,7 @@ fn a_typed_scrollback_above_the_administrators_cap_is_refused_in_a_bulk_edit() {
 
     bulk.edit(Edit::Terminal(TerminalEdit::Scrollback("15000".to_owned())))
         .expect("typed");
-    let errors = store.save_bulk(&bulk).expect_err("above the cap");
+    let errors = errors_of(store.save_bulk(&bulk).expect_err("above the cap"));
     assert_eq!(
         errors,
         [FormError::new(
@@ -2061,7 +2068,7 @@ fn an_incomplete_sequence_blocks_the_bulk_save_with_its_step() {
     let mut bulk = form(std::slice::from_ref(&a));
     bulk.edit(knock_edit(KnockEdit::Add)).expect("add");
 
-    let errors = store.save_bulk(&bulk).expect_err("the port is empty");
+    let errors = errors_of(store.save_bulk(&bulk).expect_err("the port is empty"));
 
     assert_eq!(
         errors,
@@ -2113,4 +2120,48 @@ fn a_field_is_copied_by_the_unit_that_owns_it_and_by_no_other() {
     assert!(protocols.copy_field(FieldId::ConnectTimeout, from.protocols()));
     assert!(!protocols.copy_field(FieldId::Host, from.protocols()));
     assert!(!protocols.copy_field(FieldId::Notes, from.protocols()));
+}
+
+#[test]
+fn an_invalid_edit_names_every_session_it_fails_for() {
+    let lab = folder("Lab", None);
+    let sessions = [
+        ssh_session("web01", lab.id, "10.0.0.1"),
+        ssh_session("web02", lab.id, "10.0.0.2"),
+    ];
+    let (_dir, store) = store_with(std::slice::from_ref(&lab), &sessions);
+    let mut bulk = form(&sessions);
+    bulk.edit(Edit::Host("bad host".to_owned())).expect("host");
+
+    let problems = store.save_bulk(&bulk).expect_err("invalid");
+
+    assert_eq!(
+        problems,
+        [BulkProblem {
+            error: FormError::new(FieldId::Host, ErrorKind::HostInvalid),
+            sessions: vec!["web01".to_owned(), "web02".to_owned()],
+        }]
+    );
+}
+
+#[test]
+fn two_sessions_moved_into_a_name_clash_are_both_named() {
+    let (lab, other, core) = (
+        folder("Lab", None),
+        folder("Other", None),
+        folder("Core", None),
+    );
+    let sessions = [
+        ssh_session("web", lab.id, "10.0.0.1"),
+        ssh_session("WEB", other.id, "10.0.0.2"),
+        ssh_session("db", lab.id, "10.0.0.3"),
+    ];
+    let (_dir, store) = store_with(&[lab, other, core.clone()], &sessions);
+    let mut bulk = form(&sessions);
+    bulk.edit(Edit::Folder(Some(core.id))).expect("folder");
+
+    let problems = bulk.problems(&store);
+
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].sessions, ["web", "WEB"]);
 }

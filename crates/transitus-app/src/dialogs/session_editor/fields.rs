@@ -6,6 +6,7 @@
 //! nobody touched read `<unchanged>`, a changed one carry a reset button, and a field the whole
 //! selection does not have disappear. The tabs build their rows the same way in both cases.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -171,6 +172,16 @@ const fn edited_as_whole(field: FieldId) -> bool {
     )
 }
 
+/// The field and label of every field row drawn, for naming the settings of a bulk edit.
+#[derive(Default)]
+pub struct RowLabels(RefCell<Vec<(FieldId, String)>>);
+
+impl RowLabels {
+    pub fn into_vec(self) -> Vec<(FieldId, String)> {
+        self.0.into_inner()
+    }
+}
+
 /// What the tabs need to draw a field: the form (its values and each field's lock state) and
 /// the errors to show. For a bulk edit `bulk` is the edit and `form` its scratch form: a field
 /// the user has not touched is drawn empty as `<unchanged>`, and a field that does not apply to
@@ -188,6 +199,8 @@ pub struct FieldView<'f> {
     open: Option<&'f HashSet<SectionId>>,
     /// Whether a search expands the sections it has hits in.
     expand_on_search: bool,
+    /// Where the rows drawn are noted, if anywhere.
+    labels: Option<&'f RowLabels>,
 }
 
 impl<'f> FieldView<'f> {
@@ -199,6 +212,15 @@ impl<'f> FieldView<'f> {
             search: None,
             open: None,
             expand_on_search: false,
+            labels: None,
+        }
+    }
+
+    /// These rows, noting each field row in `labels` as it is drawn.
+    pub fn collecting(self, labels: &'f RowLabels) -> Self {
+        Self {
+            labels: Some(labels),
+            ..self
         }
     }
 
@@ -317,6 +339,9 @@ impl<'f> FieldView<'f> {
 
     /// A row of `field` passes the search; see [`Self::admits`].
     fn admits_row(&self, field: FieldId, label: &str, notes: &[&str], shown: &str) -> bool {
+        if let Some(labels) = self.labels {
+            labels.0.borrow_mut().push((field, label.to_owned()));
+        }
         self.admits(label, notes, self.searched_value(field, shown))
     }
 

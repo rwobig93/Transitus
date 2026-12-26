@@ -239,6 +239,42 @@ pub const BULK_CHANGE: &str = "Change";
 pub const BULK_RESET: &str = "Leave unchanged";
 pub const BULK_NOT_SAVED: &str = "These sessions were not saved:";
 
+/// The settings a bulk edit is about to change.
+pub fn bulk_summary(sessions: usize, settings: &[String]) -> String {
+    format!(
+        "Changes in {}: {}",
+        count_noun(sessions, "session"),
+        settings.join(", ")
+    )
+}
+
+pub fn bulk_setting_reset(label: &str) -> String {
+    format!("{label} (reset to inherited)")
+}
+
+pub fn bulk_setting_added(label: &str) -> String {
+    format!("{label} (add)")
+}
+
+pub fn bulk_setting_removed(label: &str) -> String {
+    format!("{label} (remove)")
+}
+
+/// The most session names a problem line lists.
+const BULK_PROBLEM_NAMES: usize = 3;
+
+/// One problem that blocks a bulk save, with the sessions it applies to.
+pub fn bulk_problem_line(label: Option<&str>, problem: &str, sessions: &[String]) -> String {
+    let mut names = sessions[..sessions.len().min(BULK_PROBLEM_NAMES)].join(", ");
+    if sessions.len() > BULK_PROBLEM_NAMES {
+        names = format!("{names} and {} more", sessions.len() - BULK_PROBLEM_NAMES);
+    }
+    match label {
+        Some(label) => format!("{label}: {problem} - {names}"),
+        None => format!("{problem} - {names}"),
+    }
+}
+
 /// One session the bulk save could not write, and why.
 pub fn bulk_failed_line(name: &str, error: &EditorError) -> String {
     format!("{name}: {}", editor_error(error))
@@ -1808,3 +1844,22 @@ pub const EDITOR_SECTION_GATEWAY: &str = "RD Gateway";
 pub const EDITOR_SECTION_CLIPBOARD: &str = "Clipboard";
 pub const EDITOR_SECTION_PORT: &str = "Port";
 pub const EDITOR_SECTION_SECURITY_TRANSFER: &str = "Security and transfer";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bulk_problem_line_names_three_sessions_and_counts_the_rest() {
+        let names: Vec<String> = (1..=5).map(|n| format!("web0{n}")).collect();
+
+        assert_eq!(
+            bulk_problem_line(Some("Host"), "Enter a host", &names),
+            "Host: Enter a host - web01, web02, web03 and 2 more"
+        );
+        assert_eq!(
+            bulk_problem_line(None, "Enter a host", &names[..1]),
+            "Enter a host - web01"
+        );
+    }
+}

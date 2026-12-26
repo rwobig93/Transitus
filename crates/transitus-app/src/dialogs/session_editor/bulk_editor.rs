@@ -31,10 +31,11 @@ use iced::widget::{column, container, space, text};
 use iced::{Element, Length, Task, window};
 use transitus_core::model::SessionId;
 
-use super::bulk::BulkForm;
+use super::bulk::{BulkChange, BulkForm};
 use super::bulk_state::BulkState;
 use super::chrome::{EditorKeys, discard_question};
-use super::fields::FieldView;
+use super::fields::{FieldView, RowLabels};
+use super::form::FieldId;
 use super::search::{self, Hits, TabCounts};
 use super::ssh_smartcard::{KeyLister, KeyListing};
 use super::state::{CancelOutcome, SaveOutcome, Tab};
@@ -54,6 +55,8 @@ use crate::widgets::ui::{ButtonKind, ButtonRow};
 
 /// The kind of the discard question popup.
 const DISCARD_POPUP: &str = "bulk-properties-discard";
+/// The most height the errors and the summary above the buttons take before they scroll.
+const NOTES_MAX_HEIGHT: f32 = 120.0;
 
 /// A bulk window that lost a session because it was deleted elsewhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -496,8 +499,28 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
     }
 
     let mut notes = column![].spacing(style::SPACE_XS);
+    let form = state.form();
+    let labels = if form.is_dirty() || !state.problems().is_empty() {
+        row_labels(state, ids)
+    } else {
+        Vec::new()
+    };
     if !errors.is_empty() {
         notes = notes.push(text(strings::EDITOR_FIX_ERRORS).style(text::danger));
+    }
+    for problem in state.problems() {
+        let label = labels
+            .iter()
+            .find(|(field, _)| *field == problem.error.field)
+            .map(|(_, label)| label.as_str())
+            // The tag lists are no rows of one field: the tab names them.
+            .or_else(|| (problem.error.field == FieldId::Tags).then_some(strings::EDITOR_TAB_TAGS));
+        let line = strings::bulk_problem_line(
+            label,
+            strings::form_error(problem.error.kind),
+            &problem.sessions,
+        );
+        notes = notes.push(text(line).size(style::TEXT_SM).style(text::danger));
     }
     if let Some(reason) = state.save_error() {
         notes = notes.push(text(reason.to_owned()).style(text::danger));
@@ -507,6 +530,11 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
         for line in state.failed() {
             notes = notes.push(text(line.clone()).size(style::TEXT_SM).style(text::danger));
         }
+    }
+
+    if form.is_dirty() {
+        let summary = strings::bulk_summary(form.targets().count(), &changes(form, &labels));
+        notes = notes.push(text(summary).size(style::TEXT_SM));
     }
 
     let buttons = ButtonRow::new()
@@ -521,6 +549,8 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
                 .id(ids.save.clone())
                 .on_press(Message::Save),
         );
+    // One line per unsaved session: bounded, so the buttons keep their height.
+    let notes = container(style::scroll_form(notes)).max_height(NOTES_MAX_HEIGHT);
     let form = column![intro, body, notes, buttons]
         .spacing(style::SPACE_MD)
         .height(Length::Fill)
@@ -544,6 +574,49 @@ fn bulk_tab<'a>(
         Tab::Protocol(_) => protocol_tabs::view(fields, state.scratch(), state.context()),
         Tab::Tags => tags_tab::bulk_view(fields, state.form(), &state.context().known_tags),
     }
+}
+
+/// The field rows of every tab, drawn the way the search counts them.
+fn row_labels(state: &BulkState, ids: &EditorIds) -> Vec<(FieldId, String)> {
+    let labels = RowLabels::default();
+    for tab in state.tabs() {
+        let fields = FieldView::new(state.scratch(), &[])
+            .with_bulk(Some(state.form()))
+            .collecting(&labels);
+        drop(bulk_tab(state, &fields, ids, tab));
+    }
+    labels.into_vec()
+}
+
+/// What the edit changes, by name and never by value: the changed rows, then the tags.
+fn changes(form: &BulkForm, labels: &[(FieldId, String)]) -> Vec<String> {
+    let mut changes: Vec<String> = Vec::new();
+    for (field, label) in labels {
+        let change = match form.change_of(*field) {
+            Some(_) if *field == FieldId::Tags => continue,
+            Some(BulkChange::Set) => label.clone(),
+            Some(BulkChange::Inherit) => strings::bulk_setting_reset(label),
+            None => continue,
+        };
+        if !changes.contains(&change) {
+            changes.push(change);
+        }
+    }
+    if form.is_touched(FieldId::Tags) {
+        let tags = strings::EDITOR_TAB_TAGS;
+        let adds = !form.scratch().general().tags.is_empty();
+        let removes = !form.tags_to_remove().is_empty();
+        if adds {
+            changes.push(strings::bulk_setting_added(tags));
+        }
+        if removes {
+            changes.push(strings::bulk_setting_removed(tags));
+        }
+        if !adds && !removes {
+            changes.push(tags.to_owned());
+        }
+    }
+    changes
 }
 
 /// How many fields of each tab match the search; `None` without a search.

@@ -55,6 +55,13 @@ pub struct BulkForm {
     folders: usize,
 }
 
+/// A problem the edits cause, and the sessions they cause it in, by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BulkProblem {
+    pub error: FormError,
+    pub sessions: Vec<String>,
+}
+
 /// What a bulk save did. Each session is written on its own, so a failed write leaves the
 /// sessions already written saved.
 #[derive(Debug, Default)]
@@ -412,6 +419,14 @@ impl BulkForm {
 
     /// What is wrong with the edits for the sessions as they were opened.
     pub fn validate(&self, refs: &dyn References) -> Vec<FormError> {
+        self.problems(refs)
+            .into_iter()
+            .map(|problem| problem.error)
+            .collect()
+    }
+
+    /// [`Self::validate`] with the sessions each error applies to.
+    pub fn problems(&self, refs: &dyn References) -> Vec<BulkProblem> {
         self.prepare_all(&self.sessions, refs)
             .err()
             .unwrap_or_default()
@@ -444,44 +459,60 @@ impl BulkForm {
         &self,
         stored: &[Session],
         refs: &dyn References,
-    ) -> Result<Vec<Session>, Vec<FormError>> {
+    ) -> Result<Vec<Session>, Vec<BulkProblem>> {
         let mut edited = Vec::with_capacity(stored.len());
-        let mut errors: Vec<FormError> = Vec::new();
+        let mut problems: Vec<BulkProblem> = Vec::new();
         for session in stored {
             match self.prepare(session, refs) {
                 Ok(session) => edited.push(session),
                 Err(found) => {
                     for error in found {
-                        if !errors.contains(&error) {
-                            errors.push(error);
+                        let name = session.name.clone();
+                        match problems.iter_mut().find(|problem| problem.error == error) {
+                            Some(problem) => problem.sessions.push(name),
+                            None => problems.push(BulkProblem {
+                                error,
+                                sessions: vec![name],
+                            }),
                         }
                     }
                 }
             }
         }
-        if errors.is_empty() && Self::moved_into_clash(stored, &edited) {
-            errors.push(FormError::new(FieldId::Folder, ErrorKind::NameTaken));
+        if problems.is_empty() {
+            let clashing = Self::moved_into_clash(stored, &edited);
+            if !clashing.is_empty() {
+                problems.push(BulkProblem {
+                    error: FormError::new(FieldId::Folder, ErrorKind::NameTaken),
+                    sessions: clashing,
+                });
+            }
         }
-        if errors.is_empty() {
+        if problems.is_empty() {
             Ok(edited)
         } else {
-            Err(errors)
+            Err(problems)
         }
     }
 
-    /// Whether two sessions of the save end up in one folder with the same name, ignoring case,
-    /// where at least one of them is moved there. `prepare` checks each against the stored
-    /// sessions; this covers the pairs inside the selection.
-    fn moved_into_clash(stored: &[Session], edited: &[Session]) -> bool {
+    /// The names of the sessions of the save that end up in one folder with the same name,
+    /// ignoring case, as another of them, where at least one of the two is moved there.
+    /// `prepare` checks each against the stored sessions; this covers the pairs inside the
+    /// selection.
+    fn moved_into_clash(stored: &[Session], edited: &[Session]) -> Vec<String> {
         let names: Vec<String> = edited.iter().map(|s| s.name.to_lowercase()).collect();
-        (0..edited.len()).any(|a| {
-            (a + 1..edited.len()).any(|b| {
-                edited[a].folder == edited[b].folder
-                    && names[a] == names[b]
-                    && (stored[a].folder != edited[a].folder
-                        || stored[b].folder != edited[b].folder)
+        let moved = |index: usize| stored[index].folder != edited[index].folder;
+        (0..edited.len())
+            .filter(|&a| {
+                (0..edited.len()).any(|b| {
+                    a != b
+                        && edited[a].folder == edited[b].folder
+                        && names[a] == names[b]
+                        && (moved(a) || moved(b))
+                })
             })
-        })
+            .map(|a| stored[a].name.clone())
+            .collect()
     }
 
     fn prepare(&self, stored: &Session, refs: &dyn References) -> Result<Session, Vec<FormError>> {

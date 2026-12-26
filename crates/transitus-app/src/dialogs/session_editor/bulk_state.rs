@@ -17,7 +17,7 @@ use transitus_core::model::SessionId;
 
 use std::ops::{Deref, DerefMut};
 
-use super::bulk::BulkForm;
+use super::bulk::{BulkForm, BulkProblem};
 use super::chrome::EditorChrome;
 use super::form::{Edit, FieldId, FormError, SessionForm};
 use super::sections::SectionId;
@@ -32,6 +32,8 @@ pub struct BulkState {
     chrome: EditorChrome,
     /// One line per session the last save could not write.
     failed: Vec<String>,
+    /// What blocked the last save, with the sessions concerned.
+    problems: Vec<BulkProblem>,
 }
 
 impl Deref for BulkState {
@@ -57,6 +59,7 @@ impl BulkState {
             context,
             chrome,
             failed: Vec::new(),
+            problems: Vec::new(),
         }
     }
 
@@ -96,6 +99,11 @@ impl BulkState {
     /// The sessions the last save could not write, one line each.
     pub fn failed(&self) -> &[String] {
         &self.failed
+    }
+
+    /// What blocked the last save; empty once anything changed.
+    pub fn problems(&self) -> &[BulkProblem] {
+        &self.problems
     }
 
     /// The tabs to offer: General, and the protocol's when all sessions share it.
@@ -146,6 +154,7 @@ impl BulkState {
         self.chrome.confirm_discard = false;
         self.chrome.save_error = None;
         self.failed.clear();
+        self.problems.clear();
     }
 
     /// The errors to show: none before the first save attempt.
@@ -165,6 +174,7 @@ impl BulkState {
     /// Drops the deleted session `id` from the selection; the name it had.
     pub fn remove_session(&mut self, id: SessionId) -> Option<String> {
         let name = self.form.remove(id)?;
+        self.problems.clear();
         let tabs = self.tabs();
         if !tabs.contains(&self.chrome.tab) {
             self.chrome.tab = Tab::General;
@@ -176,16 +186,12 @@ impl BulkState {
     pub fn save(&mut self, store: &EditorStore) -> SaveOutcome {
         self.chrome.show_errors = true;
         self.changed();
-        let errors = self.form.validate(&self.context);
-        if !errors.is_empty() {
-            self.reveal_errors(&errors);
-            return SaveOutcome::Blocked;
+        let problems = self.form.problems(&self.context);
+        if !problems.is_empty() {
+            return self.block(problems);
         }
         match store.save_bulk(&self.form) {
-            Err(errors) => {
-                self.reveal_errors(&errors);
-                SaveOutcome::Blocked
-            }
+            Err(problems) => self.block(problems),
             Ok(result) if result.failed.is_empty() => SaveOutcome::Saved,
             Ok(result) => {
                 self.failed = result
@@ -204,6 +210,14 @@ impl BulkState {
     /// Records that a save could not be attempted.
     pub fn fail(&mut self, error: &EditorError) {
         self.chrome.save_error = Some(strings::editor_error(error));
+    }
+
+    /// Keeps `problems` to show and reveals the fields they are about.
+    fn block(&mut self, problems: Vec<BulkProblem>) -> SaveOutcome {
+        let errors: Vec<FormError> = problems.iter().map(|problem| problem.error).collect();
+        self.reveal_errors(&errors);
+        self.problems = problems;
+        SaveOutcome::Blocked
     }
 
     /// Shows the tab of the first of `errors` and opens every section that holds one.

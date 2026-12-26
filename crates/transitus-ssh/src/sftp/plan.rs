@@ -495,7 +495,7 @@ fn is_plain_name(name: &str) -> bool {
 /// and everything below it is listed; links are listed as links and never followed.
 ///
 /// `name` must be one plain component. The home folder and any folder holding it are refused,
-/// and the picked item is looked up in the folder's listing so a link to a folder is deleted as
+/// and the picked item is looked up without following it, so a link to a folder is deleted as
 /// the link. The walk stops with an error at [`DeleteLimits`] and when `cancel` fires.
 pub async fn plan_delete(
     fs: &dyn RemoteFs,
@@ -513,10 +513,8 @@ pub async fn plan_delete(
         return Err(DeleteError::Protected(display_safe(&target)));
     }
     let entry = fs
-        .list(&parent)
+        .lstat(&target)
         .await?
-        .into_iter()
-        .find(|entry| entry.name == name)
         .ok_or_else(|| SftpError::NotFound(display_safe(&target)))?;
 
     let mut plan = DeletePlan::default();
@@ -996,6 +994,17 @@ mod tests {
         assert!(delete_plan(&fs, "/home/user/docs").await.is_ok());
         assert!(delete_plan(&fs, "/home/other").await.is_ok());
         assert_eq!(fs.inner.paths(), before, "planning removes nothing");
+    }
+
+    #[tokio::test]
+    async fn plan_delete_uses_lstat_for_the_picked_item() {
+        let fs = TestFs::new();
+        fs.inner.add_file("/srv/a.txt", b"a");
+        fs.refuse_listing("/srv");
+
+        let plan = delete_plan(&fs, "/srv/a.txt").await.unwrap();
+
+        assert_eq!(plan.files, ["/srv/a.txt"]);
     }
 
     #[tokio::test]

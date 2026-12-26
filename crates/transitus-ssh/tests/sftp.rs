@@ -296,6 +296,29 @@ async fn a_folder_is_deleted_through_the_session_from_a_plan() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_a_folder_is_deleted_as_the_link_without_listing_its_parent() {
+    let f = Fixture::start().await;
+    f.files.add_file("/srv/real/a.txt", b"a");
+    f.files.add_symlink("/srv/link", "/srv/real");
+
+    let plan = bounded(plan_delete(
+        &*f.session,
+        "/srv",
+        "link",
+        DeleteLimits::default(),
+        &CancelToken::new(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(f.files.readdir_calls(), 0);
+    let report = bounded(plan.execute(&*f.session, &CancelToken::new())).await;
+
+    assert_eq!((report.removed, report.total, report.stopped), (1, 1, None));
+    assert!(!f.files.exists("/srv/link"));
+    assert!(f.files.exists("/srv/real/a.txt"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cancelling_a_queued_transfer_never_starts_it() {
     let f = Fixture::start().await;
     std::fs::write(f.local("a.bin"), noise(2 * 1024 * 1024, 1)).unwrap();
@@ -623,7 +646,7 @@ async fn the_delete_planner_stops_reading_a_flat_folder_at_the_entry_limit() {
         matches!(refused, Err(transitus_ssh::sftp::DeleteError::TooMany(120))),
         "{refused:?}"
     );
-    // Two requests list the parent folder; the walk itself needs two pages, not ten.
-    assert!(f.files.readdir_calls() - before <= 5);
+    // The parent folder is not listed, and the walk needs two pages, not ten.
+    assert!(f.files.readdir_calls() - before <= 3);
     assert_eq!(f.files.open_dir_handles(), 0);
 }

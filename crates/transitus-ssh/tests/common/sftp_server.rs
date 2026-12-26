@@ -23,6 +23,9 @@ enum Node {
     Dir {
         mode: u32,
     },
+    Link {
+        target: String,
+    },
 }
 
 /// The tree behind the server; clones share it, so a test can seed and inspect it.
@@ -133,6 +136,14 @@ impl SftpFiles {
         );
     }
 
+    /// A symbolic link to the absolute path `target`.
+    pub fn add_symlink(&self, path: &str, target: &str) {
+        let path = normalize(path);
+        self.add_dir(parent(&path));
+        let target = normalize(target);
+        self.lock().insert(path, Node::Link { target });
+    }
+
     pub fn contents(&self, path: &str) -> Option<Vec<u8>> {
         match self.lock().get(&normalize(path)) {
             Some(Node::File { data, .. }) => Some(data.clone()),
@@ -143,7 +154,7 @@ impl SftpFiles {
     pub fn mode_of(&self, path: &str) -> Option<u32> {
         match self.lock().get(&normalize(path)) {
             Some(Node::File { mode, .. } | Node::Dir { mode }) => Some(*mode),
-            None => None,
+            Some(Node::Link { .. }) | None => None,
         }
     }
 
@@ -182,6 +193,15 @@ fn attrs_of(node: &Node) -> FileAttributes {
             uid: Some(1000),
             gid: Some(1000),
             permissions: Some(0o040_000 | mode),
+            atime: Some(0),
+            mtime: Some(0),
+            ..FileAttributes::empty()
+        },
+        Node::Link { target } => FileAttributes {
+            size: Some(target.len() as u64),
+            uid: Some(1000),
+            gid: Some(1000),
+            permissions: Some(0o120_777),
             atime: Some(0),
             mtime: Some(0),
             ..FileAttributes::empty()
@@ -251,6 +271,7 @@ impl SftpHandler {
                 }
                 Ok(())
             }
+            Some(Node::Link { .. }) => Err(StatusCode::OpUnsupported),
             None => Err(StatusCode::NoSuchFile),
         }
     }
@@ -307,6 +328,7 @@ impl russh_sftp::server::Handler for SftpHandler {
             let mut nodes = self.files.lock();
             match nodes.get_mut(&path) {
                 Some(Node::Dir { .. }) => return Err(StatusCode::Failure),
+                Some(Node::Link { .. }) => return Err(StatusCode::OpUnsupported),
                 Some(Node::File { data, .. }) => {
                     if pflags.contains(OpenFlags::EXCLUDE) {
                         return Err(StatusCode::Failure);
@@ -412,7 +434,12 @@ impl russh_sftp::server::Handler for SftpHandler {
                 attrs: attrs_of(&Node::Dir { mode: 0o755 }),
             });
         }
-        match self.files.lock().get(&path) {
+        let nodes = self.files.lock();
+        let node = match nodes.get(&path) {
+            Some(Node::Link { target }) => nodes.get(target),
+            node => node,
+        };
+        match node {
             Some(node) => Ok(Attrs {
                 id,
                 attrs: attrs_of(node),
@@ -422,7 +449,14 @@ impl russh_sftp::server::Handler for SftpHandler {
     }
 
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
-        self.stat(id, path).await
+        let link = match self.files.lock().get(&normalize(&path)) {
+            Some(node @ Node::Link { .. }) => Some(attrs_of(node)),
+            _ => None,
+        };
+        match link {
+            Some(attrs) => Ok(Attrs { id, attrs }),
+            None => self.stat(id, path).await,
+        }
     }
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
@@ -493,7 +527,7 @@ impl russh_sftp::server::Handler for SftpHandler {
         let path = normalize(&filename);
         let mut nodes = self.files.lock();
         match nodes.get(&path) {
-            Some(Node::File { .. }) => {
+            Some(Node::File { .. } | Node::Link { .. }) => {
                 nodes.remove(&path);
                 Ok(status(id))
             }

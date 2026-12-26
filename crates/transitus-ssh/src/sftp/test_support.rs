@@ -43,6 +43,8 @@ struct Knobs {
     on_open: Option<Box<dyn FnOnce() + Send>>,
     /// Paths `stat` fails for.
     unlookable: Vec<String>,
+    /// Folders `list` fails for.
+    unlistable: Vec<String>,
     /// Paths nothing can be renamed to.
     unnameable: Vec<String>,
     rename_replaces: bool,
@@ -146,6 +148,11 @@ impl TestFs {
         if refuse {
             knobs.unlookable.push(path.to_owned());
         }
+    }
+
+    /// Makes listing the folder `path` fail, like one the user cannot read.
+    pub fn refuse_listing(&self, path: &str) {
+        self.knobs().unlistable.push(path.to_owned());
     }
 
     /// Makes a plain rename replace its target, as some servers do.
@@ -306,6 +313,9 @@ impl RemoteFs for TestFs {
     fn list<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<FileEntry>, SftpError>> {
         Box::pin(async move {
             CancelAfter::tick(&mut self.knobs().cancel_on_list);
+            if self.knobs().unlistable.iter().any(|known| known == path) {
+                return Err(SftpError::PermissionDenied(path.to_owned()));
+            }
             let mut entries = self.inner.list(path).await?;
             entries.extend(self.knobs().extra_entries.clone());
             Ok(entries)
@@ -325,6 +335,11 @@ impl RemoteFs for TestFs {
             }
             Ok(entry)
         })
+    }
+
+    // Asked of the tree itself, like a server that looks up one entry.
+    fn lstat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>, SftpError>> {
+        self.inner.lstat(path)
     }
 
     fn open_read<'a>(

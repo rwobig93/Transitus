@@ -49,7 +49,7 @@ use crate::BoxFuture;
 use crate::client::{ClientHandler, SshClient};
 use crate::error::SshError;
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
-use crate::transfer::paths::{display_safe, remote_file_name};
+use crate::transfer::paths::{display_safe, remote_file_name, remote_parent};
 use crate::transfer::{TransferProtocol, TransferQueue};
 
 pub use backend::FsTransferBackend;
@@ -256,6 +256,19 @@ pub trait RemoteFs: Send + Sync {
 
     /// The entry at `path` with symbolic links followed, or `None` if there is none.
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>, SftpError>>;
+
+    /// The entry at `path` itself, a symbolic link not followed, or `None` if there is none. The
+    /// default finds it in the listing of its folder; file systems that can ask for one entry
+    /// override this.
+    fn lstat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>, SftpError>> {
+        Box::pin(async move {
+            let (Some(parent), Some(name)) = (remote_parent(path), remote_file_name(path)) else {
+                return self.stat(path).await;
+            };
+            let entries = self.list(&parent).await?;
+            Ok(entries.into_iter().find(|entry| entry.name == name))
+        })
+    }
 
     fn open_read<'a>(
         &'a self,
@@ -479,6 +492,23 @@ impl SftpSession {
     }
 }
 
+/// The entry a lookup of `path` answered, `None` when there is nothing there.
+fn found(
+    path: &str,
+    attrs: Result<FileAttributes, ClientError>,
+) -> Result<Option<FileEntry>, SftpError> {
+    match attrs {
+        Ok(attrs) => {
+            let name = remote_file_name(path).unwrap_or("/").to_owned();
+            Ok(Some(FileEntry::from_attrs(name, &attrs)))
+        }
+        Err(ClientError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+            Ok(None)
+        }
+        Err(err) => Err(SftpError::from_client(path, &err)),
+    }
+}
+
 impl RemoteFs for SftpSession {
     fn canonicalize<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<String, SftpError>> {
         Box::pin(async move {
@@ -518,18 +548,15 @@ impl RemoteFs for SftpSession {
 
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>, SftpError>> {
         Box::pin(async move {
-            match self.inner.metadata(path).await {
-                Ok(attrs) => {
-                    let name = remote_file_name(path).unwrap_or("/").to_owned();
-                    Ok(Some(FileEntry::from_attrs(name, &attrs)))
-                }
-                Err(ClientError::Status(status))
-                    if status.status_code == StatusCode::NoSuchFile =>
-                {
-                    Ok(None)
-                }
-                Err(err) => Err(SftpError::from_client(path, &err)),
-            }
+            let attrs = self.inner.metadata(path).await;
+            found(path, attrs)
+        })
+    }
+
+    fn lstat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>, SftpError>> {
+        Box::pin(async move {
+            let attrs = self.inner.symlink_metadata(path).await;
+            found(path, attrs)
         })
     }
 

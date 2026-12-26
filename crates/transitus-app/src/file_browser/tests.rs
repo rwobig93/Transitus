@@ -4995,3 +4995,63 @@ async fn a_press_on_empty_list_space_clears_and_one_on_a_row_does_not() {
     assert!(rows > 0, "a row takes presses");
     assert!(empty > 0, "empty space reports presses");
 }
+
+#[tokio::test]
+async fn an_unchanged_queue_is_not_read_again() {
+    let mut rig = Rig::new().await;
+    rig.send(Message::Tick).await;
+    let read = rig.browser.queue_reads;
+
+    rig.send(Message::Tick).await;
+    rig.send(Message::Tick).await;
+    assert_eq!(rig.browser.queue_reads, read);
+    assert!(!rig.browser.wants_tick());
+
+    rig.browser
+        .queue()
+        .enqueue(TransferRequest::download(
+            TransferProtocol::Sftp,
+            "/srv/none",
+            rig.local_file("none"),
+        ))
+        .unwrap();
+    rig.finish_transfers().await;
+    assert_eq!(rig.browser.queue_reads, read + 1);
+}
+
+#[tokio::test]
+async fn only_the_rows_in_view_are_built() {
+    let mut rig = Rig::new().await;
+    let queue = rig.browser.queue().clone();
+    queue.register_backend(TransferProtocol::Sftp, Arc::new(Hold));
+    queue
+        .enqueue_all(
+            (0..10_000)
+                .map(|number| {
+                    TransferRequest::upload(
+                        TransferProtocol::Sftp,
+                        "name.bin",
+                        format!("/srv/{number}"),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+    // Every row is two lines and the gap.
+    let row = 41.0;
+
+    rig.send(Message::QueueScrolled(0.0, 50.0 * row)).await;
+    let top = rig.browser.queue_window();
+    assert_eq!(top.range, 0..58);
+    assert_eq!(top.jobs.len(), 58);
+
+    rig.send(Message::QueueScrolled(5000.0 * row, 50.0 * row))
+        .await;
+    assert_eq!(rig.browser.queue_window().range, 4992..5058);
+
+    // An offset from a longer list shows the end.
+    rig.send(Message::QueueScrolled(1.0e9, 50.0 * row)).await;
+    assert_eq!(rig.browser.queue_window().range, 9942..10_000);
+    drop(rig.browser.view());
+    queue.cancel_all();
+}

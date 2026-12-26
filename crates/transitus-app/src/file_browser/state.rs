@@ -1,6 +1,7 @@
 //! The browser's state changes: [`FileBrowser::step`] applies a message and returns the effects
 //! it asks for, [`FileBrowser::update`] runs them and moves keyboard focus.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use iced::Task;
@@ -520,6 +521,10 @@ impl FileBrowser {
             | Message::ProgramPicked { .. }
             | Message::ViewReady { .. } => Vec::new(),
             Message::FocusPane(_) => Vec::new(),
+            Message::QueueScrolled(offset, height) => {
+                self.queue_viewport = Viewport { offset, height };
+                Vec::new()
+            }
             Message::Scrolled(side, offset, height) => {
                 self.pane_mut(side)
                     .set_viewport(Viewport { offset, height });
@@ -1021,19 +1026,17 @@ impl FileBrowser {
                 return;
             }
         };
-        let mut queued = 0;
-        for mut request in planned.requests {
-            // Planning is SFTP's (it lists and stats the server); the bytes go the way the
-            // session's transfer mode says.
+        let mut requests = planned.requests;
+        // Planning is SFTP's (it lists and stats the server); the bytes go the way the session's
+        // transfer mode says.
+        for request in &mut requests {
             request.protocol = self.protocol;
-            match self.queue.enqueue(request) {
-                Ok(_) => queued += 1,
-                Err(_) => {
-                    self.notice = Some(strings::SFTP_NO_TRANSFER_BACKEND.to_owned());
-                    return;
-                }
-            }
         }
+        let Ok(added) = self.queue.enqueue_all(requests) else {
+            self.notice = Some(strings::SFTP_NO_TRANSFER_BACKEND.to_owned());
+            return;
+        };
+        let queued = added.len();
         let notice = match planned.skipped.first() {
             Some(first) => {
                 strings::sftp_plan_skipped(planned.skipped.len(), &first.name, &first.reason)
@@ -1072,13 +1075,30 @@ impl FileBrowser {
     /// Notices jobs that finished since the last tick and refreshes the pane each one changed.
     pub(super) fn tick(&mut self) -> Vec<Effect> {
         self.settle_files();
-        let jobs = self.queue.snapshot();
+        // Read before the jobs, so a change made meanwhile is looked at on the next tick.
+        let revision = self.queue.revision();
+        if self.seen_revision.replace(revision) == Some(revision) {
+            return Vec::new();
+        }
+        #[cfg(test)]
+        {
+            self.queue_reads += 1;
+        }
+        let mut finished = HashSet::new();
+        let mut ended = Vec::new();
+        self.queue.map_jobs(|job| {
+            if job.state.is_finished() {
+                finished.insert(job.id);
+                if job.state.is_completed() && !self.seen.contains(&job.id) {
+                    ended.push(job.clone());
+                }
+            }
+        });
+        // A retried job is unfinished again and must be noticed when it ends again.
+        self.seen = finished;
         let mut refresh = Vec::new();
         let mut marks = Vec::new();
-        for job in &jobs {
-            if !(job.state.is_finished() && self.seen.insert(job.id) && job.state.is_completed()) {
-                continue;
-            }
+        for job in &ended {
             // A cached copy is marked by `settle_files`; only a download into the user's own
             // folder is marked here, and only when the setting asks for it.
             if job.direction == TransferDirection::Download
@@ -1093,9 +1113,6 @@ impl FileBrowser {
                 refresh.push(side);
             }
         }
-        // A retried job is unfinished again and must be noticed when it ends again.
-        self.seen
-            .retain(|id| jobs.iter().any(|j| j.id == *id && j.state.is_finished()));
         let mut effects: Vec<Effect> = refresh.into_iter().map(|side| self.reload(side)).collect();
         if !marks.is_empty() {
             effects.push(Effect::MarkDownloads { paths: marks });
@@ -1106,12 +1123,7 @@ impl FileBrowser {
     /// Whether the shared timer must keep running for this browser.
     pub fn wants_tick(&self) -> bool {
         self.visible
-            && (self.queue.has_unfinished()
-                || self
-                    .queue
-                    .snapshot()
-                    .iter()
-                    .any(|job| job.state.is_finished() && !self.seen.contains(&job.id)))
+            && (self.queue.has_unfinished() || self.seen_revision != Some(self.queue.revision()))
     }
 
     /// Whether a drag is in progress (the release subscription is needed).

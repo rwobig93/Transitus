@@ -40,9 +40,10 @@
 pub mod paths;
 pub(crate) mod place;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -593,12 +594,55 @@ fn new_part_tag(id: TransferId) -> String {
     format!("{:08x}", u32::from_be_bytes(bytes))
 }
 
+/// The jobs by their place in the queue, with what keeps the common calls from walking all of
+/// them.
 struct State {
     next_id: u64,
-    jobs: Vec<Entry>,
+    /// The place a new or retried job takes.
+    next_sequence: u64,
+    jobs: BTreeMap<u64, Entry>,
+    sequences: HashMap<TransferId, u64>,
+    queued: BTreeSet<u64>,
+    /// The queued jobs that carry a note.
+    noted: BTreeSet<u64>,
+    /// The destinations of the running and stopping jobs.
+    writing: HashSet<Destination>,
+    active: usize,
+    finished: usize,
     backends: HashMap<TransferProtocol, Arc<dyn TransferBackend>>,
     /// `None` runs every queued job at once.
     max_concurrent: Option<NonZeroUsize>,
+}
+
+impl State {
+    fn get(&self, id: TransferId) -> Option<&Entry> {
+        self.jobs.get(self.sequences.get(&id)?)
+    }
+
+    fn get_mut(&mut self, id: TransferId) -> Option<&mut Entry> {
+        self.jobs.get_mut(self.sequences.get(&id)?)
+    }
+
+    fn push(&mut self, entry: Entry) {
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        self.sequences.insert(entry.job.id, sequence);
+        self.queued.insert(sequence);
+        self.jobs.insert(sequence, entry);
+    }
+
+    fn take(&mut self, id: TransferId) -> Option<Entry> {
+        let sequence = self.sequences.remove(&id)?;
+        self.jobs.remove(&sequence)
+    }
+}
+
+/// Says on a queued job whether it waits for its destination; `true` when that changed it.
+fn note_waiting(job: &mut TransferJob, waits: bool) -> bool {
+    let note = waits.then(|| WAITING_NOTE.to_owned());
+    let changed = job.note != note;
+    job.note = note;
+    changed
 }
 
 struct Shared {
@@ -621,7 +665,7 @@ impl Shared {
     fn update(&self, id: TransferId, change: impl FnOnce(&mut TransferJob)) {
         {
             let mut state = self.lock();
-            let Some(entry) = state.jobs.iter_mut().find(|e| e.job.id == id) else {
+            let Some(entry) = state.get_mut(id) else {
                 return;
             };
             if !entry.job.state.is_active() {
@@ -641,34 +685,28 @@ impl Shared {
             let mut guard = self.lock();
             let State {
                 jobs,
+                queued,
+                noted: waiting,
+                writing,
+                active,
                 backends,
                 max_concurrent,
                 ..
             } = &mut *guard;
-            let mut writing: HashSet<Destination> = jobs
-                .iter()
-                .filter(|e| e.job.state.is_active())
-                .map(|e| e.destination.clone())
-                .collect();
-            let running = jobs.iter().filter(|e| e.job.state.is_active()).count();
             let mut free =
-                max_concurrent.map_or(usize::MAX, |cap| cap.get().saturating_sub(running));
-            for entry in jobs.iter_mut() {
-                // With no room left only a note that no longer holds is looked at.
-                if entry.job.state != TransferState::Queued
-                    || (free == 0 && entry.job.note.is_none())
-                {
+                max_concurrent.map_or(usize::MAX, |cap| cap.get().saturating_sub(*active));
+            let mut started = Vec::new();
+            for &sequence in queued.iter() {
+                if free == 0 {
+                    break;
+                }
+                let Some(entry) = jobs.get_mut(&sequence) else {
                     continue;
-                }
-                let note = writing
-                    .contains(&entry.destination)
-                    .then(|| WAITING_NOTE.to_owned());
-                let waits = note.is_some();
-                if entry.job.note != note {
-                    entry.job.note = note;
-                    noted = true;
-                }
-                if waits || free == 0 {
+                };
+                let waits = writing.contains(&entry.destination);
+                noted |= note_waiting(&mut entry.job, waits);
+                if waits {
+                    waiting.insert(sequence);
                     continue;
                 }
                 let Some(backend) = backends.get(&entry.job.protocol) else {
@@ -677,9 +715,24 @@ impl Shared {
                 if entry.job.transition(TransferState::Running).is_ok() {
                     launches.push((entry.job.clone(), backend.clone(), entry.cancel.clone()));
                     writing.insert(entry.destination.clone());
+                    started.push(sequence);
                     free -= 1;
                 }
             }
+            for sequence in started {
+                queued.remove(&sequence);
+                waiting.remove(&sequence);
+                *active += 1;
+            }
+            // With no room left only the notes that no longer hold are looked at.
+            waiting.retain(|sequence| {
+                let Some(entry) = jobs.get_mut(sequence) else {
+                    return false;
+                };
+                let waits = writing.contains(&entry.destination);
+                noted |= note_waiting(&mut entry.job, waits);
+                waits
+            });
         }
         if noted || !launches.is_empty() {
             self.bump();
@@ -721,10 +774,16 @@ impl Shared {
 
     fn finish(self: &Arc<Self>, id: TransferId, result: Result<TransferOutcome, TransferError>) {
         {
-            let mut state = self.lock();
-            let Some(entry) = state.jobs.iter_mut().find(|e| e.job.id == id) else {
+            let mut guard = self.lock();
+            let state = &mut *guard;
+            let Some(entry) = state
+                .sequences
+                .get(&id)
+                .and_then(|sequence| state.jobs.get_mut(sequence))
+            else {
                 return;
             };
+            let was_active = entry.job.state.is_active();
             if matches!(result, Err(TransferError::Stranded(_))) {
                 entry.job.part_is_only_copy = true;
             }
@@ -744,6 +803,11 @@ impl Shared {
             };
             if let Err(err) = entry.job.transition(next) {
                 tracing::warn!(%err, job = %id, "transfer finished in an unexpected state");
+            }
+            if was_active && !entry.job.state.is_active() {
+                state.active -= 1;
+                state.writing.remove(&entry.destination);
+                state.finished += 1;
             }
         }
         self.bump();
@@ -775,7 +839,14 @@ impl TransferQueue {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     next_id: 1,
-                    jobs: Vec::new(),
+                    next_sequence: 0,
+                    jobs: BTreeMap::new(),
+                    sequences: HashMap::new(),
+                    queued: BTreeSet::new(),
+                    noted: BTreeSet::new(),
+                    writing: HashSet::new(),
+                    active: 0,
+                    finished: 0,
                     backends: HashMap::new(),
                     max_concurrent: Some(DEFAULT_MAX_CONCURRENT),
                 }),
@@ -827,44 +898,71 @@ impl TransferQueue {
 
     /// Adds a job at the end of the queue. It starts as soon as there is room.
     pub fn enqueue(&self, request: TransferRequest) -> Result<TransferId, EnqueueError> {
-        let id = {
+        let protocol = request.protocol;
+        let added = self.enqueue_all(vec![request])?;
+        added
+            .first()
+            .copied()
+            .ok_or(EnqueueError::NoBackend(protocol))
+    }
+
+    /// Adds jobs at the end of the queue in one step, in their order. Nothing is added when one
+    /// of them has no backend.
+    pub fn enqueue_all(
+        &self,
+        requests: Vec<TransferRequest>,
+    ) -> Result<Vec<TransferId>, EnqueueError> {
+        let added = {
             let mut state = self.shared.lock();
-            if !state.backends.contains_key(&request.protocol) {
+            if let Some(request) = requests
+                .iter()
+                .find(|request| !state.backends.contains_key(&request.protocol))
+            {
                 return Err(EnqueueError::NoBackend(request.protocol));
             }
-            let id = TransferId(state.next_id);
-            state.next_id += 1;
-            state.jobs.push(Entry {
-                destination: Destination::of(&request),
-                job: TransferJob {
-                    id,
-                    direction: request.direction,
-                    protocol: request.protocol,
-                    local_path: request.local_path,
-                    remote_path: request.remote_path,
-                    state: TransferState::Queued,
-                    bytes_done: 0,
-                    bytes_total: request.bytes_total,
-                    options: request.options,
-                    note: None,
-                    part_tag: new_part_tag(id),
-                    part_is_only_copy: false,
-                },
-                cancel: CancelToken::new(),
-            });
-            id
+            let mut added = Vec::with_capacity(requests.len());
+            for request in requests {
+                let id = TransferId(state.next_id);
+                state.next_id += 1;
+                state.push(Entry {
+                    destination: Destination::of(&request),
+                    job: TransferJob {
+                        id,
+                        direction: request.direction,
+                        protocol: request.protocol,
+                        local_path: request.local_path,
+                        remote_path: request.remote_path,
+                        state: TransferState::Queued,
+                        bytes_done: 0,
+                        bytes_total: request.bytes_total,
+                        options: request.options,
+                        note: None,
+                        part_tag: new_part_tag(id),
+                        part_is_only_copy: false,
+                    },
+                    cancel: CancelToken::new(),
+                });
+                added.push(id);
+            }
+            added
         };
-        self.shared.bump();
-        self.shared.schedule();
-        Ok(id)
+        if !added.is_empty() {
+            self.shared.bump();
+            self.shared.schedule();
+        }
+        Ok(added)
     }
 
     /// Cancels a job: at once when it is queued, otherwise by asking its backend to stop (the
     /// job shows `Cancelling` until it has). Returns `false` for an unknown or finished job.
     pub fn cancel(&self, id: TransferId) -> bool {
         let changed = {
-            let mut state = self.shared.lock();
-            let Some(entry) = state.jobs.iter_mut().find(|e| e.job.id == id) else {
+            let mut guard = self.shared.lock();
+            let state = &mut *guard;
+            let Some(&sequence) = state.sequences.get(&id) else {
+                return false;
+            };
+            let Some(entry) = state.jobs.get_mut(&sequence) else {
                 return false;
             };
             match entry.job.state {
@@ -873,7 +971,13 @@ impl TransferQueue {
                         .job
                         .part_is_only_copy
                         .then(|| complete_upload_at(&entry.job.remote_part()));
-                    entry.job.transition(TransferState::Cancelled).is_ok()
+                    let cancelled = entry.job.transition(TransferState::Cancelled).is_ok();
+                    if cancelled {
+                        state.queued.remove(&sequence);
+                        state.noted.remove(&sequence);
+                        state.finished += 1;
+                    }
+                    cancelled
                 }
                 TransferState::Running => {
                     entry.cancel.cancel();
@@ -891,10 +995,12 @@ impl TransferQueue {
     /// Cancels every unfinished job, as when the session they belong to closes.
     pub fn cancel_all(&self) {
         let ids: Vec<TransferId> = self
-            .snapshot()
-            .into_iter()
-            .filter(|job| !job.state.is_finished() && job.state != TransferState::Cancelling)
-            .map(|job| job.id)
+            .shared
+            .lock()
+            .jobs
+            .values()
+            .filter(|e| !e.job.state.is_finished() && e.job.state != TransferState::Cancelling)
+            .map(|e| e.job.id)
             .collect();
         for id in ids {
             self.cancel(id);
@@ -916,16 +1022,18 @@ impl TransferQueue {
     fn requeue(&self, id: TransferId, conflict: Option<ConflictPolicy>) -> bool {
         let moved = {
             let mut state = self.shared.lock();
-            let Some(index) = state.jobs.iter().position(|e| e.job.id == id) else {
+            let Some(job) = state.get(id).map(|e| &e.job) else {
                 return false;
             };
-            let job = &state.jobs[index].job;
             if !job.state.can_become(&TransferState::Queued)
                 || !state.backends.contains_key(&job.protocol)
             {
                 return false;
             }
-            let mut entry = state.jobs.remove(index);
+            let Some(mut entry) = state.take(id) else {
+                return false;
+            };
+            state.finished -= 1;
             let kept = entry.job.bytes_done;
             // Allowed: checked above.
             let _ = entry.job.transition(TransferState::Queued);
@@ -938,7 +1046,7 @@ impl TransferQueue {
                 entry.job.bytes_done = kept;
             }
             entry.cancel = CancelToken::new();
-            state.jobs.push(entry);
+            state.push(entry);
             true
         };
         if moved {
@@ -952,11 +1060,13 @@ impl TransferQueue {
     pub fn remove(&self, id: TransferId) -> bool {
         let removed = {
             let mut state = self.shared.lock();
-            let before = state.jobs.len();
-            state
-                .jobs
-                .retain(|e| !(e.job.id == id && e.job.state.is_finished()));
-            state.jobs.len() != before
+            let finished = state.get(id).is_some_and(|e| e.job.state.is_finished());
+            if finished && state.take(id).is_some() {
+                state.finished -= 1;
+                true
+            } else {
+                false
+            }
         };
         if removed {
             self.shared.bump();
@@ -966,20 +1076,28 @@ impl TransferQueue {
 
     /// Drops every finished job from the list.
     pub fn clear_finished(&self) {
-        self.shared
-            .lock()
-            .jobs
-            .retain(|e| !e.job.state.is_finished());
+        {
+            let mut guard = self.shared.lock();
+            let State {
+                jobs,
+                sequences,
+                finished,
+                ..
+            } = &mut *guard;
+            jobs.retain(|_, e| {
+                let keep = !e.job.state.is_finished();
+                if !keep {
+                    sequences.remove(&e.job.id);
+                }
+                keep
+            });
+            *finished = 0;
+        }
         self.shared.bump();
     }
 
     pub fn job(&self, id: TransferId) -> Option<TransferJob> {
-        self.shared
-            .lock()
-            .jobs
-            .iter()
-            .find(|e| e.job.id == id)
-            .map(|e| e.job.clone())
+        self.shared.lock().get(id).map(|e| e.job.clone())
     }
 
     /// Every job, oldest first (a retried job moves to the end).
@@ -987,18 +1105,59 @@ impl TransferQueue {
         self.shared
             .lock()
             .jobs
-            .iter()
+            .values()
             .map(|e| e.job.clone())
             .collect()
     }
 
-    /// Whether any job is queued, running or stopping.
-    pub fn has_unfinished(&self) -> bool {
+    /// How many jobs are listed.
+    pub fn len(&self) -> usize {
+        self.shared.lock().jobs.len()
+    }
+
+    /// Whether no job is listed.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The jobs at `range` of the list in [`snapshot`](Self::snapshot) order, as far as there
+    /// are any.
+    pub fn window(&self, range: Range<usize>) -> Vec<TransferJob> {
         self.shared
             .lock()
             .jobs
-            .iter()
-            .any(|e| !e.job.state.is_finished())
+            .values()
+            .skip(range.start)
+            .take(range.len())
+            .map(|e| e.job.clone())
+            .collect()
+    }
+
+    /// What `read` makes of each job in list order, without copying the jobs. `read` must not
+    /// call the queue.
+    pub fn map_jobs<T>(&self, mut read: impl FnMut(&TransferJob) -> T) -> Vec<T> {
+        self.shared
+            .lock()
+            .jobs
+            .values()
+            .map(|e| read(&e.job))
+            .collect()
+    }
+
+    /// Whether any job has finished.
+    pub fn has_finished(&self) -> bool {
+        self.shared.lock().finished > 0
+    }
+
+    /// The number [`subscribe`](Self::subscribe) watches.
+    pub fn revision(&self) -> u64 {
+        *self.shared.changes.borrow()
+    }
+
+    /// Whether any job is queued, running or stopping.
+    pub fn has_unfinished(&self) -> bool {
+        let state = self.shared.lock();
+        state.finished < state.jobs.len()
     }
 
     /// A counter that increases whenever any job changes (state or progress); wait on it to

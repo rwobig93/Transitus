@@ -201,6 +201,7 @@ use self::action::TransferAction;
 pub use self::browser::Listing;
 #[cfg(test)]
 pub use self::browser::Load;
+use self::browser::Viewport;
 pub use self::browser::{Pane, Side};
 
 pub use self::cache::FileCache;
@@ -237,6 +238,14 @@ const TEXT_SIZE: f32 = 12.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
 const ROW_HEIGHT: f32 = 20.0;
 const GAP: f32 = 4.0;
+/// The lines of a transfer's row: the one with the buttons, then the status and each detail line.
+const FIRST_LINE_HEIGHT: f32 = 20.0;
+const SECOND_LINE_HEIGHT: f32 = 15.0;
+const LINE_GAP: f32 = 2.0;
+/// Rows of the transfer list built above and below the ones in view.
+const QUEUE_OVERSCAN: usize = 8;
+/// The height of the transfer list assumed until it has reported its own.
+const MIN_QUEUE_HEIGHT: f32 = 1000.0;
 const SIZE_WIDTH: f32 = 70.0;
 const PERMISSIONS_WIDTH: f32 = 84.0;
 const MODIFIED_WIDTH: f32 = 116.0;
@@ -611,6 +620,13 @@ pub struct FileBrowser {
     notice: Option<String>,
     /// Jobs whose end has been handled (pane refresh), so it happens once.
     seen: HashSet<TransferId>,
+    /// The queue's revision when [`seen`](Self::seen) was last brought up to date.
+    seen_revision: Option<u64>,
+    /// How often a tick went through the jobs.
+    #[cfg(test)]
+    queue_reads: usize,
+    /// How far the transfer list is scrolled, to build only the rows in view.
+    queue_viewport: Viewport,
     visible: bool,
     /// A pane whose selection the keyboard moved: `update` scrolls it into view.
     reveal: Option<Side>,
@@ -663,6 +679,13 @@ impl FileBrowser {
             select_after: None,
             notice: None,
             seen: HashSet::new(),
+            seen_revision: None,
+            #[cfg(test)]
+            queue_reads: 0,
+            queue_viewport: Viewport {
+                offset: 0.0,
+                height: 0.0,
+            },
             visible: true,
             reveal: None,
             menu: PanelMenu::new(),

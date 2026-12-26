@@ -159,6 +159,8 @@ pub enum Message {
         names: Vec<(usize, Option<String>)>,
     },
     Tick,
+    /// The transfer list was scrolled or laid out: how far, and how tall its visible part is.
+    QueueScrolled(f32, f32),
     Cancel(TransferId),
     /// Starts a failed or cancelled transfer again from zero.
     Retry(TransferId),

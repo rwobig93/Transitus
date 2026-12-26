@@ -725,3 +725,46 @@ async fn retry_and_resume_use_the_same_part_name() {
         assert_eq!(job.local_part(), first.local_part());
     }
 }
+
+#[tokio::test]
+async fn enqueue_all_schedules_once_and_keeps_order() {
+    let script = Arc::new(Script::default());
+    let queue = queue_with(&script).with_max_concurrent(NonZeroUsize::new(1));
+    let before = queue.revision();
+
+    let ids = queue.enqueue_all((0..50).map(block).collect()).unwrap();
+
+    // One change for the jobs and one for the start of the first.
+    assert_eq!(queue.revision(), before + 2);
+    let listed: Vec<_> = queue.snapshot().into_iter().map(|job| job.id).collect();
+    assert_eq!(listed, ids);
+    assert_eq!(queue.len(), 50);
+    assert_eq!(queue.job(ids[0]).unwrap().state, TransferState::Running);
+    assert_eq!(queue.job(ids[1]).unwrap().state, TransferState::Queued);
+    let window: Vec<_> = queue.window(48..60).into_iter().map(|job| job.id).collect();
+    assert_eq!(window, ids[48..]);
+    queue.cancel_all();
+}
+
+#[tokio::test]
+async fn a_retried_job_moves_to_the_end() {
+    let script = Arc::new(Script::default());
+    let queue = queue_with(&script);
+    let failed = queue.enqueue(upload("fail")).unwrap();
+    queue.wait(failed).await.unwrap();
+    let done = queue.enqueue(upload("done")).unwrap();
+    queue.wait(done).await.unwrap();
+    assert!(queue.has_finished());
+    assert!(!queue.has_unfinished());
+
+    assert!(queue.retry(failed));
+
+    let listed: Vec<_> = queue.snapshot().into_iter().map(|job| job.id).collect();
+    assert_eq!(listed, [done, failed]);
+    queue.wait(failed).await.unwrap();
+    assert!(queue.remove(failed));
+    queue.clear_finished();
+    assert!(queue.is_empty());
+    assert!(!queue.has_finished());
+    assert!(!queue.has_unfinished());
+}

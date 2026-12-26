@@ -1,7 +1,9 @@
 //! What the browser draws: both panes, the transfer queue, the notice and the popups.
 
+use std::ops::Range;
+
 use iced::widget::{
-    self, column, container, mouse_area, progress_bar, responsive, row, space, text,
+    self, column, container, mouse_area, progress_bar, responsive, row, space, text, tooltip,
 };
 use iced::{Alignment, Element, Length, Task, Theme, mouse};
 use transitus_ssh::sftp::mode;
@@ -15,15 +17,17 @@ use super::conflict::Answer;
 use super::message::Message;
 use super::typed::{PathProblem, RemotePath};
 use super::{
-    ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, EditKind, FileAction, FileBrowser, GAP,
-    MAX_ROWS, MODIFIED_WIDTH, PERMISSIONS_WIDTH, ROW_HEIGHT, RemoteChange, SIZE_WIDTH,
-    SMALL_TEXT_SIZE, TEXT_SIZE,
+    ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, EditKind, FIRST_LINE_HEIGHT, FileAction,
+    FileBrowser, GAP, LINE_GAP, MAX_ROWS, MIN_QUEUE_HEIGHT, MODIFIED_WIDTH, PERMISSIONS_WIDTH,
+    QUEUE_OVERSCAN, ROW_HEIGHT, RemoteChange, SECOND_LINE_HEIGHT, SIZE_WIDTH, SMALL_TEXT_SIZE,
+    TEXT_SIZE,
 };
 use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::panels::row_cues;
 use crate::widgets::filter_select::filter_select;
 use crate::widgets::hover_row::hover_row;
+use crate::widgets::named_button::{tip, tip_element};
 use crate::widgets::pane_keys::{PaneCommand, pane_keys};
 use crate::widgets::press_away::press_away;
 use crate::widgets::ui::ButtonKind;
@@ -826,9 +830,21 @@ impl FileBrowser {
         Some(popup)
     }
 
+    /// The rows of the transfer list that are in view, and the height of the list above and
+    /// below them.
+    pub(super) fn queue_window(&self) -> QueueWindow {
+        let heights = self.queue.map_jobs(row_height);
+        let viewport = self.queue_viewport;
+        let mut window = QueueWindow::of(
+            &heights,
+            viewport.offset,
+            viewport.height.max(MIN_QUEUE_HEIGHT),
+        );
+        window.jobs = self.queue.window(window.range.clone());
+        window
+    }
+
     pub(super) fn queue_view(&self) -> iced::widget::Container<'_, Message> {
-        let jobs = self.queue.snapshot();
-        let finished = jobs.iter().any(|job| job.state.is_finished());
         let heading = row![
             text(strings::SFTP_QUEUE_HEADING)
                 .size(SMALL_TEXT_SIZE)
@@ -836,17 +852,26 @@ impl FileBrowser {
                 .width(Length::Fill),
             ButtonKind::Secondary
                 .compact(strings::SFTP_CLEAR_FINISHED)
-                .on_press_maybe(finished.then_some(Message::ClearFinished)),
+                .on_press_maybe(self.queue.has_finished().then_some(Message::ClearFinished)),
         ]
         .spacing(GAP)
         .align_y(Alignment::Center);
-        let list: Element<'_, Message> = if jobs.is_empty() {
+        let list: Element<'_, Message> = if self.queue.is_empty() {
             text(strings::SFTP_QUEUE_EMPTY)
                 .size(SMALL_TEXT_SIZE)
                 .style(theme::secondary_text)
                 .into()
         } else {
-            style::scroll(column(jobs.iter().map(job_row).collect::<Vec<_>>()).spacing(GAP))
+            let window = self.queue_window();
+            let mut rows = column![space::vertical().height(window.above)];
+            for job in &window.jobs {
+                rows = rows.push(container(job_row(job)).height(row_height(job)).clip(true));
+            }
+            rows = rows.push(space::vertical().height(window.below));
+            style::scroll(rows)
+                .on_scroll(|viewport| {
+                    Message::QueueScrolled(viewport.absolute_offset().y, viewport.bounds().height)
+                })
                 .height(Length::Fill)
                 .width(Length::Fill)
                 .into()
@@ -856,6 +881,73 @@ impl FileBrowser {
             .height(Length::Fill)
             .style(style::card)
     }
+}
+
+/// The part of the transfer list to build.
+#[derive(Debug, Default)]
+pub(super) struct QueueWindow {
+    pub(super) range: Range<usize>,
+    pub(super) jobs: Vec<TransferJob>,
+    above: f32,
+    below: f32,
+}
+
+impl QueueWindow {
+    /// The rows of `heights` in a list scrolled to `offset` that shows `viewport` of it, plus
+    /// [`QUEUE_OVERSCAN`] on each side.
+    fn of(heights: &[f32], offset: f32, viewport: f32) -> Self {
+        let total: f32 = heights.iter().sum();
+        // A list that got shorter keeps an offset past its end until it is scrolled again.
+        let offset = offset.min(total - viewport).max(0.0);
+        let mut top = 0.0;
+        let mut first = heights.len();
+        let mut end = heights.len();
+        for (index, height) in heights.iter().enumerate() {
+            if top >= offset + viewport {
+                end = index;
+                break;
+            }
+            top += height;
+            if top > offset && first == heights.len() {
+                first = index;
+            }
+        }
+        let start = first.saturating_sub(QUEUE_OVERSCAN);
+        let end = end.saturating_add(QUEUE_OVERSCAN).min(heights.len());
+        Self {
+            range: start..end,
+            jobs: Vec::new(),
+            above: heights[..start].iter().sum(),
+            below: heights[end..].iter().sum(),
+        }
+    }
+}
+
+/// The height of a job's row, the gap to the next one included.
+fn row_height(job: &TransferJob) -> f32 {
+    let warnings = match &job.state {
+        TransferState::CompletedWithWarnings(warnings) => warnings.len(),
+        _ => 0,
+    };
+    let details = usize::from(job.note.is_some()) + warnings;
+    FIRST_LINE_HEIGHT
+        + LINE_GAP
+        + SECOND_LINE_HEIGHT
+        + details as f32 * (LINE_GAP + SECOND_LINE_HEIGHT)
+        + GAP
+}
+
+/// `line` cut at the width of the row, with all of it on hover.
+fn one_line(line: String, style: fn(&Theme) -> text::Style) -> Element<'static, Message> {
+    let shown = container(
+        text(line.clone())
+            .size(SMALL_TEXT_SIZE)
+            .style(style)
+            .wrapping(text::Wrapping::None),
+    )
+    .width(Length::Fill)
+    .clip(true);
+    tip(shown, tip_element(&line), tooltip::Position::Right)
 }
 
 /// One line pair of the transfer list: what and how far, and the buttons that fit its state.
@@ -939,22 +1031,30 @@ pub(super) fn job_row(job: &TransferJob) -> Element<'static, Message> {
             .length(Length::Fixed(90.0))
             .girth(6.0),
         text(strings::sftp_progress(&done, total.as_deref())).size(SMALL_TEXT_SIZE),
-        text(strings::sftp_state_label(&job.state))
-            .size(SMALL_TEXT_SIZE)
-            .style(match job.state {
-                TransferState::Failed(_) => text::danger,
-                _ => theme::secondary_text,
-            }),
+        match job.state {
+            TransferState::Failed(_) => {
+                one_line(strings::sftp_state_label(&job.state), text::danger)
+            }
+            _ => text(strings::sftp_state_label(&job.state))
+                .size(SMALL_TEXT_SIZE)
+                .style(theme::secondary_text)
+                .into(),
+        },
     ]
     .spacing(GAP)
     .align_y(Alignment::Center);
     let details = job_details(job).into_iter().map(|line| {
-        text(line)
-            .size(SMALL_TEXT_SIZE)
-            .style(theme::secondary_text)
+        container(one_line(line, theme::secondary_text))
+            .height(SECOND_LINE_HEIGHT)
             .into()
     });
-    column![first, second].extend(details).spacing(2.0).into()
+    column![
+        first.height(FIRST_LINE_HEIGHT),
+        second.height(SECOND_LINE_HEIGHT)
+    ]
+    .extend(details)
+    .spacing(LINE_GAP)
+    .into()
 }
 
 /// The lines under a job's status: the backend's note, then the warnings of a finished job.

@@ -86,7 +86,7 @@ If the settings file cannot be loaded, the screen says so and every field is rea
 
 ### Theme
 
-Transitus ships a dark theme (neutral near-black with grey text and one blue accent, the default) and a light theme and a high-contrast dark and light theme (white on black, black on white, every color at 7:1 or more against the page, an inverted active tab and a matching set of 16 terminal colors). **Follow system** follows only the operating system's light or dark mode. **System + contrast** does the same and switches to a high-contrast theme while the operating system's high-contrast setting is on; it is a separate choice so nobody gets high contrast unasked
+Transitus ships a dark theme (neutral near-black with grey text and one blue accent, the default) and a light theme and a high-contrast dark and light theme (white on black, black on white, every color at 7:1 or more against the page, an inverted active tab and a matching set of 16 terminal colors). **Follow system** follows only the operating system's light or dark mode. Light and Dark also set their own 16 terminal colors, readable as text on their background; on Dark, red and blue are kept dark enough for white text on them, and on Light, white and bright white are dark grays. A theme without a `[terminal]` table gets the usual xterm colors. **System + contrast** does the same as **Follow system** and switches to a high-contrast theme while the operating system's high-contrast setting is on; it is a separate choice so nobody gets high contrast unasked
 
 | System | How high contrast is detected | Not detected |
 | --- | --- | --- |

@@ -166,7 +166,7 @@ fn choosing_the_light_theme_changes_the_rendered_colors() {
 fn choosing_a_high_contrast_theme_changes_the_page_and_the_terminal_colors() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut app = app_in(&dir, LockedFields::default());
-    assert_eq!(app.active_theme().terminal_theme().ansi, None);
+    let ordinary = app.active_theme().terminal_theme().ansi;
 
     for (choice, id, page) in [
         (
@@ -186,7 +186,8 @@ fn choosing_a_high_contrast_theme_changes_the_page_and_the_terminal_colors() {
 
         assert_eq!(app.active_theme().id, id);
         assert_eq!(background(&app), page);
-        assert!(app.active_theme().terminal_theme().ansi.is_some());
+        let ansi = app.active_theme().terminal_theme().ansi;
+        assert!(ansi.is_some() && ansi != ordinary);
         assert_eq!(app.settings.effective().theme, choice, "the choice is kept");
     }
 }

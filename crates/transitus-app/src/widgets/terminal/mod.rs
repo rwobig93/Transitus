@@ -190,7 +190,7 @@ pub struct TerminalTheme {
     pub cursor: Rgb,
     /// Straight RGBA drawn over selected cells.
     pub selection: [u8; 4],
-    /// The 16 ANSI colors a theme sets (high-contrast themes); `None` keeps xterm's.
+    /// The 16 ANSI colors a theme sets, as every built-in theme does; `None` keeps xterm's.
     pub ansi: Option<[Rgb; 16]>,
     /// Set by a high-contrast app theme, which wins over a terminal's color profile.
     pub high_contrast: bool,

@@ -21,7 +21,8 @@
 //! ansi = ["#000000", ...]   # exactly 16 entries; without it the terminal keeps xterm's
 //! ```
 //!
-//! Unknown keys are rejected so a typo cannot silently fall back to a default color.
+//! Unknown keys are rejected so a typo cannot silently fall back to a default color. All four
+//! built-ins set the 16 ANSI colors.
 //!
 //! # Loading and errors
 //!
@@ -1421,12 +1422,9 @@ mod tests {
         for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
             let theme = catalog.resolve(choice, Mode::None, SystemContrast::Normal, None);
             assert!(!Level::of(&theme.iced()).high, "{}", theme.id);
-            assert_eq!(
-                theme.terminal_theme().ansi,
-                None,
-                "{} keeps xterm colors",
-                theme.id
-            );
+            assert!(theme.ansi().is_some(), "{} has its own table", theme.id);
+            assert_eq!(theme.terminal_theme().ansi.as_ref(), theme.ansi());
+            assert!(!theme.terminal_theme().high_contrast, "{}", theme.id);
         }
     }
 

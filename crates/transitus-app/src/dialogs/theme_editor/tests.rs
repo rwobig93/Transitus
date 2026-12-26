@@ -317,12 +317,12 @@ fn the_terminal_colors_are_advised_on_only_when_switched_on() {
     let fx = Fixture::new();
     let mut editors = open(new_theme());
     edit(&mut editors, &fx, Edit::AnsiToggled(true));
-    // Black on a near black page.
-    type_in(&mut editors, &fx, Field::Ansi(0), "#101010");
+    // Near black on a near black page, in a slot that is held to the text floor.
+    type_in(&mut editors, &fx, Field::Ansi(2), "#101010");
 
     let advice = &editor(&editors).preview.advice;
     assert!(
-        advice.iter().any(|line| line.starts_with("ansi 0:")),
+        advice.iter().any(|line| line.starts_with("ansi 2:")),
         "{advice:?}"
     );
 

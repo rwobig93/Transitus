@@ -12,3 +12,13 @@ warning = "#e0a030"
 danger = "#f0616d"
 inactive = "#3f3f46"
 running = "#6b46c1"
+
+# Colors reach 4.5:1 (WCAG AA) as text on the background above, with two exceptions. Black
+# (slot 0) is a background color on a dark page and is not held to any floor. Red and blue
+# (slots 1 and 4) are also backgrounds for white text, which keeps 4.5:1 on them only if they
+# stay dark, so as text they reach 3:1.
+[terminal]
+ansi = [
+    "#000000", "#cd0000", "#00cd00", "#cdcd00", "#2a5ae0", "#d32fd3", "#00cdcd", "#e5e5e5",
+    "#7f7f7f", "#ff5c5c", "#00ff00", "#ffff00", "#8787ff", "#ff00ff", "#00ffff", "#ffffff",
+]

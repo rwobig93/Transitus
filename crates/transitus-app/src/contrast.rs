@@ -361,18 +361,31 @@ pub fn assert_floors(label: &str, theme: &Theme, floors: &Floors) {
     );
 }
 
-/// The ANSI colors of `theme` (when it sets any) that are below `floors.text` against its page,
-/// as `ansi N: ratio < min` lines.
+/// The floor of ANSI red and blue on the dark page of an ordinary theme. They are also the
+/// backgrounds of white text, which needs them darker than the text floor allows.
+const DARK_PAGE_FILL_FLOOR: f32 = 3.0;
+
+/// The ANSI colors of `theme` (when it sets any) that are below their floor against its page,
+/// as `ansi N: ratio < min` lines. The floor is `floors.text`, except that on a dark page below
+/// the high-contrast floors black is exempt and red and blue need [`DARK_PAGE_FILL_FLOOR`].
 pub fn terminal_failures(theme: &AppTheme, floors: &Floors) -> Vec<String> {
-    let page = theme.iced().palette().background;
+    let palette = theme.iced().palette();
+    let page = palette.background;
     let Some(ansi) = theme.ansi() else {
         return Vec::new();
     };
+    let dark_page = floors.text < floor::HIGH_TEXT
+        && page.relative_luminance() < palette.text.relative_luminance();
     ansi.iter()
         .enumerate()
         .filter_map(|(n, rgb)| {
+            let min = match n {
+                0 if dark_page => return None,
+                1 | 4 if dark_page => DARK_PAGE_FILL_FLOOR,
+                _ => floors.text,
+            };
             let ratio = Color::from_rgb8(rgb.r, rgb.g, rgb.b).relative_contrast(page);
-            (ratio < floors.text).then(|| format!("ansi {n}: {ratio:.2} < {:.2}", floors.text))
+            (ratio < min).then(|| format!("ansi {n}: {ratio:.2} < {min:.2}"))
         })
         .collect()
 }
@@ -426,6 +439,78 @@ mod tests {
         assert_eq!(plain(&catalog).count(), 2);
         for app_theme in plain(&catalog) {
             assert_floors(&app_theme.id, &app_theme.iced(), &Floors::BUILT_IN);
+        }
+    }
+
+    /// An ordinary theme on `page` whose 16 ANSI colors are `color`, except those in `others`.
+    fn terminal_theme_on(page: &str, text: &str, color: &str, others: &[usize]) -> AppTheme {
+        let other = if page == "#000000" {
+            "#ffffff"
+        } else {
+            "#000000"
+        };
+        let ansi: Vec<String> = (0..16)
+            .map(|n| {
+                let value = if others.contains(&n) { color } else { other };
+                format!("\"{value}\"")
+            })
+            .collect();
+        let toml = format!(
+            "id = \"t\"\nname = \"T\"\n[palette]\nbackground = \"{page}\"\ntext = \"{text}\"\n\
+             primary = \"{text}\"\nsuccess = \"{text}\"\nwarning = \"{text}\"\ndanger = \"{text}\"\n\
+             [terminal]\nansi = [{}]\n",
+            ansi.join(", ")
+        );
+        AppTheme::parse(&toml).expect("theme")
+    }
+
+    #[test]
+    fn built_in_light_and_dark_terminal_colors_meet_the_text_floor() {
+        for app_theme in plain(&ThemeCatalog::builtin()) {
+            assert!(app_theme.ansi().is_some(), "{}", app_theme.id);
+            let failures = terminal_failures(app_theme, &Floors::BUILT_IN);
+            assert!(failures.is_empty(), "{}: {failures:?}", app_theme.id);
+        }
+    }
+
+    #[test]
+    fn black_is_exempt_only_on_a_dark_page_of_an_ordinary_theme() {
+        let dark = terminal_theme_on("#000000", "#c0c0c0", "#000000", &[0]);
+        let light = terminal_theme_on("#ffffff", "#404040", "#ffffff", &[0]);
+
+        assert!(terminal_failures(&dark, &Floors::BUILT_IN).is_empty());
+        assert_eq!(terminal_failures(&dark, &Floors::HIGH_CONTRAST).len(), 1);
+        assert_eq!(terminal_failures(&light, &Floors::BUILT_IN).len(), 1);
+    }
+
+    #[test]
+    fn red_and_blue_need_three_to_one_only_on_a_dark_page_of_an_ordinary_theme() {
+        // 3.7:1 on black, and 3.6:1 on white.
+        let between = "#6e6e6e";
+        let passing = "#888888";
+        let dark = terminal_theme_on("#000000", "#c0c0c0", between, &[1, 4]);
+        let light = terminal_theme_on("#ffffff", "#404040", passing, &[1, 4]);
+
+        assert!(terminal_failures(&dark, &Floors::BUILT_IN).is_empty());
+        assert_eq!(terminal_failures(&dark, &Floors::HIGH_CONTRAST).len(), 2);
+        assert_eq!(terminal_failures(&light, &Floors::BUILT_IN).len(), 2);
+    }
+
+    #[test]
+    fn white_text_on_dark_red_and_blue_meets_the_text_floor() {
+        let catalog = ThemeCatalog::builtin();
+        let dark = catalog
+            .themes()
+            .iter()
+            .find(|theme| theme.id == "dark")
+            .expect("built-in theme");
+        let ansi = dark.ansi().expect("ansi");
+        let color = |n: usize| Color::from_rgb8(ansi[n].r, ansi[n].g, ansi[n].b);
+        for white in [7, 15] {
+            for fill in [1, 4] {
+                let ratio = color(white).relative_contrast(color(fill));
+                assert!(ratio >= floor::TEXT, "{white} on {fill}: {ratio:.2}");
+            }
         }
     }
 

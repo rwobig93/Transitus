@@ -11,3 +11,11 @@ warning = "#9a6700"
 danger = "#cf222e"
 inactive = "#d4d4d8"
 running = "#c4b5fd"
+
+# Every color reaches 4.5:1 (WCAG AA) as text on the background above, so white and bright white
+# are dark grays here.
+[terminal]
+ansi = [
+    "#1f2328", "#c4162a", "#137a36", "#8a6100", "#1d55d6", "#8b2fc9", "#0f7480", "#5f6670",
+    "#4f5560", "#a40e26", "#0f6a2e", "#754f00", "#1746b4", "#7324ab", "#0b5f6a", "#6e737a",
+]

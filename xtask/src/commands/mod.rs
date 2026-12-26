@@ -131,9 +131,19 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
             ref_range: ref_range.clone(),
             title: title.clone(),
         }),
-        Command::ReleaseNotes { tag, output, repo } => Box::new(ReleaseNotesCommand {
+        Command::ReleaseNotes {
+            tag,
+            output,
+            plain_output,
+            app_output,
+            project_url,
+            repo,
+        } => Box::new(ReleaseNotesCommand {
             tag: tag.clone(),
             output: output.clone(),
+            plain_output: plain_output.clone(),
+            app_output: app_output.clone(),
+            project_url: project_url.clone(),
             repo: repo.clone(),
         }),
         Command::ReleaseManifest {

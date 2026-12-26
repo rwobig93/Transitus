@@ -1,18 +1,14 @@
-//! Fixture-repo proof for `xtask version next`'s bump rule and for the
-//! `cliff.toml` `KNOWN LIMITATION` note.
+//! Fixture-repo proof for `xtask version next`'s bump rule.
 //!
 //! Each test builds a throwaway `git init` repository under a `tempfile::TempDir`,
-//! seeds it with a small commit history, and asserts on either:
-//! - the exact stdout of the compiled `xtask version next --repo <fixture>` binary
-//!   (the Rust reimplementation in `xtask/src/commands/version.rs`, which is the sole
-//!   source of truth for `the tag job`'s tag job), or
-//! - the exact stdout of `git-cliff --bumped-version` run against the real, repo-root
-//!   `cliff.toml` (proving why that engine is *not* relied on for the header-only rule).
+//! seeds it with a small commit history, and asserts on the exact stdout of the compiled
+//! `xtask version next --repo <fixture>` binary (`xtask/src/commands/version.rs`, the sole
+//! source of truth for the tag job).
 //!
 //! Fixture repos set `user.name`/`user.email` and disable `commit.gpgsign`/
 //! `tag.gpgsign` locally so these tests never depend on host git configuration.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use tempfile::TempDir;
@@ -134,7 +130,7 @@ fn feat_bang_releases_1_0_0_from_0_18_0() {
 /// without a `!` on the header must NOT trigger a major bump - only the `feat` type on
 /// the header drives the bump (minor), exactly as if the footer were not there. This
 /// closes the "unverified" flag in `docs/dev/design-notes.md` for `xtask version
-/// next` (see the separate `git_cliff_*` tests below for the `git-cliff` engine itself).
+/// next`.
 #[test]
 fn bare_breaking_change_footer_without_bang_does_not_bump_major() {
     let repo = init_repo();
@@ -179,69 +175,4 @@ fn rerunning_against_unchanged_state_is_deterministic() {
     let second = xtask_version_next(repo.path());
     assert_eq!(first, second);
     assert_eq!(first, "1.2.4");
-}
-
-/// Locates the real repo-root `cliff.toml` (this test crate's manifest dir is
-/// `xtask/`, so the repo root is its parent).
-fn repo_root_cliff_toml() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask has a parent directory")
-        .join("cliff.toml")
-}
-
-fn git_cliff_available() -> bool {
-    Command::new("git-cliff")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-}
-
-/// Runs `git-cliff --bumped-version` against `repo` using the real repo-root
-/// `cliff.toml`. Fails loudly (not a silent skip) if `git-cliff` is not on PATH.
-fn git_cliff_bumped_version(repo: &Path) -> String {
-    assert!(
-        git_cliff_available(),
-        "git-cliff is required for this test but is not on PATH; install with \
-         `cargo install --locked git-cliff@2.14.2`"
-    );
-    let output = Command::new("git-cliff")
-        .arg("--config")
-        .arg(repo_root_cliff_toml())
-        .arg("--bumped-version")
-        .current_dir(repo)
-        .output()
-        .expect("failed to spawn git-cliff");
-    assert!(
-        output.status.success(),
-        "git-cliff --bumped-version failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("git-cliff stdout was not valid UTF-8")
-        .trim()
-        .to_string()
-}
-
-/// Documents (and would catch a regression/upgrade change in) the `cliff.toml` `KNOWN
-/// LIMITATION`: git-cliff's own `[bump]` engine treats a bare `BREAKING CHANGE:` footer
-/// as breaking regardless of `custom_major_increment_regex`, because that detection is
-/// hard-coded to spec-compliant `git_conventional::Commit::breaking()` and is OR-ed
-/// with, not replaced by, the custom regex. This is exactly why `xtask version next`
-/// (proven correct above) does not delegate to `git-cliff --bumped-version`.
-#[test]
-fn git_cliff_bump_engine_still_bumps_major_on_bare_breaking_footer() {
-    let repo = init_repo();
-    commit(repo.path(), "feat: initial release");
-    tag(repo.path(), "v1.2.3");
-    commit(
-        repo.path(),
-        "feat: add a new capability\n\nBREAKING CHANGE: this footer alone must not bump major",
-    );
-
-    // What xtask actually returns for the same history (correct).
-    assert_eq!(xtask_version_next(repo.path()), "1.3.0");
-    // What git-cliff's own bump engine returns for the same history and cliff.toml
-    // (incorrectly bumps major - the reason xtask does not use it).
-    assert_eq!(git_cliff_bumped_version(repo.path()), "v2.0.0");
 }

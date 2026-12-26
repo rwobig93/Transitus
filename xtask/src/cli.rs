@@ -127,7 +127,7 @@ pub enum Command {
         #[arg(long)]
         check: bool,
     },
-    /// Regenerate CHANGELOG.md with git-cliff.
+    /// Regenerate CHANGELOG.md from Conventional Commits.
     Changelog,
     /// Render the GUI scenarios to PNG files for the documentation: builds the app with its
     /// dev-only `screenshots` feature and runs it on a throwaway portable profile (not part of
@@ -161,15 +161,25 @@ pub enum Command {
         title: Option<String>,
     },
     /// Generate release-notes markdown for one `v*` tag, scoped to the
-    /// commits since the previous `v*` tag (git-cliff + `cliff.toml`).
+    /// commits since the previous `v*` tag.
     ReleaseNotes {
         /// Tag to generate notes for. Defaults to `CI_COMMIT_TAG`.
         #[arg(long)]
         tag: Option<String>,
-        /// Write the notes to this file instead of stdout.
+        /// Write the release page Markdown to this file instead of stdout.
         #[arg(long)]
         output: Option<PathBuf>,
-        /// Repository root to run `git`/`git-cliff` in. Defaults to the
+        /// Also write the plain-text notes that are signed for every client.
+        #[arg(long)]
+        plain_output: Option<PathBuf>,
+        /// Also write the Markdown notes that are signed for the app to draw.
+        #[arg(long)]
+        app_output: Option<PathBuf>,
+        /// Project the commit and file links point at. Defaults to
+        /// `CI_PROJECT_URL`, else the Transitus GitLab project.
+        #[arg(long)]
+        project_url: Option<String>,
+        /// Repository root to run `git` in. Defaults to the
         /// current directory; overridable so fixture tests can point at
         /// throwaway repos.
         #[arg(long)]

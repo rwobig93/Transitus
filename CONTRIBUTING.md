@@ -16,6 +16,7 @@ type(optional scope)!: subject
 - `scope` is optional and, when present, must be non-empty, e.g. `feat(vault): ...`
 - `!` immediately before the colon is the **only** signal this project treats as a breaking change - see [Breaking changes](#breaking-changes) below
 - `subject` must be non-empty
+- The `subject` of a `feat`, `fix`, `perf` or breaking commit becomes a release note: write what users notice
 
 Examples:
 

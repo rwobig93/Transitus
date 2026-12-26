@@ -7,14 +7,11 @@
 //! (`docs`, `chore`, `ci`, `test`, `build`, `style`) contributes no release. The same
 //! rule applies at every major version, so a `!` commit on `0.x` releases `1.0.0`.
 //!
-//! This rule is reimplemented directly in Rust below rather than delegated to
-//! git-cliff's own `--bumped-version` (see `cliff.toml`'s `KNOWN LIMITATION` note):
-//! git-cliff's `[bump]` engine treats a bare `BREAKING CHANGE:` footer as breaking
-//! regardless of `custom_major_increment_regex`, which this workspace does not want (the
-//! `!` in a commit header is the only breaking-change signal honored here; the commit lint's
-//! commit-lint already rejects bare footers on `main`). This module is the sole source
-//! of truth for the bump rule; see `xtask/tests/version_fixtures.rs` for the fixture
-//! proof, including the bare-footer-does-not-bump-major case.
+//! The `!` in a commit header is the only breaking-change signal honored here: a bare
+//! `BREAKING CHANGE:` footer does not bump MAJOR, although the Conventional Commits spec
+//! treats the two alike (commit-lint already rejects bare footers on `main`). This module is
+//! the sole source of truth for the bump rule; see `xtask/tests/version_fixtures.rs` for the
+//! fixture proof, including the bare-footer-does-not-bump-major case.
 //!
 //! ## No-release contract (consumed by the tag job)
 //!

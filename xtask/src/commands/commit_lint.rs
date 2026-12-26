@@ -57,20 +57,24 @@ static HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static BREAKING_FOOTER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^BREAKING[ -]CHANGE:").expect("valid regex"));
 
-struct ParsedHeader<'a> {
-    commit_type: &'a str,
-    bang: bool,
+pub(super) struct ParsedHeader<'a> {
+    pub(super) commit_type: &'a str,
+    pub(super) scope: Option<&'a str>,
+    pub(super) bang: bool,
+    pub(super) subject: &'a str,
 }
 
 /// Parses a single header line. Returns `None` when the line does not match
 /// `type(scope)!: subject` at all - a distinct failure from "matches but
 /// `type` is not in [`ALLOWED_TYPES`]", which [`lint_message`] reports
 /// separately.
-fn parse_header(header: &str) -> Option<ParsedHeader<'_>> {
+pub(super) fn parse_header(header: &str) -> Option<ParsedHeader<'_>> {
     let caps = HEADER_RE.captures(header)?;
     Some(ParsedHeader {
         commit_type: caps.name("type")?.as_str(),
+        scope: caps.name("scope").map(|scope| scope.as_str()),
         bang: caps.name("bang").is_some(),
+        subject: caps.name("subject")?.as_str(),
     })
 }
 

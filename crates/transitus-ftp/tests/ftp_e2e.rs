@@ -327,9 +327,12 @@ impl Workspace {
             .with_options(TransferOptions::default().with_conflict(ConflictPolicy::Resume));
         self.run_prepared(request, async |job| {
             let path = job.remote_part();
-            let mut writer = bounded(self.fs.open_write(&path, WriteMode::CreateNew))
-                .await
-                .expect("open");
+            let mut writer = bounded(
+                self.fs
+                    .open_write(&path, WriteMode::CreateNew { mode: None }),
+            )
+            .await
+            .expect("open");
             writer.write_all(part).await.expect("write");
             writer.shutdown().await.expect("close");
             drop(writer);

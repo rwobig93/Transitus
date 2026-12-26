@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -120,6 +121,8 @@ struct Fixture {
     local: tempfile::TempDir,
     client: SshClient,
     queue: TransferQueue,
+    /// The modes of the server's files, by remote path.
+    modes: Arc<Mutex<HashMap<String, u32>>>,
 }
 
 impl Fixture {
@@ -133,8 +136,10 @@ impl Fixture {
     ) -> Self {
         let remote = tempfile::tempdir().unwrap();
         std::fs::create_dir(remote.path().join("srv")).unwrap();
+        let scp = configure(ScpServer::new(remote.path()));
+        let modes = scp.modes.clone();
         let server = TestServer::start(Behavior {
-            scp: Some(configure(ScpServer::new(remote.path()))),
+            scp: Some(scp),
             ..password_behavior()
         })
         .await;
@@ -149,6 +154,7 @@ impl Fixture {
             local,
             client,
             queue,
+            modes,
         }
     }
 
@@ -285,7 +291,7 @@ async fn the_exec_command_targets_the_parent_and_quotes_hostile_remote_paths() {
     // The existence check runs first (`scp -f`), then the upload into the parent directory.
     assert_eq!(commands.len(), 2, "{commands:?}");
     assert_eq!(
-        commands[1], "scp -d -p -t /srv",
+        commands[1], "scp -d -t /srv",
         "no metacharacters in the upload command"
     );
     assert_eq!(
@@ -401,7 +407,7 @@ async fn a_path_that_needs_quoting_never_reaches_a_shell_that_is_not_posix() {
             std::fs::read(f.remote_file("/srv/a&calc.txt")).unwrap(),
             b"fine"
         );
-        assert_eq!(f.commands(), ["scp -d -p -t /srv"], "{shell:?}");
+        assert_eq!(f.commands(), ["scp -d -t /srv"], "{shell:?}");
     }
 }
 
@@ -435,7 +441,7 @@ async fn plain_paths_work_on_a_device_without_a_shell() {
         f.commands(),
         [
             "scp -r -f /srv/image.bin",
-            "scp -d -p -t /srv",
+            "scp -d -t /srv",
             "scp -r -p -f /srv/image.bin"
         ]
     );
@@ -492,7 +498,7 @@ async fn a_directory_tree_round_trips_with_times_preserved() {
     );
     let commands = f.commands();
     assert!(
-        commands.iter().any(|c| c == "scp -d -r -p -t /srv"),
+        commands.iter().any(|c| c == "scp -d -r -t /srv"),
         "{commands:?}"
     );
     assert!(
@@ -1960,4 +1966,50 @@ async fn an_scp_upload_cut_off_on_a_device_says_the_file_may_be_incomplete() {
             .is_some_and(|note| note.contains("incomplete")),
         "{job:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_uploads_never_ask_the_sink_to_preserve_modes() {
+    // Without the tools the upload is written in place, with them it is staged.
+    for tools in [None, Some(FakeTools::GNU)] {
+        let f = Fixture::start_with(
+            |mut server| {
+                server.tools = tools;
+                let private = [("/srv/f", 0o600), ("/srv/t", 0o700), ("/srv/t/a", 0o600)];
+                (server.modes.lock().unwrap())
+                    .extend(private.map(|(path, mode)| (path.to_owned(), mode)));
+                server
+            },
+            ScpOptions::default(),
+        )
+        .await;
+        std::fs::write(f.remote_file("/srv/f"), b"old").unwrap();
+        std::fs::create_dir(f.remote_file("/srv/t")).unwrap();
+        std::fs::write(f.remote_file("/srv/t/a"), b"old").unwrap();
+        std::fs::create_dir(f.local("t")).unwrap();
+        for name in ["f", "t/a", "t/new"] {
+            std::fs::write(f.local(name), b"new").unwrap();
+            set_mtime(&f.local(name), 1_500_000_001);
+        }
+
+        for (local, remote) in [("f", "/srv/f"), ("t", "/srv/t")] {
+            let job = f.upload(&f.local(local), remote, overwrite()).await;
+            assert_eq!(job.state, TransferState::Completed, "{job:?}");
+        }
+
+        let commands = f.commands();
+        assert!(
+            commands.iter().all(|command| !command.contains(" -p")),
+            "{commands:?}"
+        );
+        for name in ["f", "t/a", "t/new"] {
+            let path = f.remote_file("/srv").join(name);
+            assert_eq!(std::fs::read(&path).unwrap(), b"new");
+            assert_eq!(mtime(&path), 1_500_000_001, "times still travel");
+        }
+        let modes = f.modes.lock().unwrap();
+        for (path, mode) in [("/srv/f", 0o600), ("/srv/t", 0o700), ("/srv/t/a", 0o600)] {
+            assert_eq!(modes.get(path), Some(&mode), "{path}, {tools:?}");
+        }
+    }
 }

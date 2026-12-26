@@ -2656,7 +2656,7 @@ async fn hostile_remote_paths_reach_the_server_as_one_inert_word() {
     );
     let commands = scp_commands(&server);
     assert!(
-        commands.contains(&"scp -d -p -t '/up dir; $(touch pwned)'".to_owned()),
+        commands.contains(&"scp -d -t '/up dir; $(touch pwned)'".to_owned()),
         "{commands:?}"
     );
     for command in &commands {

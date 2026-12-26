@@ -44,6 +44,14 @@ struct Knobs {
     /// Paths nothing can be renamed to.
     unnameable: Vec<String>,
     rename_replaces: bool,
+    /// The mode a file is given when it is created with one, instead of the asked one.
+    created_as: Option<u32>,
+    refuse_permissions: bool,
+    /// The owner of every path that is not in `owners`; `None` tells no owners at all.
+    owner: Option<(u32, u32)>,
+    owners: Vec<(String, (u32, u32))>,
+    /// The users and the groups a file can be given to; `None` for all.
+    owners_allowed: Option<(Vec<u32>, Vec<u32>)>,
 }
 
 /// Cancels a token once the call it watches has been made `left` times.
@@ -134,9 +142,43 @@ impl TestFs {
         self.knobs().rename_replaces = true;
     }
 
-    /// Makes removing `path` fail, like a server that refuses.
-    pub fn refuse_removing(&self, path: &str) {
-        self.knobs().undeletable.push(path.to_owned());
+    /// Makes every change of permissions fail; files get `created_as` whatever they are created
+    /// with.
+    pub fn refuse_permissions(&self, created_as: u32) {
+        let mut knobs = self.knobs();
+        knobs.refuse_permissions = true;
+        knobs.created_as = Some(created_as);
+    }
+
+    /// Makes `path` belong to `owner` and everything else to `ours`. A file can be given to
+    /// anyone when `allow` is `None`, else to these users and groups only.
+    pub fn set_owners(
+        &self,
+        ours: (u32, u32),
+        path: &str,
+        owner: (u32, u32),
+        allow: Option<(&[u32], &[u32])>,
+    ) {
+        let mut knobs = self.knobs();
+        knobs.owner = Some(ours);
+        knobs.owners = vec![(path.to_owned(), owner)];
+        knobs.owners_allowed = allow.map(|(users, groups)| (users.to_vec(), groups.to_vec()));
+    }
+
+    /// The user and group `path` was given to.
+    pub fn owner_of(&self, path: &str) -> Option<(u32, u32)> {
+        let knobs = self.knobs();
+        let known = knobs.owners.iter().rev().find(|(known, _)| known == path);
+        known.map(|(_, owner)| *owner)
+    }
+
+    /// Makes removing `path` fail, like a server that refuses (or work again).
+    pub fn refuse_removing(&self, path: &str, refuse: bool) {
+        let mut knobs = self.knobs();
+        knobs.undeletable.retain(|known| known != path);
+        if refuse {
+            knobs.undeletable.push(path.to_owned());
+        }
     }
 
     /// Cancels `token` as the `calls`th listing is made, like a user pressing Cancel mid-walk.
@@ -295,6 +337,13 @@ impl RemoteFs for TestFs {
     ) -> BoxFuture<'a, Result<Box<dyn RemoteWrite>, SftpError>> {
         Box::pin(async move {
             self.opened();
+            let created_as = self.knobs().created_as;
+            let mode = match mode {
+                WriteMode::CreateNew { mode: Some(_) } if created_as.is_some() => {
+                    WriteMode::CreateNew { mode: created_as }
+                }
+                mode => mode,
+            };
             let inner = self.inner.open_write(path, mode).await?;
             let fault = {
                 let mut knobs = self.knobs();
@@ -351,6 +400,34 @@ impl RemoteFs for TestFs {
         path: &'a str,
         mode: u32,
     ) -> BoxFuture<'a, Result<(), SftpError>> {
+        if self.knobs().refuse_permissions {
+            return Box::pin(async move { Err(SftpError::PermissionDenied(path.to_owned())) });
+        }
         self.inner.set_permissions(path, mode)
+    }
+
+    fn owner<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<(u32, u32)>, SftpError>> {
+        Box::pin(async move {
+            let knobs = self.knobs();
+            let known = knobs.owners.iter().find(|(known, _)| known == path);
+            Ok(known.map(|(_, owner)| *owner).or(knobs.owner))
+        })
+    }
+
+    fn set_owner<'a>(
+        &'a self,
+        path: &'a str,
+        owner: (u32, u32),
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async move {
+            let mut knobs = self.knobs();
+            if let Some((users, groups)) = &knobs.owners_allowed
+                && !(users.contains(&owner.0) && groups.contains(&owner.1))
+            {
+                return Err(SftpError::PermissionDenied(path.to_owned()));
+            }
+            knobs.owners.push((path.to_owned(), owner));
+            Ok(())
+        })
     }
 }

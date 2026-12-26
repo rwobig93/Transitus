@@ -17,7 +17,16 @@
 //! appears meanwhile is not replaced unless
 //! [`may_replace`](crate::transfer::TransferOptions::may_replace) says so.
 //!
-//! Nothing is created executable: downloads use the local default mode and uploads the server's.
+//! A new file gets the default mode of where it is created: nothing is created executable. A
+//! file that replaces another one keeps that file's mode, and its temporary file is private
+//! (`0600`) until then:
+//!
+//! - an upload also tries to keep the owner, or else the group alone. When the server refuses
+//!   the owner the set-ID bits go, and a changed group gets no more than everyone else;
+//! - when the server refuses the mode, the upload fails unless the new file is no more open than
+//!   the old one;
+//! - a server that does not tell the mode of the old file gives the new one its default;
+//! - a download does it on Unix; on Windows the folder's access list applies as always.
 //!
 //! Progress counts bytes handed to the file system. Over SFTP an upload keeps up to 16 write
 //! requests of 32 KiB in flight, so its reported progress can lead what the server has
@@ -33,7 +42,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt
 use super::{EntryKind, FileEntry, RemoteFs, RemoteWrite, SftpError, WriteMode};
 use crate::BoxFuture;
 use crate::transfer::paths::{self, display_safe};
-use crate::transfer::place::{Placed, Placement};
+use crate::transfer::place::{self, Placed, Placement};
 use crate::transfer::{
     ConflictPolicy, TransferBackend, TransferContext, TransferDirection, TransferError,
     TransferJob, TransferOutcome, complete_upload_at,
@@ -47,6 +56,14 @@ const RESUME_CHECK: u64 = 64 * 1024;
 
 /// The note a job carries when a resume found its source changed and started over.
 const RESTART_NOTE: &str = "source changed, transfer restarted";
+
+/// The mode of a temporary file that is going to replace a file.
+const PRIVATE_MODE: u32 = 0o600;
+
+const NOT_PRIVATE_NOTE: &str = "The temporary file could not be made private";
+const MODE_NOTE: &str = "Permissions could not be set";
+const OWNER_NOTE: &str =
+    "The file now belongs to your account; its owner or group could not be kept";
 
 impl From<SftpError> for TransferError {
     fn from(err: SftpError) -> Self {
@@ -226,6 +243,9 @@ impl FsTransferBackend {
             ctx.progress.set_note(RESTART_NOTE);
         }
         let mut file = if offset > 0 {
+            place::make_private(part, &job.local_path)
+                .await
+                .map_err(|err| local_error(&err))?;
             let mut file = tokio::fs::OpenOptions::new()
                 .write(true)
                 .open(part)
@@ -242,10 +262,7 @@ impl FsTransferBackend {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(err) => return Err(local_error(&err)),
             }
-            tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(part)
+            place::create_part(part, &job.local_path)
                 .await
                 .map_err(|err| local_error(&err))?
         };
@@ -348,7 +365,8 @@ impl FsTransferBackend {
         ctx.progress.set_total(total);
 
         let conflict = job.options.conflict;
-        if let Some(existing) = self.at_destination(job).await? {
+        let existing = self.at_destination(job).await?;
+        if let Some(existing) = &existing {
             if conflict == ConflictPolicy::Skip {
                 return Ok(TransferOutcome::Skipped);
             }
@@ -365,9 +383,13 @@ impl FsTransferBackend {
             }
         }
 
+        let private = match &existing {
+            Some(existing) => self.known_mode(dest, existing).await?.is_some(),
+            None => false,
+        };
         let part = job.remote_part();
-        let result = match self.upload_into(job, ctx, &part, total).await {
-            Ok(()) => self.place_upload(job, &part).await,
+        let result = match self.upload_into(job, ctx, &part, total, private).await {
+            Ok(()) => self.place_upload(job, ctx, &part).await,
             Err(err) => Err(err),
         };
         if let Err(err) = &result
@@ -388,6 +410,62 @@ impl FsTransferBackend {
             )));
         }
         Ok(existing)
+    }
+
+    /// The permission bits of the file at `path`, for which `stat` gave `entry`.
+    async fn known_mode(&self, path: &str, entry: &FileEntry) -> Result<Option<u32>, SftpError> {
+        if entry.kind != EntryKind::File {
+            return Ok(None);
+        }
+        match entry.mode {
+            Some(mode) => Ok(Some(mode)),
+            None => self.fs.listed_mode(path).await,
+        }
+    }
+
+    /// Gives the complete upload at `part` the mode and, if the server lets it, the owner of
+    /// `old`, the file at the destination it is about to replace. Fails, with the upload
+    /// removed, when it would be more open than `old`.
+    async fn take_over(
+        &self,
+        job: &TransferJob,
+        ctx: &TransferContext,
+        part: &str,
+        old: &FileEntry,
+    ) -> Result<(), TransferError> {
+        let dest = job.remote_path.as_str();
+        let Some(mut mode) = self.known_mode(dest, old).await? else {
+            return Ok(());
+        };
+        if let (Some(theirs), Some(ours)) = (self.fs.owner(dest).await?, self.fs.owner(part).await?)
+            && theirs != ours
+            && self.fs.set_owner(part, theirs).await.is_err()
+        {
+            // An account can give a file to a group it is in, but not to another user.
+            let same_group = theirs.1 == ours.1
+                || (theirs.0 != ours.0
+                    && self.fs.set_owner(part, (ours.0, theirs.1)).await.is_ok());
+            mode = without_owner(mode, same_group);
+            ctx.progress.set_note(OWNER_NOTE);
+        }
+        let Err(refused) = self.fs.set_permissions(part, mode).await else {
+            return Ok(());
+        };
+        let has = match self.fs.stat(part).await? {
+            Some(entry) => self.known_mode(part, &entry).await?,
+            None => None,
+        };
+        if has.is_some_and(|has| has & !mode == 0) {
+            if has != Some(mode) {
+                ctx.progress.set_note(MODE_NOTE);
+            }
+            return Ok(());
+        }
+        let _ = self.fs.remove_file(part).await;
+        Err(TransferError::Remote(format!(
+            "the server does not allow setting permissions ({refused}), so replacing this file \
+             would expose it; delete it on the server first"
+        )))
     }
 
     /// After an attempt that ended [`TransferError::Stranded`]: when nothing has the real name,
@@ -419,10 +497,12 @@ impl FsTransferBackend {
     async fn place_upload(
         &self,
         job: &TransferJob,
+        ctx: &TransferContext,
         part: &str,
     ) -> Result<TransferOutcome, TransferError> {
         let dest = job.remote_path.as_str();
-        if self.at_destination(job).await?.is_none() {
+        let old = self.at_destination(job).await?;
+        if old.is_none() {
             match self.fs.rename(part, dest).await {
                 Ok(()) => return Ok(TransferOutcome::Completed),
                 Err(SftpError::Exists(_)) => {}
@@ -441,10 +521,17 @@ impl FsTransferBackend {
         if job.options.may_replace() {
             // SFTP v3 renames do not replace, so without an atomic replace the old file goes
             // first; from then on `part` can be the only whole copy.
-            return match self.fs.replace(part, dest).await {
-                Ok(_) => Ok(TransferOutcome::Completed),
-                Err(err) => Err(stranded(err, part)),
+            if let Some(old) = &old {
+                self.take_over(job, ctx, part, old).await?;
+            }
+            let Err(err) = self.fs.replace(part, dest).await else {
+                return Ok(TransferOutcome::Completed);
             };
+            // With the old file gone, `part` keeps the mode that goes with the real name.
+            if old.is_some() && matches!(self.fs.stat(dest).await, Ok(Some(_))) {
+                let _ = self.fs.set_permissions(part, PRIVATE_MODE).await;
+            }
+            return Err(stranded(err, part));
         }
         if job.options.conflict == ConflictPolicy::Skip {
             let _ = self.fs.remove_file(part).await;
@@ -453,13 +540,14 @@ impl FsTransferBackend {
         Err(TransferError::Exists(display_safe(dest)))
     }
 
-    /// Writes the local file to the remote `part`.
+    /// Writes the local file to the remote `part`, which only the user can read when `private`.
     async fn upload_into(
         &self,
         job: &TransferJob,
         ctx: &TransferContext,
         part: &str,
         total: u64,
+        private: bool,
     ) -> Result<(), TransferError> {
         let mut offset = 0;
         if job.options.conflict == ConflictPolicy::Resume
@@ -483,6 +571,10 @@ impl FsTransferBackend {
                 .map_err(|err| local_read_error(&err))?;
         }
         let mode = if offset > 0 {
+            // It was not private when nothing had the real name as it was created.
+            if private && self.fs.set_permissions(part, PRIVATE_MODE).await.is_err() {
+                ctx.progress.set_note(NOT_PRIVATE_NOTE);
+            }
             WriteMode::At(offset)
         } else {
             // Looked for first: an FTP server answers the removal of a missing file with the
@@ -490,11 +582,19 @@ impl FsTransferBackend {
             if self.fs.stat(part).await?.is_some() {
                 self.fs.remove_file(part).await?;
             }
-            WriteMode::CreateNew
+            WriteMode::CreateNew {
+                mode: private.then_some(PRIVATE_MODE),
+            }
         };
         ctx.progress.set_done(offset);
 
-        let mut writer = self.fs.open_write(part, mode).await?;
+        let mut writer = match self.fs.open_write(part, mode).await {
+            Err(SftpError::Unsupported(_)) if private && offset == 0 => {
+                ctx.progress.set_note(NOT_PRIVATE_NOTE);
+                self.fs.open_write(part, WriteMode::At(0)).await?
+            }
+            opened => opened?,
+        };
         let moved = pump(
             &mut file,
             &mut writer,
@@ -511,6 +611,17 @@ impl FsTransferBackend {
             });
         }
         finish_writer(&mut writer, ctx).await
+    }
+}
+
+/// `mode` for a file that could not get the owner it goes with: no set-ID bits, and for another
+/// group no more than for everyone else.
+fn without_owner(mode: u32, same_group: bool) -> u32 {
+    let mode = mode & !0o6000;
+    if same_group {
+        mode
+    } else {
+        mode & (!0o070 | ((mode & 0o007) << 3))
     }
 }
 

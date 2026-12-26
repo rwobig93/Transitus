@@ -24,7 +24,7 @@ use super::{
 };
 use crate::BoxFuture;
 use crate::transfer::paths::{self, PART_SUFFIX, remote_file_name, sanitize_component};
-use crate::transfer::place::{Placed, Placement};
+use crate::transfer::place::{self, Placed, Placement};
 use crate::transfer::{
     ConflictPolicy, TransferContext, TransferError, TransferJob, TransferOptions, TransferOutcome,
 };
@@ -539,10 +539,7 @@ impl<'a> Receiver<'a> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(write_error(&err)),
         }
-        let file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)
+        let file = place::create_part(&part, &dest)
             .await
             .map_err(|err| write_error(&err))?;
         self.file = Some(ActiveFile {

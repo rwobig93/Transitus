@@ -2,8 +2,8 @@
 //! against the trait (the transfer backend, the planner, the browser panel).
 //!
 //! It behaves like an SFTP v3 server where that matters to callers: `rename` fails when the
-//! target exists, `list` reports symbolic links as links, and a file being written is visible
-//! (partially written) before it is closed.
+//! target exists, `list` reports symbolic links as links, a file being written is visible
+//! (partially written) before it is closed, and a read-only file cannot be opened for writing.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -419,11 +419,20 @@ impl RemoteFs for MemoryFs {
                 return Err(SftpError::NotFound(path));
             }
             let position = match mode {
-                WriteMode::Truncate | WriteMode::CreateNew => 0,
+                WriteMode::Truncate | WriteMode::CreateNew { .. } => 0,
                 WriteMode::At(offset) => usize::try_from(offset).unwrap_or(usize::MAX),
             };
+            let bits = match mode {
+                WriteMode::CreateNew { mode: Some(bits) } => bits & MODE_MASK,
+                _ => 0o644,
+            };
             match tree.nodes.get_mut(&path) {
-                Some(_) if mode == WriteMode::CreateNew => return Err(SftpError::Exists(path)),
+                Some(_) if matches!(mode, WriteMode::CreateNew { .. }) => {
+                    return Err(SftpError::Exists(path));
+                }
+                Some(Node::File { mode: bits, .. }) if *bits & 0o200 == 0 => {
+                    return Err(SftpError::PermissionDenied(path));
+                }
                 Some(Node::File { data, .. }) => {
                     if mode == WriteMode::Truncate {
                         data.clear();
@@ -435,7 +444,7 @@ impl RemoteFs for MemoryFs {
                         path.clone(),
                         Node::File {
                             data: Vec::new(),
-                            mode: 0o644,
+                            mode: bits,
                             modified: SystemTime::now(),
                         },
                     );

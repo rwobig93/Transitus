@@ -288,7 +288,8 @@ impl ScpServer {
                         if !flags.recursive {
                             return fatal(stream, "scp: D: unexpected record").await;
                         }
-                        if tokio::fs::create_dir(&path).await.is_ok() {
+                        // Like OpenSSH: `-p` gives the mode to what exists too.
+                        if tokio::fs::create_dir(&path).await.is_ok() || flags.times {
                             self.set_mode(&path, mode);
                         }
                         current.push(path);
@@ -296,7 +297,7 @@ impl ScpServer {
                         ack(stream).await;
                         continue;
                     }
-                    if !path.exists() {
+                    if !path.exists() || flags.times {
                         self.set_mode(&path, mode);
                     }
                     ack(stream).await;
@@ -329,9 +330,7 @@ impl ScpServer {
                         .await
                         .map_err(|e| e.to_string())?;
                     drop(file);
-                    if flags.times
-                        && let Some((mtime, _)) = times.take()
-                    {
+                    if let Some((mtime, _)) = times.take() {
                         set_mtime(&path, mtime);
                     }
                     ack(stream).await;
@@ -341,9 +340,7 @@ impl ScpServer {
                         return fatal(stream, "scp: E without a directory").await;
                     }
                     let done = current.pop().expect("checked");
-                    if let Some(Some((mtime, _))) = dir_times.pop()
-                        && flags.times
-                    {
+                    if let Some(Some((mtime, _))) = dir_times.pop() {
                         set_mtime(&done, mtime);
                     }
                     ack(stream).await;

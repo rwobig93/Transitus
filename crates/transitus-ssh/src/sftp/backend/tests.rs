@@ -1268,3 +1268,186 @@ async fn a_failed_replace_that_waits_and_is_cancelled_still_says_where_the_file_
     h.queue.cancel(slow);
     h.queue.wait(slow).await;
 }
+
+/// Adds `/srv/f` with the content `old` and `mode`, and a new version of it at the local `f`.
+async fn with_mode(h: &Harness, mode: u32) {
+    h.fs.inner.add_file("/srv/f", b"old");
+    h.fs.inner.set_permissions("/srv/f", mode).await.unwrap();
+    h.write_local("f", &pattern(300_000));
+}
+
+#[tokio::test]
+async fn replacing_a_0600_file_keeps_0600() {
+    for mode in [0o600, 0o400, 0o4750] {
+        let h = Harness::new();
+        with_mode(&h, mode).await;
+
+        let job = h.upload("f", "/srv/f", ConflictPolicy::Overwrite).await;
+
+        assert_eq!(job.state, TransferState::Completed, "{job:?}");
+        assert_eq!(job.note, None);
+        assert_eq!(h.fs.inner.contents("/srv/f").unwrap(), pattern(300_000));
+        assert_eq!(h.fs.inner.mode_of("/srv/f"), Some(mode));
+    }
+}
+
+#[tokio::test]
+async fn a_new_upload_keeps_the_server_default() {
+    let h = Harness::new();
+    h.fs.inner.add_dir("/srv");
+    h.write_local("f", b"new");
+
+    let job = h.upload("f", "/srv/f", ConflictPolicy::Overwrite).await;
+
+    assert_eq!(job.state, TransferState::Completed);
+    assert_eq!(h.fs.inner.mode_of("/srv/f"), Some(0o644));
+}
+
+#[tokio::test]
+async fn the_part_is_private_while_it_is_written() {
+    let h = Harness::new();
+    with_mode(&h, 0o640).await;
+    h.fs.fault_writes(Fault::StallAfter(CHUNK as u64));
+    let request = TransferRequest::upload(TransferProtocol::Sftp, h.local("f"), "/srv/f")
+        .with_options(TransferOptions::default().agreed_to_replace());
+    let id = h.queue.enqueue(request).unwrap();
+    until("some bytes are written", || h.job(id).bytes_done > 0).await;
+
+    assert_eq!(h.fs.inner.mode_of(&h.job(id).remote_part()), Some(0o600));
+
+    h.queue.cancel(id);
+    h.queue.wait(id).await;
+    assert_eq!(h.fs.inner.mode_of("/srv/f"), Some(0o640));
+}
+
+#[tokio::test]
+async fn resume_works_when_the_replaced_file_is_read_only() {
+    let h = Harness::new();
+    with_mode(&h, 0o400).await;
+    let options = TransferOptions::default()
+        .agreed_to_replace()
+        .keeping_partial_on_failure();
+    let request = TransferRequest::upload(TransferProtocol::Sftp, h.local("f"), "/srv/f")
+        .with_options(options);
+    // Once while the bytes move, and once at the last step, with the old mode set already.
+    h.fs.fault_writes(Fault::FailAfter(CHUNK as u64));
+    let cut = h.finish(request).await;
+    assert!(failure(&cut).contains("injected failure"), "{cut:?}");
+    h.fs.fault_writes(Fault::None);
+    h.fs.refuse_removing("/srv/f", true);
+    h.queue.retry_with(cut.id, ConflictPolicy::Resume);
+    let refused = h.queue.wait(cut.id).await.unwrap();
+    assert!(failure(&refused).contains("complete upload"), "{refused:?}");
+    let part = refused.remote_part();
+    assert_eq!(h.fs.inner.mode_of(&part), Some(0o600));
+    h.fs.refuse_removing("/srv/f", false);
+
+    h.queue.retry_with(cut.id, ConflictPolicy::Resume);
+    let done = h.queue.wait(cut.id).await.unwrap();
+
+    assert_eq!(done.state, TransferState::Completed, "{done:?}");
+    assert_eq!(h.fs.inner.contents("/srv/f").unwrap(), pattern(300_000));
+    assert_eq!(h.fs.inner.mode_of("/srv/f"), Some(0o400));
+}
+
+#[tokio::test]
+async fn a_kept_upload_takes_the_old_mode_with_the_real_name() {
+    let h = Harness::new();
+    with_mode(&h, 0o600).await;
+    h.fs.refuse_renaming_to("/srv/f", true);
+    let stranded = h.upload("f", "/srv/f", ConflictPolicy::Overwrite).await;
+    assert!(stranded.part_is_only_copy, "{stranded:?}");
+    h.fs.refuse_renaming_to("/srv/f", false);
+    h.fs.fault_writes(Fault::FailAfter(0));
+
+    h.queue.retry(stranded.id);
+    h.queue.wait(stranded.id).await;
+
+    assert_eq!(h.fs.inner.contents("/srv/f").unwrap(), pattern(300_000));
+    assert_eq!(h.fs.inner.mode_of("/srv/f"), Some(0o600));
+}
+
+#[tokio::test]
+async fn a_refused_chmod_fails_when_the_new_file_would_be_more_open() {
+    for (old, note) in [
+        (0o600, None),
+        (0o644, Some(None)),
+        (0o666, Some(Some(MODE_NOTE))),
+    ] {
+        let h = Harness::new();
+        with_mode(&h, old).await;
+        h.fs.refuse_permissions(0o644);
+
+        let job = h.upload("f", "/srv/f", ConflictPolicy::Overwrite).await;
+
+        if let Some(note) = note {
+            assert_eq!(job.state, TransferState::Completed, "{job:?}");
+            assert_eq!(job.note.as_deref(), note);
+        } else {
+            assert!(failure(&job).contains("would expose it"), "{job:?}");
+            assert_eq!(h.fs.inner.contents("/srv/f").unwrap(), b"old");
+            assert_eq!(h.fs.inner.mode_of("/srv/f"), Some(old));
+        }
+        assert_eq!(h.parts(), [""; 0]);
+    }
+}
+
+#[tokio::test]
+async fn an_owner_that_cannot_be_kept_drops_setid_and_narrows_the_group() {
+    let ours = (1000, 1000);
+    let ours_only: Option<(&[u32], &[u32])> = Some((&[1000], &[1000]));
+    let in_group_50: Option<(&[u32], &[u32])> = Some((&[1000], &[1000, 50]));
+    for (theirs, allowed, mode) in [
+        ((0, 50), ours_only, 0o755),
+        ((1000, 50), ours_only, 0o755),
+        ((0, 1000), ours_only, 0o775),
+        ((0, 50), in_group_50, 0o775),
+        ((0, 50), None, 0o6775),
+        (ours, ours_only, 0o6775),
+    ] {
+        let h = Harness::new();
+        with_mode(&h, 0o6775).await;
+        h.fs.set_owners(ours, "/srv/f", theirs, allowed);
+
+        let job = h.upload("f", "/srv/f", ConflictPolicy::Overwrite).await;
+
+        assert_eq!(job.state, TransferState::Completed, "{job:?}");
+        assert_eq!(h.fs.inner.mode_of("/srv/f"), Some(mode), "{theirs:?}");
+        let kept = mode == 0o6775;
+        assert_eq!(job.note.as_deref(), (!kept).then_some(OWNER_NOTE));
+        if allowed == in_group_50 {
+            let given = h.fs.owner_of(&job.remote_part());
+            assert_eq!(given, Some((1000, 50)), "the group can still read it");
+        }
+    }
+    assert_eq!(without_owner(0o640, false), 0o600);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn overwriting_a_private_local_file_keeps_it_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for old in [0o600, 0o400] {
+        let h = Harness::new();
+        h.fs.inner.add_file("/srv/f", &pattern(300_000));
+        h.write_local("f", b"old");
+        std::fs::set_permissions(h.local("f"), std::fs::Permissions::from_mode(old)).unwrap();
+        let options = TransferOptions::default()
+            .agreed_to_replace()
+            .keeping_partial_on_failure();
+        let request = TransferRequest::download(TransferProtocol::Sftp, "/srv/f", h.local("f"));
+        h.fs.fault_reads(Fault::FailAfter(CHUNK as u64));
+        let cut = h.finish(request.with_options(options)).await;
+        assert!(failure(&cut).contains("injected failure"), "{cut:?}");
+        assert_eq!(mode(&cut.local_part()), 0o600);
+        h.fs.fault_reads(Fault::None);
+
+        h.queue.retry_with(cut.id, ConflictPolicy::Resume);
+        let done = h.queue.wait(cut.id).await.unwrap();
+
+        assert_eq!(done.state, TransferState::Completed, "{done:?}");
+        assert_eq!(h.read_local("f"), pattern(300_000));
+        assert_eq!(mode(&h.local("f")), old);
+    }
+}

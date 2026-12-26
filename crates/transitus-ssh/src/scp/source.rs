@@ -320,7 +320,9 @@ async fn send(
 ) -> (Result<(), TransferError>, bool) {
     let flags = CommandFlags {
         recursive: plan.is_tree,
-        preserve_times: options.preserve_times,
+        // With `-p` a sink gives files that exist the modes sent for new ones. It applies the
+        // times it is sent without it too.
+        preserve_times: false,
         target_is_directory: options.target_is_directory,
     };
     let pipe = match or_cancel(ctx, server.sink(parent, flags)).await {

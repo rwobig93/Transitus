@@ -149,7 +149,9 @@ async fn sftp_interoperates_with_openssh_sftp_server() {
         sha256(&data)
     );
 
-    // Replacing an existing file works against a server whose rename does not replace.
+    // Replacing an existing file works against a server whose rename does not replace, and the
+    // new file is as private as the old one.
+    remote(&client, &format!("chmod 600 '{remote_file}'")).await;
     let newer = noise(1_000_003, 43);
     std::fs::write(local.path().join("data.bin"), &newer).unwrap();
     let refused = bounded(
@@ -188,6 +190,8 @@ async fn sftp_interoperates_with_openssh_sftp_server() {
     .await
     .unwrap();
     assert_eq!(replaced.state, TransferState::Completed, "{replaced:?}");
+    let mode_on_server = remote(&client, &format!("stat -c %a '{remote_file}'")).await;
+    assert_eq!(mode_on_server.trim(), "600");
     let on_server = remote(&client, &format!("sha256sum '{remote_file}'")).await;
     assert!(
         on_server.starts_with(&sha256(&newer)),

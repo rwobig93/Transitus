@@ -46,7 +46,8 @@
 //!   look is available before a job exists as [`DestinationProbe`], which [`ScpBackend`]
 //!   implements, so a UI can ask about a name instead of letting the job fail.
 //! - Downloads never copy remote permissions; uploads send fixed modes (`0644` files, `0755`
-//!   directories), which the server applies (most through its umask).
+//!   directories), which the server applies to what is new (most through its umask). What is
+//!   there already keeps its mode: the sink is never started with `-p`.
 //! - The remote `scp` expands nothing: `~`, `$VARS` and glob characters are literal.
 //! - On a server whose shell is not POSIX, remote paths are limited to plain characters (see
 //!   [`wire::RemoteShell`]).
@@ -93,7 +94,8 @@ pub struct ScpOptions {
     /// Allow directory transfers (`-r`): a download may receive a directory and an upload may
     /// send one. Off, a job that involves a directory fails.
     pub recursive: bool,
-    /// Ask for modification times (`-p`) and apply them to downloads; uploads send them.
+    /// Ask for modification times (`-p`) and apply them to downloads; uploads send them, which
+    /// needs no flag.
     pub preserve_times: bool,
     /// Pass `-d` to `scp -t` so a missing upload directory is an error rather than a file named
     /// like it. Turn it off for a device that rejects the flag.

@@ -24,7 +24,7 @@ use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use transitus_ftp::Fingerprint;
 use transitus_proto::certificate_trust::ring_provider;
-use transitus_ssh::sftp::{EntryKind, MemoryFs, RemoteFs, WriteMode};
+use transitus_ssh::sftp::{EntryKind, MemoryFs, RemoteFs, WriteMode, mode};
 
 pub const USER: &str = "alice";
 pub const PASSWORD: &str = "s3cret";
@@ -104,6 +104,8 @@ pub struct Options {
     /// Send the final reply of a download only once the client closed the data connection
     /// (vsftpd over TLS does).
     pub await_download_close: bool,
+    /// Answer `SITE CHMOD` (off: `502`).
+    pub chmod: bool,
 }
 
 impl Options {
@@ -116,6 +118,7 @@ impl Options {
             auth_tls: false,
             stall_downloads: false,
             await_download_close: false,
+            chmod: true,
         }
     }
 
@@ -582,7 +585,7 @@ impl Session {
                 let result = self.shared.fs.rename(&from, &to).await;
                 self.done(result.is_ok()).await
             }
-            "SITE" => {
+            "SITE" if options.chmod => {
                 let mut words = arg.splitn(3, ' ');
                 match (words.next(), words.next(), words.next()) {
                     (Some(site), Some(mode), Some(path)) if site.eq_ignore_ascii_case("CHMOD") => {
@@ -682,7 +685,8 @@ impl Session {
                     "Dec",
                 ][stamp[4..6].parse::<usize>().expect("month") - 1];
                 text.push_str(&format!(
-                    "{kind}rw-r--r--   1 ftp  ftp  {:>8} {month} {} {} {}\r\n",
+                    "{kind}{}   1 ftp  ftp  {:>8} {month} {} {} {}\r\n",
+                    &mode::symbolic(entry.kind, entry.mode.unwrap_or(0o644))[1..],
                     entry.size.unwrap_or(0),
                     &stamp[6..8],
                     &stamp[0..4],

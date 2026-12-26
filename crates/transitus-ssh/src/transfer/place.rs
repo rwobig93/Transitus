@@ -1,12 +1,56 @@
 //! The last step of a download: the finished temporary file takes its real name, without
 //! replacing anything the job may not replace. The destination was looked at before the transfer
 //! began, but something can appear there while the bytes move.
+//!
+//! On Unix the new file keeps the mode of the file it replaces, and the temporary file is
+//! private until then. On Windows both take the access list of their folder.
 
 use std::io;
 use std::path::Path;
 
 use super::paths::display_safe;
 use super::{ConflictPolicy, TransferError, TransferOptions};
+
+#[cfg(unix)]
+const PRIVATE_MODE: u32 = 0o600;
+
+/// The mode of the regular file at `dest`, if there is one.
+#[cfg(unix)]
+async fn mode_of_file(dest: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = tokio::fs::symlink_metadata(dest).await.ok()?;
+    meta.is_file().then(|| meta.permissions().mode() & 0o777)
+}
+
+#[cfg(unix)]
+async fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).await
+}
+
+/// Creates the temporary file `part` for writing. Nothing may have that name.
+pub(crate) async fn create_part(part: &Path, dest: &Path) -> io::Result<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if mode_of_file(dest).await.is_some() {
+        options.mode(PRIVATE_MODE);
+    }
+    #[cfg(not(unix))]
+    let _ = dest;
+    options.open(part).await
+}
+
+/// Makes a temporary file that a resume continues private when it will replace `dest`.
+pub(crate) async fn make_private(part: &Path, dest: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if mode_of_file(dest).await.is_some() {
+        set_mode(part, PRIVATE_MODE).await?;
+    }
+    #[cfg(not(unix))]
+    let _ = (part, dest);
+    Ok(())
+}
 
 /// What became of a finished temporary file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +74,7 @@ impl Placement<'_> {
     /// name otherwise. After an error the temporary file is still there.
     pub async fn commit(self) -> Result<Placed, TransferError> {
         let moved = if self.options.may_replace() {
-            tokio::fs::rename(self.part, self.dest).await
+            self.replace().await
         } else {
             let (part, dest) = (self.part.to_owned(), self.dest.to_owned());
             tokio::task::spawn_blocking(move || move_to_free_name(&part, &dest))
@@ -52,6 +96,19 @@ impl Placement<'_> {
             }
             Err(err) => Err(TransferError::local("cannot move the finished file", &err)),
         }
+    }
+
+    async fn replace(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(mode) = mode_of_file(self.dest).await {
+            set_mode(self.part, mode).await?;
+            let moved = tokio::fs::rename(self.part, self.dest).await;
+            if moved.is_err() {
+                let _ = set_mode(self.part, PRIVATE_MODE).await;
+            }
+            return moved;
+        }
+        tokio::fs::rename(self.part, self.dest).await
     }
 }
 

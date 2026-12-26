@@ -129,6 +129,14 @@ Implemented in `crates/transitus-term` (`SecurityGate`)
 - VNC Strongest available guards against a rewritten security offer (`SecurityNegotiator::guard_unverified_servers`): once a TLS certificate or RA2 key of the host and port is pinned, only VeNCrypt (not Plain) and RA2 are negotiated and anything else fails before a password is sent; without a pin the user is asked before a password goes over a type that does not check the server (VNC password, Tight, ARD, MS-Logon II), with an answer that can cover the tab. A security type the session chooses is not guarded. A server whose certificate the OS store trusts has no pin, so a downgrade there gets the question rather than the refusal
 - One VNC framebuffer update can only cost work in proportion to the framebuffer: its decoded bytes are limited to twice the framebuffer, the area of its CopyRects to eight times, and it may change the desktop size four times. More ends the session with a protocol error. The limits are per update: a server that sends many updates in a row can still keep the UI busy
 
+## File transfers
+
+- A transfer never replaces a file unless the user agreed to it for that job, and it writes to a temporary sibling with a random tag first (`crates/transitus-ssh/src/sftp/backend.rs`, `transfer/place.rs`, `scp/stage.rs`). SCP on a device without a POSIX shell is the exception: it has no temporary file, so a stopped upload can leave a partial file
+- Replacing a file never makes it more readable than it was. The temporary file is created with mode `0600` and takes the old file's mode just before the rename. An SFTP or FTP server that refuses the mode fails the upload when the new file would be more open. SCP sends no `-p` to the sink, which would give existing files the modes sent for new ones, and writes new contents into the existing file
+- The owner is kept over SFTP only when the server lets the account change it, else the group alone when the account may set it. Without the owner the set-ID bits are cleared, and a changed group gets no more than everyone else
+- Not kept over SFTP and FTP: access lists, extended attributes and hard links. An FTP server without `SITE CHMOD` leaves the temporary file with its default mode, and one that tells no mode gives the new file its default
+- On Windows a downloaded file takes the access list of its folder
+
 ## Protocol profiles and inherited credentials
 
 Implemented in `crates/transitus-app/src/credential_origin.rs` and the connect paths. A credential or user name that a session sets itself is the user's choice for that server and is used as before. One that comes from a protocol profile was chosen for many servers, so it must not reach a server that has not proved its identity

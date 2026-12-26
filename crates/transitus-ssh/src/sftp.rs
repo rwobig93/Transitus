@@ -20,8 +20,9 @@
 //! # Permissions
 //!
 //! Downloads never copy the remote permission bits (a downloaded file is not executable unless
-//! the user makes it so), and uploads create files with the server's default mode. Changing a
-//! remote mode is an explicit action: [`RemoteFs::set_permissions`].
+//! the user makes it so), and uploads create files with the server's default mode. A transfer
+//! that replaces a file keeps the mode of that file, on both sides (see [`FsTransferBackend`]).
+//! Any other change of a remote mode is an explicit action: [`RemoteFs::set_permissions`].
 
 mod backend;
 mod memory;
@@ -164,7 +165,11 @@ pub enum WriteMode {
     Truncate,
     /// Create the file, failing when something has that name already. FTP has no such request:
     /// there the caller must look first.
-    CreateNew,
+    ///
+    /// With `mode` the file has these permission bits (less what the server's umask removes)
+    /// before any data is in it. A server that refuses that over FTP gives
+    /// [`SftpError::Unsupported`] and leaves the empty file.
+    CreateNew { mode: Option<u32> },
     /// Keep the content and write from this offset (used to resume).
     At(u64),
 }
@@ -297,6 +302,26 @@ pub trait RemoteFs: Send + Sync {
         path: &'a str,
         bits: u32,
     ) -> BoxFuture<'a, Result<(), SftpError>>;
+
+    /// The permission bits of the file `path` from the listing of its folder, for a server whose
+    /// [`stat`](Self::stat) gives none.
+    fn listed_mode<'a>(&'a self, _path: &'a str) -> BoxFuture<'a, Result<Option<u32>, SftpError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// The numeric user and group that own `path`, when the server tells.
+    fn owner<'a>(&'a self, _path: &'a str) -> BoxFuture<'a, Result<Option<(u32, u32)>, SftpError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// `chown`: gives `path` to this user and group.
+    fn set_owner<'a>(
+        &'a self,
+        _path: &'a str,
+        _owner: (u32, u32),
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async { Err(SftpError::Unsupported("changing the owner")) })
+    }
 }
 
 /// An SFTP session on its own channel of an authenticated SSH connection.
@@ -532,20 +557,22 @@ impl RemoteFs for SftpSession {
         mode: WriteMode,
     ) -> BoxFuture<'a, Result<Box<dyn RemoteWrite>, SftpError>> {
         Box::pin(async move {
-            // No attributes: the server's default mode applies, never the local one.
+            // Without attributes the server's default mode applies, never the local one.
+            let mut attrs = FileAttributes::empty();
             let (flags, offset) = match mode {
                 WriteMode::Truncate => (
                     OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
                     0,
                 ),
-                WriteMode::CreateNew => {
+                WriteMode::CreateNew { mode } => {
+                    attrs.permissions = mode;
                     (OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE, 0)
                 }
                 WriteMode::At(offset) => (OpenFlags::CREATE | OpenFlags::WRITE, offset),
             };
             let mut file = self
                 .inner
-                .open_with_flags(path, flags)
+                .open_with_flags_and_attributes(path, flags, attrs)
                 .await
                 .map_err(|err| SftpError::from_client(path, &err))?;
             if offset > 0 {
@@ -620,6 +647,32 @@ impl RemoteFs for SftpSession {
         Box::pin(async move {
             let attrs = FileAttributes {
                 permissions: Some(bits & mode::MODE_MASK),
+                ..FileAttributes::empty()
+            };
+            self.inner
+                .set_metadata(path, attrs)
+                .await
+                .map_err(|err| SftpError::from_client(path, &err))
+        })
+    }
+
+    fn owner<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<(u32, u32)>, SftpError>> {
+        Box::pin(async move {
+            let attrs = (self.inner.metadata(path).await)
+                .map_err(|err| SftpError::from_client(path, &err))?;
+            Ok(attrs.uid.zip(attrs.gid))
+        })
+    }
+
+    fn set_owner<'a>(
+        &'a self,
+        path: &'a str,
+        (uid, gid): (u32, u32),
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async move {
+            let attrs = FileAttributes {
+                uid: Some(uid),
+                gid: Some(gid),
                 ..FileAttributes::empty()
             };
             self.inner

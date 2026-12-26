@@ -1098,7 +1098,7 @@ mod tests {
         fs.inner.add_file("/t/sub/d", b"x");
         let plan = delete_plan(&fs, "/t").await.unwrap();
         assert_eq!(plan.total(), 6);
-        fs.refuse_removing("/t/b");
+        fs.refuse_removing("/t/b", true);
 
         let report = run(&fs, &plan).await;
 

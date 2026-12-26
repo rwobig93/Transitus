@@ -29,7 +29,7 @@ use transitus_ssh::russh::keys::ssh_key::private::Ed25519Keypair;
 use transitus_ssh::russh::server::Auth;
 use transitus_ssh::sftp::{EntryKind, RemoteFs, SftpError};
 use transitus_ssh::transfer::{
-    ConflictPolicy, TransferOptions, TransferProtocol, TransferQueue, TransferRequest,
+    ConflictPolicy, TransferJob, TransferOptions, TransferProtocol, TransferQueue, TransferRequest,
     TransferState,
 };
 use transitus_ssh::verifier::PinnedHostKeys;
@@ -469,6 +469,87 @@ async fn resume_after_already_exists_keeps_the_file() {
     }
     assert_eq!(read(&target), b"mine");
     assert_eq!(server.fs.contents("/srv/up.bin"), Some(b"theirs".to_vec()));
+}
+
+/// Replaces `/srv/f`, which has `mode`, over a server with `options`.
+async fn replace_over_ftp(options: Options, mode: u32) -> (FtpServer, TransferJob) {
+    let (server, fs) = start(&options).await;
+    server.fs.add_file("/srv/f", b"old");
+    (server.fs.set_permissions("/srv/f", mode).await).expect("chmod");
+    let local = tempfile::tempdir().expect("temp dir");
+    let source = local.path().join("f");
+    std::fs::write(&source, b"new").expect("write");
+    let queue = TransferQueue::current();
+    fs.register_transfers(&queue);
+    let request = TransferRequest::upload(TransferProtocol::Ftp, &source, "/srv/f")
+        .with_options(TransferOptions::default().agreed_to_replace());
+    let (id, _) = run(&queue, request).await;
+    (server, queue.job(id).expect("job"))
+}
+
+#[tokio::test]
+async fn replacing_over_ftp_restores_the_mode() {
+    for mlst in [true, false] {
+        for mode in [0o600, 0o440] {
+            let options = Options {
+                mlst,
+                ..Options::plain()
+            };
+
+            let (server, job) = replace_over_ftp(options, mode).await;
+
+            assert_eq!(job.state, TransferState::Completed, "{job:?}");
+            assert_eq!(job.note, None);
+            assert_eq!(server.fs.contents("/srv/f"), Some(b"new".to_vec()));
+            assert_eq!(server.fs.mode_of("/srv/f"), Some(mode), "MLST: {mlst}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_part_is_made_private_before_data_is_written() {
+    let (server, job) = replace_over_ftp(Options::plain(), 0o640).await;
+
+    let part = job.remote_part();
+    let log = server.log();
+    let on_part: Vec<&str> = (log.iter())
+        .filter(|line| line.ends_with(&part) && !line.starts_with("MLST"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        on_part,
+        [
+            format!("STOR {part}"),
+            format!("SITE CHMOD 600 {part}"),
+            format!("STOR {part}"),
+            format!("SITE CHMOD 640 {part}"),
+            format!("RNFR {part}"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_server_without_site_chmod_never_opens_up_a_private_file() {
+    let options = Options {
+        chmod: false,
+        ..Options::plain()
+    };
+
+    let (server, public) = replace_over_ftp(options.clone(), 0o644).await;
+    assert_eq!(public.state, TransferState::Completed, "{public:?}");
+    assert_eq!(
+        public.note.as_deref(),
+        Some("The temporary file could not be made private")
+    );
+    assert_eq!(server.fs.contents("/srv/f"), Some(b"new".to_vec()));
+
+    let (server, private) = replace_over_ftp(options, 0o600).await;
+    assert!(
+        matches!(&private.state, TransferState::Failed(why) if why.contains("would expose it")),
+        "{private:?}"
+    );
+    assert_eq!(server.fs.contents("/srv/f"), Some(b"old".to_vec()));
+    assert!(!server.fs.exists(&private.remote_part()));
 }
 
 #[tokio::test]

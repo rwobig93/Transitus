@@ -21,6 +21,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use transitus_ssh::BoxFuture;
@@ -410,12 +411,60 @@ impl FtpFs {
         Ok(result?.map(file_entry))
     }
 
+    /// What a server without `MLST` tells of the mode of the file at `path`, if anything.
+    async fn listed_mode_absolute(&self, path: &str) -> Result<Option<u32>, FtpError> {
+        let Some((parent, name)) = path.rsplit_once('/') else {
+            return Ok(None);
+        };
+        let mut lease = self.lease().await?;
+        let parent = if parent.is_empty() { "/" } else { parent };
+        let listed = lease.client().list(parent).await;
+        lease.finish(&listed);
+        match listed {
+            Ok(entries) => Ok(entries
+                .into_iter()
+                .find(|entry| entry.name == name && entry.kind == ListedKind::File)
+                .and_then(|entry| entry.mode)),
+            // A folder that can be written but not listed.
+            Err(err) if err.keeps_connection() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     async fn open_upload(&self, path: &str, mode: WriteMode) -> Result<DataWriter, FtpError> {
         let mut lease = self.lease().await?;
-        let result = Self::start_upload(lease.client(), path, mode).await;
+        let mut result = Ok(());
+        let mode = match mode {
+            WriteMode::CreateNew { mode: Some(bits) } => {
+                result = Self::create_empty(lease.client(), path, bits).await;
+                WriteMode::At(0)
+            }
+            mode => mode,
+        };
+        let result = match result {
+            Ok(()) => Self::start_upload(lease.client(), path, mode).await,
+            Err(err) => Err(err),
+        };
         match result {
             Ok(data) => Ok(DataWriter::new(data, lease)),
             Err(err) => Err(lease.fail(err)),
+        }
+    }
+
+    /// Creates the empty file `path` with the mode `bits`, so it has them before any data is
+    /// in it.
+    async fn create_empty(client: &mut FtpClient, path: &str, bits: u32) -> Result<(), FtpError> {
+        let mut data = client.open_data("STOR", Some(path), 0).await?;
+        let timeout = client.timeout();
+        // The server may have closed already, which is fine: the reply decides.
+        let _ = tokio::time::timeout(timeout, data.shutdown()).await;
+        client.finish_transfer().await?;
+        drop(data);
+        match client.chmod(path, bits).await {
+            Err(err) if err.keeps_connection() => {
+                Err(FtpError::Unsupported("changing permissions"))
+            }
+            result => result,
         }
     }
 
@@ -425,7 +474,7 @@ impl FtpFs {
         mode: WriteMode,
     ) -> Result<crate::control::Stream, FtpError> {
         match mode {
-            WriteMode::Truncate | WriteMode::CreateNew | WriteMode::At(0) => {
+            WriteMode::Truncate | WriteMode::CreateNew { .. } | WriteMode::At(0) => {
                 client.open_data("STOR", Some(path), 0).await
             }
             WriteMode::At(offset) => {
@@ -555,6 +604,10 @@ impl RemoteFs for FtpFs {
             lease.finish(&result);
             Ok(result?)
         })
+    }
+
+    fn listed_mode<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<u32>, SftpError>> {
+        Box::pin(async move { Ok(self.listed_mode_absolute(&self.absolute(path)).await?) })
     }
 }
 

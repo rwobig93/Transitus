@@ -394,8 +394,17 @@ async fn scp_interoperates_with_openssh_scp() {
         remote(&client, &format!("cat '{work}/write-only.txt'")).await,
         "replacement"
     );
+    assert_eq!(
+        remote(&client, &format!("stat -c %a '{work}/write-only.txt'"))
+            .await
+            .trim(),
+        "600",
+        "the replaced file stays private"
+    );
+    let left = remote(&client, &format!("ls -a '{work}'")).await;
+    assert!(!left.contains("transitus-part"), "{left}");
 
-    // 4. A tree with `-p`: sizes and modification times survive the round trip through
+    // 4. A tree: sizes and modification times survive the round trip through
     //    OpenSSH in both directions.
     let tree = local.path().join("tree");
     std::fs::create_dir_all(tree.join("sub/deep")).unwrap();

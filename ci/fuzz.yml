@@ -5,9 +5,10 @@
 # `fuzz/regressions/<target>/` replay) so a developer runs exactly what CI runs; this file only
 # installs the tools and calls it. Fuzz project, seed corpora and input formats: fuzz/README.md.
 #
-# Targets (27, one after the other; `xtask fuzz` runs every one even when an earlier one fails):
+# Targets (30, one after the other; `xtask fuzz` runs every one even when an earlier one fails):
 #   terminal    vt_parser, grid_ops
-#   rfb         rfb_hextile, rfb_zrle, rfb_tight, rfb_desktop_layout
+#   rfb         rfb_hextile, rfb_zrle, rfb_tight, rfb_desktop_layout, rfb_cut_text (the
+#               clipboard messages of a VNC server, plain and extended)
 #   import      import_native, import_securecrt, import_securecrt_xml, import_putty,
 #               import_remmina, import_ssh_config (untrusted files must fail closed;
 #               `import_native` fuzzes `Envelope::parse` and `ImportBundle::from_payload`
@@ -21,21 +22,23 @@
 #   storage     storage_load (transitus-core stored-file parse and migration),
 #               keepass_open (transitus-vault-keepass KDBX reader, fixed password),
 #               bitwarden_items (transitus-vault-bitwarden CLI JSON and search text)
+#   scripting   script_rpc (transitus-script local API frames and requests), script_manifest
+#               (capability and parameter blocks of a script file)
 # A new target in fuzz/Cargo.toml must be added to the script below, or it is never scheduled.
 # Merge requests only type-check this workspace (`lint:fuzz` in ci/quality.yml); fuzzing runs here.
 # Local equivalent (on a Windows host use `scripts/fuzz-docker.sh run --target <name> ...`):
-#   bash scripts/xtask.sh fuzz --target vt_parser --target grid_ops ... --seconds 120
+#   bash scripts/xtask.sh fuzz --target vt_parser --target grid_ops ... --seconds 80
 #
 # --- Tuning knobs (job variables below; xtask flags in parentheses) --------------------------
-#   FUZZ_SECONDS  90     fuzzing time per target (`--seconds`, libFuzzer -max_total_time). 27
-#                        targets run one after the other, so 41 minutes of fuzzing; add about 8
-#                        minutes for tool install and the sanitizer build (russh and IronRDP wire
-#                        crates make a cold build the longest; under 1 with a warm cache). Keep
-#                        27 x FUZZ_SECONDS + 15 minutes at or below the job timeout, and the
+#   FUZZ_SECONDS  80     fuzzing time per target (`--seconds`, libFuzzer -max_total_time). 30
+#                        targets run one after the other, so 40 minutes of fuzzing, which leaves
+#                        20 for tool install and the sanitizer build (russh, the IronRDP wire
+#                        crates, Luau and QuickJS make a cold build the longest). Keep
+#                        30 x FUZZ_SECONDS + 15 minutes at or below the job timeout, and the
 #                        timeout at or below 60 minutes. Raise it for a weekly deep
 #                        run by setting FUZZ_SECONDS on a dedicated pipeline schedule and
 #                        raising the timeout with it.
-#   job timeout   60m    hard stop for the whole job (install + build + 27 x FUZZ_SECONDS). Past
+#   job timeout   60m    hard stop for the whole job (install + build + 30 x FUZZ_SECONDS). Past
 #                        it the job is killed mid-run and reports a timeout instead of a fuzz
 #                        result.
 #   per input     10 s   `--timeout`: libFuzzer fails a single input that runs longer (a hang or a
@@ -95,7 +98,7 @@ fuzz:scheduled:
     FUZZ_TOOLCHAIN: nightly-2026-11-05
     # crates.io latest 0.13.2 as of 2026-09-28 (confirmed).
     CARGO_FUZZ_VERSION: "0.13.2"
-    FUZZ_SECONDS: "90"
+    FUZZ_SECONDS: "80"
     # The cache paths below under target/ and fuzz/target/ (uploaded after the job).
     CI_KEEP_TARGET_PATHS: "target fuzz/target"
   # Replaces the shared linux cache: adds the cargo bin dir (cargo-fuzz itself), the sanitizer
@@ -132,6 +135,7 @@ fuzz:scheduled:
       --target rdp_webauthn_decode --target update_parsers
       --target scp_parser --target scp_ls --target ftp_listing
       --target storage_load --target keepass_open --target bitwarden_items
+      --target rfb_cut_text --target script_rpc --target script_manifest
       --toolchain "$FUZZ_TOOLCHAIN" --seconds "$FUZZ_SECONDS"
   artifacts:
     when: on_failure

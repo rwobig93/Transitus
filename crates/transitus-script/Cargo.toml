@@ -11,6 +11,11 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The entry points of the `script_rpc` and `script_manifest` fuzz targets (`fuzzing`), which
+# reach parsers this crate keeps private. Only fuzz/ enables it; never in a release package.
+fuzzing = []
+
 [dependencies]
 regex = "1.13.1"
 schemars = { version = "1.2.2", features = ["uuid1"] }

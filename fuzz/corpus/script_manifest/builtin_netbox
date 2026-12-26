@@ -1,0 +1,117 @@
+# transitus:capabilities
+# api = ["sessions:read", "sessions:write", "vault:list", "credentials:assign", "secrets:read"]
+# secrets = ["netbox"]
+# transitus:parameters
+# description = "Sync the sessions and folders of this profile with the NetBox inventory (preview first, then apply)"
+# ask = "missing"
+# result_window = "auto"
+#
+# [[parameter]]
+# name = "url"
+# type = "string"
+# label = "NetBox URL"
+# description = "Base URL of the server, for example https://netbox.example.net"
+# required = true
+# [[parameter]]
+# name = "auth_file"
+# type = "string"
+# label = "Token file"
+# description = "Path of a file that holds the API token; wins over the vault script secret"
+# [[parameter]]
+# name = "auth_name"
+# type = "string"
+# label = "Token secret"
+# description = "Name of the vault script secret that holds the API token; the manifest secrets line must list it"
+# default = "netbox"
+# [[parameter]]
+# name = "root"
+# type = "string"
+# label = "Root folder"
+# description = "Name of a folder to put the tree under; empty puts the tree at the top level"
+# [[parameter]]
+# name = "sync_devices"
+# type = "boolean"
+# label = "Sync devices"
+# description = "Keep a session for each device; off deletes the sessions this script made for devices on the next run"
+# default = true
+# [[parameter]]
+# name = "sync_vms"
+# type = "boolean"
+# label = "Sync virtual machines"
+# description = "Keep a session for each virtual machine; off deletes the sessions this script made for virtual machines on the next run"
+# default = true
+# [[parameter]]
+# name = "device_folder"
+# type = "string"
+# label = "Device folder"
+# description = "Name of a folder to create below the role folder of each device; empty puts devices directly in the role folder"
+# [[parameter]]
+# name = "vm_folder"
+# type = "string"
+# label = "Virtual machine folder"
+# description = "Name of a folder to create below the role folder of each virtual machine; empty puts them directly in the role folder"
+# [[parameter]]
+# name = "unknown_location_folder"
+# type = "string"
+# label = "Unknown location folder"
+# description = "Name of the folder for a device or virtual machine with no site or location; empty puts it at the top of the tree"
+# default = "Unknown"
+# [[parameter]]
+# name = "include_tags"
+# type = "string"
+# label = "Include tags"
+# description = "Comma-separated tags; a device or virtual machine needs at least one. Empty takes everything."
+# [[parameter]]
+# name = "exclude_tags"
+# type = "string"
+# label = "Exclude tags"
+# description = "Comma-separated tags; a device or virtual machine with any of them is left out"
+# [[parameter]]
+# name = "require_ip"
+# type = "boolean"
+# label = "Require a primary IP"
+# description = "Leave out devices and virtual machines without a primary IP"
+# default = true
+# [[parameter]]
+# name = "rack_info"
+# type = "boolean"
+# label = "Rack in the description"
+# description = "Keep the session description in step with the rack of the device"
+# default = true
+# [[parameter]]
+# name = "copy_tags"
+# type = "boolean"
+# label = "Copy tags"
+# description = "Put the tags of the device or virtual machine on the session as netbox:<tag name>, and keep them in step on later runs"
+# default = true
+# [[parameter]]
+# name = "use_vault_field"
+# type = "boolean"
+# label = "Assign vault credentials"
+# description = "Assign the vault credential named by a custom field of the device or virtual machine"
+# default = true
+# [[parameter]]
+# name = "vault_field"
+# type = "string"
+# label = "Vault custom field"
+# description = "Key of the custom field that holds the vault credential label, as defined on the server (without the custom_fields prefix); a dotted path such as vault.entry reads a nested value"
+# default = "transitus_vault_entry"
+# [[parameter]]
+# name = "insecure_http"
+# type = "boolean"
+# label = "Allow plain http"
+# description = "Send the API token over an http:// URL that is not on this machine; the token then travels in clear text"
+# default = false
+# [[parameter]]
+# name = "protocol_rules"
+# type = "string"
+# label = "Protocol rules"
+# multiline = true
+# description = "One rule per line: PROTOCOL: keys => values, for example Rdp: role,tag => windows. Regexes match a whole value in any case; the first match wins, no match gives SSH. Empty keeps every protocol."
+# [[parameter]]
+# name = "apply"
+# type = "boolean"
+# label = "Save the changes"
+# description = "Without it the script only reports what it would change"
+# default = false
+

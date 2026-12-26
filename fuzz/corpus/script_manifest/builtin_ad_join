@@ -1,0 +1,76 @@
+# transitus:capabilities
+# api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
+# transitus:parameters
+# description = "Joins the host to an Active Directory domain with realmd and SSSD, after read-only checks and one confirmed plan"
+# ask = "missing"
+# result_window = "auto"
+# [[parameter]]
+# name = "domain"
+# type = "string"
+# label = "Active Directory domain"
+# description = "The DNS name of the domain, such as corp.example.com"
+# required = true
+# [[parameter]]
+# name = "join_user"
+# type = "string"
+# label = "Domain account that joins the host"
+# description = "Its password is asked for after you confirm the plan"
+# default = "Administrator"
+# [[parameter]]
+# name = "computer_ou"
+# type = "string"
+# label = "OU of the computer account"
+# description = "Such as OU=Linux Servers,DC=corp,DC=example,DC=com; empty for the default Computers container"
+# [[parameter]]
+# name = "login_policy"
+# type = "choice"
+# label = "Who may log in"
+# description = "Use all to let every domain user log in, or groups_users to let only the groups and users listed in permit"
+# choices = ["all", "groups_users"]
+# default = "all"
+# [[parameter]]
+# name = "permit"
+# type = "string"
+# label = "Domain groups and users that may log in"
+# description = "Comma-separated entries group:<name> or user:<name>, names without spaces or @domain, for example group:linux-admins,user:carol; required with login_policy groups_users and ignored otherwise"
+# [[parameter]]
+# name = "computer_name"
+# type = "string"
+# label = "Computer account name"
+# description = "Advanced: at most 15 characters; empty for the host name"
+# max_length = 15
+# [[parameter]]
+# name = "sudo_group"
+# type = "string"
+# label = "Domain group that may use sudo"
+# description = "Advanced: one group name without spaces; empty for none"
+# [[parameter]]
+# name = "mkhomedir"
+# type = "boolean"
+# label = "Create home directories at the first login"
+# description = "Advanced: set up PAM so that the home directory of a domain user is created at the first login"
+# default = true
+# [[parameter]]
+# name = "fqdn_usernames"
+# type = "boolean"
+# label = "Log in with user@domain names"
+# description = "Advanced: true keeps user@domain names (safe with several domains); false allows short user names"
+# default = true
+# [[parameter]]
+# name = "ad_gpo_permissive"
+# type = "boolean"
+# label = "Log GPO access decisions instead of enforcing them"
+# description = "Advanced: SSSD enforces the group policy access rules of the domain, which can deny the SSH login of a domain user; true only logs those decisions (a weaker setting)"
+# default = false
+# [[parameter]]
+# name = "probe_user"
+# type = "string"
+# label = "Domain user to look up after the join"
+# description = "Advanced: checked with getent and id; empty to skip"
+# [[parameter]]
+# name = "dry_run_only"
+# type = "boolean"
+# label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
+# default = false
+

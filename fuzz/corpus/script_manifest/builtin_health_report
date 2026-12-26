@@ -1,0 +1,45 @@
+# transitus:capabilities
+# api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt"]
+# transitus:parameters
+# description = "Read-only one-page report of load, memory, disks, failed services, logins, reboot need and time sync of the host"
+# ask = "missing"
+# result_window = "auto"
+#
+# [[parameter]]
+# name = "sections"
+# type = "multichoice"
+# label = "Sections"
+# description = "What the report covers; load, memory and disks are always worth keeping"
+# choices = ["load", "memory", "disks", "services", "network", "logs", "logins", "reboot", "time", "top_usage"]
+# default = ["load", "memory", "disks", "services", "network", "logs", "logins", "reboot", "time", "top_usage"]
+#
+# [[parameter]]
+# name = "top_n"
+# type = "integer"
+# label = "Rows in the top lists"
+# description = "How many folders and files each top list shows"
+# default = 15
+# min = 1
+# max = 50
+#
+# [[parameter]]
+# name = "scan_root"
+# type = "string"
+# label = "Folder the disk usage scan starts at"
+# description = "Absolute path on the host; the scan stays on one filesystem"
+# default = "/"
+#
+# [[parameter]]
+# name = "big_file_mb"
+# type = "integer"
+# label = "Big file threshold (MiB)"
+# description = "Files larger than this are listed as big files"
+# default = 500
+# min = 1
+# max = 1048576
+#
+# [[parameter]]
+# name = "save_dir"
+# type = "string"
+# label = "Save the report in this folder on your machine (empty: do not save)"
+# description = "Absolute path of an existing folder on the machine Transitus runs on"

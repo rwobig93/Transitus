@@ -1,0 +1,3 @@
+{"jsonrpc":"2.0","id":1,"method":"rpc.authenticate","params":{"token":"x"}}
+{"jsonrpc":"2.0","id":"a","method":"tabs.send_text","params":{"tab":4,"text":"ls\n"}}
+{"jsonrpc":"2.0","id":null,"method":"api.version"}

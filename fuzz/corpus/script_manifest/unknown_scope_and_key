@@ -1,0 +1,3 @@
+// transitus:capabilities
+// api = ["root"]
+// sudo = true

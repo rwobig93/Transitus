@@ -3,12 +3,16 @@
 //!
 //! `cargo test --manifest-path fuzz/Cargo.toml --lib -- --ignored write_protocol_seeds`
 //! regenerates `fuzz/corpus/{ssh_known_hosts,ssh_proxy,ssh_socks,ssh_x11,transfer_names,
-//! telnet_session,rdp_smartcard_decode,rdp_webauthn_decode,ftp_listing,scp_ls}/`
-//! (`write_webauthn_seeds`, `write_ftp_seeds` and `write_scp_ls_seed_corpus` write one alone).
+//! telnet_session,rdp_smartcard_decode,rdp_webauthn_decode,ftp_listing,scp_ls,rfb_cut_text,
+//! script_rpc,script_manifest}/`
+//! (`write_webauthn_seeds`, `write_ftp_seeds` and `write_scp_ls_seed_corpus` write one alone,
+//! `write_clipboard_and_script_seeds` the last three).
 //! The seeds are the vectors of the unit tests of the parsers (`known_hosts.rs`, `proxy.rs`,
 //! `forward/socks.rs`, `x11/`, `transfer/paths.rs`, the telnet `iac` and `negotiate` tests,
-//! `smartcard/decode.rs`, transitus-ftp `listing.rs` and `reply.rs`, `scp/shellfs/parse.rs`; for
-//! `rdp_webauthn_decode` the MS-RDPEWA example requests in `rdp_webauthn.rs`) laid out in each
+//! `smartcard/decode.rs`, transitus-ftp `listing.rs` and `reply.rs`, `scp/shellfs/parse.rs`,
+//! transitus-rfb `extended_clipboard.rs`, transitus-script `rpc/protocol.rs`; for
+//! `rdp_webauthn_decode` the MS-RDPEWA example requests in `rdp_webauthn.rs`, for
+//! `script_manifest` the comment headers of built-in and example scripts) laid out in each
 //! target's input format. The always-on `protocol_corpora_replay_cleanly` test runs them, and
 //! every saved reproducer under `fuzz/regressions/<target>/`, through the harnesses. It also
 //! replays the committed `import_*` corpora (copies of the `transitus-import` fixtures, not
@@ -19,14 +23,18 @@ use std::path::{Path, PathBuf};
 
 use base64ct::{Base64, Encoding};
 use hmac::{Hmac, KeyInit, Mac};
+use transitus_rfb::pseudo::extended_clipboard::{
+    ClipboardFormat, ClipboardFormats, ClipboardItem, ExtendedClipboardMessage,
+    MAX_EXTENDED_CLIPBOARD_LEN,
+};
 
 use crate::rdp_smartcard_decode::wrap;
 use crate::ssh_known_hosts::SEED_KEY_LINE;
 use crate::{
     ftp_listing, import_native, import_putty, import_remmina, import_securecrt,
     import_securecrt_xml, import_ssh_config, rdp_smartcard, rdp_smartcard_decode, rdp_webauthn,
-    scp_ls,
-    ssh_known_hosts, ssh_proxy, ssh_socks, ssh_x11, telnet_session, transfer_names,
+    rfb_cut_text, scp_ls, script_manifest, script_rpc, ssh_known_hosts, ssh_proxy, ssh_socks,
+    ssh_x11, telnet_session, transfer_names,
 };
 
 /// Same key as in `transitus-ssh/src/hostkey.rs` tests (RSA 1024, a legal but weak size).
@@ -1112,6 +1120,245 @@ fn write_scp_ls_seeds() {
     write_seed(target, "line_too_long", &long);
 }
 
+// rfb_cut_text
+
+fn write_cut_text_seeds() {
+    let seed = |name: &str, advertised: bool, length: i32, payload: &[u8]| {
+        let mut input = vec![u8::from(advertised), 0, 0, 0];
+        input.extend_from_slice(&length.to_be_bytes());
+        input.extend_from_slice(payload);
+        write_seed("rfb_cut_text", name, &input);
+    };
+    let extended = |name: &str, payload: &[u8]| {
+        seed(name, true, -i32::try_from(payload.len()).unwrap(), payload);
+    };
+
+    seed("plain", false, 7, b"caf\xe9\r\nx");
+    seed("plain_empty", true, 0, b"");
+    seed("plain_truncated", true, 9, b"hello");
+    seed("plain_too_long", false, i32::MAX, b"");
+    seed("extended_not_advertised", false, -4, &[4, 0, 0, 0]);
+    seed("extended_longest", true, i32::MIN, b"");
+    seed("extended_truncated", true, -9, &[4, 0, 0, 0]);
+
+    let html = ClipboardItem {
+        format: ClipboardFormat::Html,
+        data: b"<b>x</b>".to_vec(),
+    };
+    // One byte more than the inflated size a client accepts, with the length in front of it.
+    let bomb = ClipboardItem {
+        format: ClipboardFormat::Rtf,
+        data: vec![0; MAX_EXTENDED_CLIPBOARD_LEN - 3],
+    };
+    for (name, message) in [
+        (
+            "caps",
+            ExtendedClipboardMessage::Caps {
+                formats: ClipboardFormats::from_bits(0b101),
+                max_sizes: vec![1024, 2048],
+            },
+        ),
+        (
+            "request",
+            ExtendedClipboardMessage::Request(ClipboardFormats::text()),
+        ),
+        ("peek", ExtendedClipboardMessage::Peek),
+        (
+            "notify",
+            ExtendedClipboardMessage::Notify(ClipboardFormats::from_bits(0b11)),
+        ),
+        (
+            "provide_text",
+            ExtendedClipboardMessage::Provide(vec![ClipboardItem::from_text("h\u{e9}llo\nw")]),
+        ),
+        (
+            "provide_two_formats",
+            ExtendedClipboardMessage::Provide(vec![ClipboardItem::from_text("x"), html]),
+        ),
+        (
+            "provide_zlib_bomb",
+            ExtendedClipboardMessage::Provide(vec![bomb]),
+        ),
+    ] {
+        extended(name, &message.to_payload().unwrap());
+    }
+    extended("no_action", &[0, 0, 0, 0]);
+    extended("two_actions", &[0x0c, 0, 0, 0]);
+    extended("caps_without_sizes", &[1, 0, 0, 1]);
+    extended("caps_of_a_server", &[0x1b, 0, 0, 1, 1, 0x40, 0, 0]);
+    let not_zlib = [&[0x10, 0, 0, 1][..], &[0xff; 8]].concat();
+    extended("provide_not_zlib", &not_zlib);
+}
+
+// script_rpc
+
+fn write_script_rpc_seeds() {
+    // The first byte is the exponent of the frame limit.
+    let seed = |name: &str, limit: u8, sent: &[u8]| {
+        write_seed("script_rpc", name, &moded(limit, sent));
+    };
+
+    seed(
+        "calls",
+        12,
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"rpc.authenticate\",\"params\":{\"token\":\"x\"}}\n\
+          {\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tabs.send_text\",\"params\":{\"tab\":4,\"text\":\"ls\\n\"}}\n\
+          {\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"api.version\"}\n",
+    );
+    seed(
+        "notification",
+        12,
+        b"{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"params\":[1,{\"a\":1}]}\n",
+    );
+    seed(
+        "no_newline",
+        12,
+        b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"m\"}",
+    );
+    seed("not_json", 12, b"{not json\n\n \n");
+    seed(
+        "batch",
+        12,
+        b"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"m\"}]\n",
+    );
+    seed(
+        "wrong_version",
+        12,
+        b"{\"jsonrpc\":\"1.0\",\"id\":1.5e300,\"method\":\"m\"}\n",
+    );
+    seed(
+        "id_of_another_type",
+        12,
+        b"{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"m\"}\n{\"jsonrpc\":\"2.0\",\"id\":true}\n",
+    );
+    seed(
+        "method_and_params_of_another_type",
+        12,
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":3}\n{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"params\":1,\"method\":\"m\"}\n",
+    );
+    seed(
+        "keys_twice",
+        12,
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":[],\"method\":\"a\",\"method\":\"b\"}\n",
+    );
+    seed("nested", 12, &[b"[".repeat(300), b"\n".to_vec()].concat());
+    seed(
+        "invalid_utf8",
+        12,
+        b"{\"jsonrpc\":\"2.0\",\"method\":\"\xff\xfe\"}\n",
+    );
+    seed(
+        "frame_at_the_limit",
+        3,
+        b"12345678\n1234567\n123456789\nrest",
+    );
+}
+
+// script_manifest
+
+fn write_script_manifest_seeds() {
+    let target = "script_manifest";
+    // The comment header a script opens with: everything after it is not read.
+    let header = |name: &str, language: u8, comment: &str, script: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(script);
+        let source = fs::read_to_string(path).unwrap();
+        let header: String = source
+            .lines()
+            .take_while(|line| {
+                line.is_empty() || line.starts_with("#!") || line.starts_with(comment)
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(header.contains("transitus:"), "{script} has no block");
+        write_seed(target, name, &moded(language, header.as_bytes()));
+    };
+    header(
+        "builtin_lvm_expand",
+        2,
+        "#",
+        "builtin-scripts/linux/01-lvm-expand.py",
+    );
+    header(
+        "builtin_ad_join",
+        2,
+        "#",
+        "builtin-scripts/linux/10-ad-join.py",
+    );
+    header(
+        "builtin_health_report",
+        2,
+        "#",
+        "builtin-scripts/linux/30-health-report.py",
+    );
+    header(
+        "builtin_netbox",
+        2,
+        "#",
+        "builtin-scripts/inventory/inventory_netbox.py",
+    );
+    header(
+        "example_bulk_create",
+        0,
+        "--",
+        "examples/lua/bulk-create-from-csv.lua",
+    );
+    header(
+        "example_ui_secret",
+        0,
+        "--",
+        "examples/lua/ui-secret-sudo.lua",
+    );
+    header(
+        "example_jump_host",
+        1,
+        "//",
+        "examples/js/update-jump-host.js",
+    );
+
+    let source = |name: &str, language: u8, text: &str| {
+        write_seed(target, name, &moded(language, text.as_bytes()));
+    };
+    source(
+        "every_key",
+        0,
+        "-- transitus:capabilities\n-- api = [\"sessions:write\", \"credentials:assign\"]\n\
+         -- filesystem = [\"C:/data\", \"../x\"]\n-- exec = [\"git\"]\n-- network = [\"[::1]:22\"]\n\
+         -- vault = [\"netops-ro\"]\n-- secrets = [\"netbox\"]\nprint(1)\n",
+    );
+    source(
+        "python_with_an_in_process_key",
+        2,
+        "#!/usr/bin/env python3\n\n# transitus:capabilities\n# exec = [\"git\"]\n",
+    );
+    source(
+        "two_manifests",
+        1,
+        "// transitus:capabilities\n// api = []\n\n// transitus:capabilities\n",
+    );
+    source("not_toml", 0, "-- transitus:capabilities\n-- api = [\n");
+    source(
+        "unknown_scope_and_key",
+        1,
+        "// transitus:capabilities\n// api = [\"root\"]\n// sudo = true\n",
+    );
+    source(
+        "parameters",
+        0,
+        "-- transitus:parameters\n-- ask = \"always\"\n-- description = \"d\"\n\
+         -- [[parameter]]\n-- name = \"n\"\n-- type = \"integer\"\n-- min = 5\n-- max = 1\n\
+         -- default = 3\n-- [[parameter]]\n-- name = \"p\"\n-- type = \"string\"\n\
+         -- pattern = \"(a+)+$\"\n-- [[parameter]]\n-- name = \"c\"\n-- type = \"choice\"\n\
+         -- choices = [\"a\", \"a\"]\n",
+    );
+    source(
+        "after_code",
+        2,
+        "import os\n# transitus:capabilities\n# api = 1\n",
+    );
+}
+
 #[test]
 #[ignore = "regenerates the committed seed corpus"]
 fn write_protocol_seeds() {
@@ -1125,6 +1372,17 @@ fn write_protocol_seeds() {
     write_rdp_webauthn_seeds();
     write_ftp_listing_seeds();
     write_scp_ls_seeds();
+    write_cut_text_seeds();
+    write_script_rpc_seeds();
+    write_script_manifest_seeds();
+}
+
+#[test]
+#[ignore = "regenerates the committed rfb_cut_text, script_rpc and script_manifest seed corpora"]
+fn write_clipboard_and_script_seeds() {
+    write_cut_text_seeds();
+    write_script_rpc_seeds();
+    write_script_manifest_seeds();
 }
 
 #[test]
@@ -1187,6 +1445,9 @@ fn protocol_corpora_replay_cleanly() {
         ("import_ssh_config", import_ssh_config::run as fn(&[u8])),
         ("ftp_listing", ftp_listing::run as fn(&[u8])),
         ("scp_ls", scp_ls::run as fn(&[u8])),
+        ("rfb_cut_text", rfb_cut_text::run as fn(&[u8])),
+        ("script_rpc", script_rpc::run as fn(&[u8])),
+        ("script_manifest", script_manifest::run as fn(&[u8])),
     ] {
         let seeds = replay(&root.join("corpus").join(target), run);
         assert!(seeds > 0, "no seeds found for {target}");

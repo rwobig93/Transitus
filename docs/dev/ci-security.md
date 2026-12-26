@@ -64,7 +64,7 @@ cargo-deny runs as two merge request jobs, and the pipeline sources are split so
 | --- | --- | --- | --- |
 | `deny:policy` | `cargo xtask deny --only policy` | Merge requests | Bans, licenses and sources depend only on the lockfiles and `deny.toml`, so a passing merge request stays passing after the merge |
 | `deny:advisories` | `cargo xtask deny --only advisories` | Merge requests and every schedule | The RustSec database changes without a push. A new advisory against `main` fails a scheduled pipeline instead of a merge or a release |
-| `fuzz:scheduled` | `cargo xtask fuzz` (24 targets) | Schedules, unless the schedule sets `SCHEDULE_KIND=advisories` | Long-running and independent of any one change |
+| `fuzz:scheduled` | `cargo xtask fuzz` (30 targets) | Schedules, unless the schedule sets `SCHEDULE_KIND=advisories` | Long-running and independent of any one change |
 
 `main` push pipelines run only `plan-release` and `tag-release`. Every lint, test, interop, SAST, secret detection, cargo-deny and packaging job runs on the merge request pipeline. With fast-forward merges the merged tree is the tree that pipeline tested. The protected `v*` tag pipeline runs the same package scripts as `package:windows:release` and `package:linux:release` on the same runners, then the release jobs. The job matrix is in [release-process.md](release-process.md#pipelines)
 
@@ -131,7 +131,7 @@ The supply-chain and CI rules of the threat model are in [security-model.md](sec
 | Minisign key only in the protected release job | Holds for which pipeline runs `sign-manifest`. For environment reachability the required scopes are `release-signing` for the `MINISIGN_*` pair , `release-tagging` for `RELEASE_TOKEN` and `release-github` for `WT_GITHUB_MIRROR_TOKEN`, and the secret canary fails any package job that still receives one, see [Secret reachability](#secret-reachability) | `open` until the scopes are confirmed |
 | SAST that covers Rust | `sast:semgrep-rust` with a triaged baseline covers Rust, Python and JavaScript, see [SAST](#sast) | `done` |
 | Secret detection on merge requests | `secret_detection` from the GitLab template, merge requests only, on the `general` runner. The template job is `allow_failure: true` and writes a report only (the Free tier has no merge request widget), so the blocking check is the `secrets` rules of `sast:semgrep-rust` | `done` |
-| cargo-fuzz for the VT parser, protocol framing and importers | `fuzz:scheduled` runs all 27 targets of `fuzz/` on the weekly schedule (`ci/fuzz.yml`) | `done` |
+| cargo-fuzz for the VT parser, protocol framing and importers | `fuzz:scheduled` runs all 30 targets of `fuzz/` on the weekly schedule (`ci/fuzz.yml`) | `done` |
 | Shared runner state between merge requests and releases | Release packages build on the `windows` and `general` runners that also run merge request jobs, with the mitigations in [Release builds on shared runners](#release-builds-on-shared-runners) | `accepted risk` |
 
 ## Sources

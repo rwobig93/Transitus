@@ -69,6 +69,9 @@ transitus-core = { path = "../crates/transitus-core", features = ["fuzzing"] }
 # `ssh/src/proxy.rs` reports through `transitus_proto::transport::TransportError`; telnet already
 # pulls transitus-proto in, so this adds no new crates.
 transitus-proto = { path = "../crates/transitus-proto" }
+# `script_rpc` and `script_manifest`: their parsers use much of the crate, so it is a dependency
+# and brings the Luau and QuickJS builds with it.
+transitus-script = { path = "../crates/transitus-script", features = ["fuzzing"] }
 # transitus-telnet is light (tokio, tokio-util, core, proto) and has a public `fuzz_session`.
 transitus-telnet = { path = "../crates/transitus-telnet" }
 transitus-update = { path = "../crates/transitus-update", features = ["fuzzing"] }
@@ -311,6 +314,31 @@ bench = false
 [[bin]]
 name = "bitwarden_items"
 path = "fuzz_targets/bitwarden_items.rs"
+test = false
+doc = false
+bench = false
+
+# --- the VNC server's clipboard messages (`transitus-rfb`), and the local API frames and script
+# manifests (`transitus-script` with its `fuzzing` feature; scheduled by ci/fuzz.yml, input formats
+# in src/rfb_cut_text.rs, src/script_rpc.rs, src/script_manifest.rs)
+
+[[bin]]
+name = "rfb_cut_text"
+path = "fuzz_targets/rfb_cut_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_rpc"
+path = "fuzz_targets/script_rpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_manifest"
+path = "fuzz_targets/script_manifest.rs"
 test = false
 doc = false
 bench = false

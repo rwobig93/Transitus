@@ -1,0 +1,30 @@
+# transitus:capabilities
+# api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
+# transitus:parameters
+# description = "Grows the disk, partition, LVM volume and filesystem behind a mount point you give or pick after the disk was enlarged; never shrinks anything"
+# ask = "missing"
+# result_window = "auto"
+# [[parameter]]
+# name = "target"
+# type = "string"
+# label = "Mount point"
+# description = "The mount point of the filesystem to grow, for example / or /var. Leave empty to choose from the mounted logical volumes that can grow."
+# [[parameter]]
+# name = "grow_by"
+# type = "string"
+# label = "Grow by"
+# description = "Use all (every free byte of the volume group) or a size to add to the logical volume, such as 10G or 512M (K to P, at least 16 MiB). A plain partition always grows to the end of the disk."
+# default = "all"
+# [[parameter]]
+# name = "rescan"
+# type = "choice"
+# label = "Rescan the disk"
+# description = "Auto re-reads the disk size only when a partition or physical volume has to grow; always rescans even if no new space shows yet (run again after enlarging the disk); never skips the rescan"
+# choices = ["auto", "always", "never"]
+# default = "auto"
+# [[parameter]]
+# name = "dry_run_only"
+# type = "boolean"
+# label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
+# default = false

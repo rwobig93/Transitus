@@ -490,6 +490,7 @@ fn the_inventory_scripts_open_with_the_manifest_and_the_parameters_the_reference
                 "sessions:read",
                 "sessions:write",
                 "vault:list",
+                "credentials:assign",
                 "secrets:read"
             ],
             "{file}"

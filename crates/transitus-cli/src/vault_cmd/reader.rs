@@ -8,7 +8,7 @@ use transitus_core::model::CredentialRef;
 use transitus_script::api::ScriptSecretAccess;
 use transitus_vault::{
     EntryKind, Loaded, Opened, PendingFetch, Slot, SourceError, SourceHandle, SourceId,
-    SourceUnlock, Vault, VaultEntry, VaultError,
+    SourceUnlock, VAULT_FILE, Vault, VaultEntry, VaultError,
 };
 use uuid::Uuid;
 
@@ -172,6 +172,12 @@ impl UnattendedVault {
     ) -> Self {
         self.audit = Some(UnlockAudit { log, event, script });
         self
+    }
+
+    /// Whether the folder holds no vault. One that is there but cannot be opened, or looked at,
+    /// is not missing. Opens nothing.
+    pub fn is_missing(&self) -> bool {
+        matches!(self.dir.join(VAULT_FILE).try_exists(), Ok(false))
     }
 
     /// The ids of the vault's entries; decrypts nothing and does not unlock.

@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::Serialize;
 use transitus_core::model::{
     self as domain, ButtonBar, FolderId, ProfileProtocol, ProtocolConfig, SessionId, Tags,
     TerminalSettings,
 };
 use transitus_core::profiles::protocol::TagCredentials;
-use transitus_core::profiles::{
-    ConnectChange, PolicyBaseline, ProfileLayer, ProtocolProfileSet, check_connect_through,
-};
+use transitus_core::profiles::protocol::chain::{SessionSnapshot, check_connect_through_in};
+use transitus_core::profiles::protocol::credential_reach::{Added, CredentialReach, ReachChange};
+use transitus_core::profiles::{ConnectChange, PolicyBaseline, ProfileLayer, ProtocolProfileSet};
 use transitus_core::settings::ProvidedProfiles;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use uuid::Uuid;
@@ -26,6 +27,55 @@ mod profiles;
 
 /// Rotating backups kept per entity, the same as the GUI's stores.
 const MAX_BACKUPS: usize = 5;
+
+/// The sessions and protocol profiles as stored when a write was prepared, so every check of the
+/// write judges the same state.
+#[derive(Clone, Debug)]
+pub(super) struct Stored {
+    /// Without the admin baseline: the lock and loop checks read units it does not carry.
+    pub(super) profiles: ProtocolProfileSet,
+    pub(super) sessions: SessionSnapshot,
+}
+
+/// A write that passed the store's own checks and is not saved yet.
+pub(super) trait PendingWrite {
+    type Saved: Serialize;
+
+    /// What the write changes for the logins sessions use, and what it was checked against;
+    /// `None` when it changes nothing they depend on.
+    fn reach(&self) -> Option<(ReachChange<'_>, &Stored)>;
+
+    /// Saves the write and publishes its event.
+    fn save(self, store: &ApiStore) -> Result<Self::Saved, ApiError>;
+}
+
+/// A session about to be created or replaced.
+#[derive(Debug)]
+pub(super) struct SessionWrite {
+    next: domain::Session,
+    created: bool,
+    stored: Stored,
+}
+
+impl PendingWrite for SessionWrite {
+    type Saved = Session;
+
+    fn reach(&self) -> Option<(ReachChange<'_>, &Stored)> {
+        let change = ReachChange::Connect(ConnectChange::Session(&self.next));
+        Some((change, &self.stored))
+    }
+
+    fn save(self, store: &ApiStore) -> Result<Session, ApiError> {
+        store.sessions.save(&self.next)?;
+        let session = self.next.id;
+        store.announce(if self.created {
+            Event::SessionCreated { session }
+        } else {
+            Event::SessionUpdated { session }
+        });
+        Ok(self.next.into())
+    }
+}
 
 /// The storage-backed half of the API: reads and writes the same stores the GUI's session
 /// tree uses (one file per entity, atomic writes, backups, cross-process lock), so there is no
@@ -140,7 +190,41 @@ impl ApiStore {
             .capped(self.policy.scrollback_cap()))
     }
 
-    pub fn create_session(&self, request: CreateSessionRequest) -> Result<Session, ApiError> {
+    /// The uses of vault entries `change` adds to what is `stored`, resolved over the credentials
+    /// tags pick (`tagged`) and the admin-managed defaults like a connect.
+    pub(super) fn added(
+        &self,
+        change: &ReachChange<'_>,
+        stored: &Stored,
+        tagged: TagCredentials,
+    ) -> Added {
+        let profiles = self.resolving(stored).with_tag_credentials(tagged);
+        CredentialReach::added(change, &stored.sessions, &profiles)
+    }
+
+    /// Whether [`added`](Self::added) needs the credentials tags pick to judge `change`.
+    pub(super) fn depends_on_tags(&self, change: &ReachChange<'_>, stored: &Stored) -> bool {
+        CredentialReach::depends_on_tags(change, &stored.sessions, &self.resolving(stored))
+    }
+
+    /// Refuses `change` when a profile or defaults file of a newer version decides a login it
+    /// touches: that file is not read, so what the change adds is not known.
+    pub(super) fn check_unread(change: &ReachChange<'_>, stored: &Stored) -> Result<(), ApiError> {
+        match CredentialReach::unread(change, &stored.sessions, &stored.profiles) {
+            Some(reason) => Err(ApiError::new(ErrorKind::Storage, reason)),
+            None => Ok(()),
+        }
+    }
+
+    /// The profiles of `stored` over the admin-managed defaults, like a connect.
+    fn resolving(&self, stored: &Stored) -> ProtocolProfileSet {
+        stored.profiles.clone().with_policy(&self.baseline)
+    }
+
+    pub(super) fn new_session(
+        &self,
+        request: CreateSessionRequest,
+    ) -> Result<SessionWrite, ApiError> {
         let mut session = domain::Session {
             id: SessionId::random(),
             name: valid_name(request.name)?,
@@ -161,22 +245,26 @@ impl ApiStore {
         session.set_description(&request.description);
         valid_protocol(&session.protocol)?;
         self.policy.admit_protocol(&session.protocol)?;
-        let profiles = self.profile_set();
-        check_profile_choice(&profiles, None, &session)?;
+        let stored = self.stored();
+        check_profile_choice(&stored.profiles, None, &session)?;
         CleartextGuard.check_session(None, &session)?;
-        self.policy.check(&profiles, None, &session)?;
-        self.check_connect_through(&profiles, ConnectChange::Session(&session))?;
+        self.policy.check(&stored.profiles, None, &session)?;
+        Self::check_connect_through(&stored, ConnectChange::Session(&session))?;
         self.check_folder(session.folder)?;
-        self.sessions.save(&session)?;
-        self.announce(Event::SessionCreated {
-            session: session.id,
-        });
-        Ok(session.into())
+        Ok(SessionWrite {
+            next: session,
+            created: true,
+            stored,
+        })
     }
 
     /// Replaces a stored session. Lifting its script read block needs an `attended` caller: an
     /// unattended script cannot undo a protection the user set.
-    pub fn update_session(&self, session: Session, attended: bool) -> Result<Session, ApiError> {
+    pub(super) fn changed_session(
+        &self,
+        session: Session,
+        attended: bool,
+    ) -> Result<SessionWrite, ApiError> {
         let previous = self.load_session(session.id)?;
         let blocked = session
             .scripts_read_blocked
@@ -198,17 +286,20 @@ impl ApiStore {
         }
         valid_protocol(&next.protocol)?;
         self.policy.admit_protocol(&next.protocol)?;
-        let profiles = self.profile_set();
-        check_profile_choice(&profiles, Some(&previous), &next)?;
+        let stored = self.stored();
+        check_profile_choice(&stored.profiles, Some(&previous), &next)?;
         CleartextGuard.check_session(Some(&previous), &next)?;
-        self.policy.check(&profiles, Some(&previous), &next)?;
-        self.check_connect_through(&profiles, ConnectChange::Session(&next))?;
+        self.policy
+            .check(&stored.profiles, Some(&previous), &next)?;
+        Self::check_connect_through(&stored, ConnectChange::Session(&next))?;
         if next.folder != previous.folder {
             self.check_folder(next.folder)?;
         }
-        self.sessions.save(&next)?;
-        self.announce(Event::SessionUpdated { session: next.id });
-        Ok(next.into())
+        Ok(SessionWrite {
+            next,
+            created: false,
+            stored,
+        })
     }
 
     pub fn move_session(
@@ -345,29 +436,35 @@ impl ApiStore {
             .into_value())
     }
 
-    /// The protocol profiles as stored now. The lock and loop checks read units the admin
-    /// baseline does not carry, so it is left out.
-    fn profile_set(&self) -> ProtocolProfileSet {
-        ProtocolProfileSet::load_providing(&self.root, &PolicyBaseline::default(), &self.provided)
+    /// The protocol profiles and sessions as stored now.
+    fn stored(&self) -> Stored {
+        Stored {
+            profiles: ProtocolProfileSet::load_providing(
+                &self.root,
+                &PolicyBaseline::default(),
+                &self.provided,
+            ),
+            sessions: SessionSnapshot::read(&self.sessions),
+        }
     }
 
-    fn check_connect_through(
-        &self,
-        profiles: &ProtocolProfileSet,
-        change: ConnectChange<'_>,
-    ) -> Result<(), ApiError> {
-        check_connect_through(profiles, &self.sessions, change)
+    fn check_connect_through(stored: &Stored, change: ConnectChange<'_>) -> Result<(), ApiError> {
+        check_connect_through_in(&stored.profiles, &stored.sessions, change)
             .map_err(|err| ApiError::invalid(err.to_string()))
     }
 
     /// Refuses a protocol profile write that turns a locked feature or the cleartext opt-in on
-    /// or makes some session connect through itself.
-    pub fn check_protocol_profile(&self, profile: &ProfileLayer) -> Result<(), ApiError> {
-        let profiles = self.profile_set();
-        let previous = profiles.profile(profile.id());
+    /// or makes some session connect through itself; returns what it was checked against.
+    pub(super) fn check_protocol_profile(
+        &self,
+        profile: &ProfileLayer,
+    ) -> Result<Stored, ApiError> {
+        let stored = self.stored();
+        let previous = stored.profiles.profile(profile.id());
         CleartextGuard.check_profile(previous, profile)?;
         self.policy.profiles().check(previous, profile)?;
-        self.check_connect_through(&profiles, ConnectChange::Profile(profile))
+        Self::check_connect_through(&stored, ConnectChange::Profile(profile))?;
+        Ok(stored)
     }
 
     /// A session may only name a folder that exists; `None` is the top level.

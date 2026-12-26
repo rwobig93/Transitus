@@ -21,6 +21,7 @@ use crate::api::text::{ReadTextSpec, TextPage};
 use crate::api::validators::ProfileValidators;
 use crate::api::{BroadcastCaller, LocalShellAccess, TabHolder, VaultAccess};
 
+mod credentials;
 mod dispatch_groups;
 mod export;
 mod forwards;
@@ -40,6 +41,23 @@ mod tab_hold;
 mod ui;
 mod vault_find;
 mod vault_tags;
+
+/// Holds the first call that arrives back until another one does, or until the other had many
+/// turns to and is waiting elsewhere.
+#[derive(Default)]
+struct Meeting(AtomicUsize);
+
+impl Meeting {
+    async fn arrive(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        for _ in 0..32 {
+            if self.0.load(Ordering::SeqCst) > 1 {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+}
 
 /// A host that records what it was asked to do; `wait_for` never matches.
 #[derive(Default)]
@@ -101,12 +119,20 @@ struct FakeHost {
     forward_refusal: Option<(ErrorKind, String)>,
     /// What `vault_tag_credentials` answers; unknown when absent.
     tagged: Option<transitus_core::profiles::protocol::TagCredentials>,
+    /// How often `vault_tag_credentials` was asked.
+    tag_reads: AtomicUsize,
     /// The tags of each entry of `vault`, as `set_vault_tags` left them.
     vault_tags: Mutex<HashMap<CredentialRef, Vec<String>>>,
     /// Every `set_vault_tags` call that reached the host.
     tag_writes: Mutex<Vec<(CallOrigin, CredentialRef, Vec<String>)>>,
-    /// Fails `set_vault_tags` as a locked vault does.
+    /// Fails `set_vault_tags` and `check_vault_entries` as a locked vault does.
     vault_locked: bool,
+    /// The scripts an entry of `vault` allows; any script when it is not here.
+    entry_scripts: HashMap<CredentialRef, Vec<ScriptIdentity>>,
+    /// The entries of each `check_vault_entries` call.
+    entry_checks: Mutex<Vec<Vec<CredentialRef>>>,
+    /// Where the callers of `vault_tag_credentials` wait for each other.
+    meeting: Option<Meeting>,
 }
 
 impl Host for FakeHost {
@@ -288,11 +314,42 @@ impl Host for FakeHost {
     fn vault_tag_credentials(
         &self,
     ) -> HostFuture<'_, transitus_core::profiles::protocol::TagCredentials> {
+        self.tag_reads.fetch_add(1, Ordering::Relaxed);
         let tagged = self
             .tagged
             .clone()
             .unwrap_or_else(transitus_core::profiles::protocol::TagCredentials::unknown);
-        Box::pin(async move { Ok(tagged) })
+        Box::pin(async move {
+            if let Some(meeting) = &self.meeting {
+                meeting.arrive().await;
+            }
+            Ok(tagged)
+        })
+    }
+
+    fn check_vault_entries(
+        &self,
+        origin: CallOrigin,
+        ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, ()> {
+        self.entry_checks.lock().expect("lock").push(ids.clone());
+        let checked = if self.vault_locked {
+            Err(ApiError::new(ErrorKind::Unavailable, "the vault is locked"))
+        } else {
+            ids.iter().try_for_each(|id| {
+                if !self.vault.contains(id) {
+                    return Err(ApiError::not_found("the vault entry does not exist"));
+                }
+                match (self.entry_scripts.get(id), origin.script()) {
+                    (None, _) => Ok(()),
+                    (Some(allowed), Some(script)) if allowed.contains(script) => Ok(()),
+                    _ => Err(ApiError::denied(
+                        "the vault entry allows only the scripts it lists",
+                    )),
+                }
+            })
+        };
+        Box::pin(async move { checked })
     }
 
     fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {

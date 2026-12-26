@@ -33,6 +33,7 @@ use crate::host::RunSecrets;
 
 mod folder;
 mod profile;
+mod save;
 mod session;
 mod tab;
 mod ui;
@@ -49,6 +50,8 @@ pub struct Api {
     secrets: Arc<RunSecrets>,
     /// The admin policy forbids scripts to use script secrets; switched while the API serves.
     script_secrets_forbidden: AtomicBool,
+    /// Held while a session or profile write is checked and saved ([`Self::save`]).
+    saving: tokio::sync::Mutex<()>,
 }
 
 impl Api {
@@ -66,6 +69,7 @@ impl Api {
             host,
             secrets: Arc::new(RunSecrets::new()),
             script_secrets_forbidden: AtomicBool::new(false),
+            saving: tokio::sync::Mutex::new(()),
         })
     }
 

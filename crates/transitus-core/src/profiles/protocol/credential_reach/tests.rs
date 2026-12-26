@@ -875,3 +875,75 @@ fn every_protocol_has_its_protection() {
         assert_eq!(seen(&Data::new().saving(&next)), expected, "{protocol:?}");
     }
 }
+
+#[test]
+fn a_session_with_its_own_cleartext_opt_in_is_found_when_a_write_moves_it() {
+    let opt_in = |mut session: Session, on: bool| {
+        let crate::model::ProtocolConfig::Ftp(ftp) = &mut session.protocol else {
+            panic!("an FTP session");
+        };
+        ftp.allow_cleartext_credential = Some(on);
+        session
+    };
+    let jump = session(Ssh, "jump.example", None);
+    let mut stored = opt_in(session(Ftp, "a.example", Some(OWN)), true);
+    let via = Some(ProxyChoice::Via(ProxyRef::Session(jump.id)));
+    set_hop(&mut stored, via);
+    let data = Data::new().with_session(&jump).with_session(&stored);
+    let moved = |next: &Session| {
+        let change = ReachChange::Connect(ConnectChange::Session(next));
+        CredentialReach::moved_cleartext(&change, &data.sessions, &data.profiles)
+            .map(|session| session.id)
+    };
+
+    let mut host = stored.clone();
+    set_host(&mut host, "b.example");
+    let mut hop = stored.clone();
+    set_hop(&mut hop, http_proxy("proxy.example", None));
+    let mut jump_moved = jump.clone();
+    set_host(&mut jump_moved, "elsewhere.example");
+    let mut notes = stored.clone();
+    notes.notes = "rack 4".to_owned();
+    set_host(&mut notes, "A.example");
+
+    assert_eq!(moved(&host), Some(stored.id));
+    assert_eq!(moved(&hop), Some(stored.id));
+    assert_eq!(moved(&jump_moved), Some(stored.id), "the route");
+    assert_eq!(moved(&notes), None);
+    assert_eq!(moved(&opt_in(host, false)), None, "the opt-in goes too");
+}
+
+#[test]
+fn only_a_change_to_a_waiting_session_or_its_uses_depends_on_the_tags() {
+    let depends = |data: &Data, change: ReachChange<'_>| {
+        CredentialReach::depends_on_tags(&change, &data.sessions, &data.profiles)
+    };
+    let saving = |data: &Data, session: &Session| {
+        depends(data, ReachChange::Connect(ConnectChange::Session(session)))
+    };
+    let mut tagged = session(Ssh, "a", None);
+    tagged.tags = vec!["lab".to_owned()];
+    let own = Session {
+        tags: tagged.tags.clone(),
+        ..session(Ssh, "a", Some(OWN))
+    };
+    let data = Data::new().with_session(&tagged).with_session(&own);
+
+    let mut renamed = tagged.clone();
+    renamed.name = "renamed".to_owned();
+    let mut moved = tagged.clone();
+    set_host(&mut moved, "b");
+    let mut given = tagged.clone();
+    set_login(&mut given, Some(CredentialChoice::Use(entry(INHERITED))));
+    let mut own_moved = own.clone();
+    set_host(&mut own_moved, "b");
+    let mut own_cleared = own.clone();
+    set_login(&mut own_cleared, None);
+
+    assert!(!saving(&data, &session(Ssh, "new", None)));
+    assert!(!saving(&data, &renamed));
+    assert!(!saving(&data, &own_moved));
+    assert!(saving(&data, &moved));
+    assert!(saving(&data, &given), "the login before is not known");
+    assert!(saving(&data, &own_cleared));
+}

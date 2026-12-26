@@ -626,6 +626,25 @@ pub trait Host: Send + Sync {
         })
     }
 
+    /// Fails unless each vault entry of `ids` exists (`NotFound`) and lets the script of `origin`
+    /// use it (`PermissionDenied`), read from the entry's allowed scripts. [`super::Api`] calls it
+    /// before it saves one of them as a login, and with no `ids` to have the vault unlocked for its
+    /// tags. Needs the unlocked vault: a host that can ask the user to unlock does so for an
+    /// attended `origin`, otherwise a locked vault fails `Unavailable`. Reads no secret. A host
+    /// without a vault keeps this default.
+    fn check_vault_entries(
+        &self,
+        _origin: CallOrigin,
+        _ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, ()> {
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "no vault: this host cannot check vault entries",
+            ))
+        })
+    }
+
     /// The password of a vault entry. Only [`super::Api::resolve_secret`] calls this, after
     /// the caller's [`SecretGrant`] allowed it. `origin` is the caller: an attended one may be
     /// asked to unlock the source of a linked entry, an unattended one never is.

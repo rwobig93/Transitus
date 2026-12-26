@@ -146,7 +146,7 @@ Transitus can run a script after an unlock or at a set time while it is open, se
 
 Cron usually has no Secret Service, and a Windows task that runs without a stored password cannot read the Credential Manager, see [Where it works](vault.md#where-it-works). Use `auth_file` there
 
-Without unattended unlock the lookup of vault credentials also finds nothing (`unavailable`). The run still succeeds and leaves the credentials of the sessions as they are
+Without unattended unlock the lookup of vault credentials also finds nothing (`unavailable`). The run still succeeds and leaves the credentials of the sessions as they are. It also cannot change the host or protocol of a session that signs in with a vault entry of its own or of a profile other than the default, because only the unlocked vault says which scripts an entry allows. Such a session is skipped with `skip <folder>/<name>: <reason>`, the other sessions sync and the run ends as a success
 
 ### Run after the first unlock of the day
 
@@ -231,12 +231,22 @@ would done: 1 created, 1 updated, 1 deleted, 1 conflicts
 
 - A dry run starts the last line, and the lines that change something, with `would`. The counts are what `apply` would do
 - A `conflict` is a session you made by hand with the name of a device, in the folder the device belongs in. The script leaves it alone and does not adopt it. Rename, move or delete your session, then run again
-- A `skip` is a device the run left out, for example one without a primary IP while `require_ip` is on
-- The same counts are in the **Summary** of the run's window, with the credential lookups that found nothing. The status is a warning when there is a conflict
+- A `skip` is a device the run left out, for example one without a primary IP while `require_ip` is on, or a change Transitus refused, see [When a login is refused](#when-a-login-is-refused)
+- The same counts are in the **Summary** of the run's window, with the credential lookups that found nothing. The status is a warning when there is a conflict, a session made without its login or a refused session
 
 What a run owns and when it deletes is in [Ownership and safety](inventory-sync-reference.md#ownership-and-safety)
 
 A synced session can change its [protocol](sessions.md#create-and-edit-a-session) in its properties: while `protocol_rules` is empty a run owns the host, not the protocol, so the change is kept on later runs. With rules set the run also owns the protocol and sets it back
+
+## When a login is refused
+
+Transitus refuses to save a session with the credential the server names when the vault is locked, the entry allows other scripts only, or the connection does not check the server (FTP without TLS, and VNC unless its security type is VeNCrypt over TLS or RA2, which you can set on the VNC default profile)
+
+- A new session is still created, without the login. Its line reads `create <folder>/<name>: without its login: <reason>` and the last line ends with `N without a login`
+- A change to a session without a login of its own is saved without the login, so its host, name, folder, tags and description still follow the server. The line reads `update <folder>/<name>: without its login: <reason>`, or `move` with the old and new place, and the last line ends with `N without a login`
+- A change to a session with a login of its own is skipped whole, so its address does not change either, also when the server names another login. The line reads `skip <folder>/<name>: <reason>` and the last line ends with `N refused`
+- A change is also skipped whole when Transitus refuses it without the login too, for example because a tag or a named profile gives the session a login
+- Every later run tries the login again and adds it once it is allowed. While the login is all that differs and it is refused, the run reports the session as refused, not as updated. A dry run cannot tell whether the login is allowed by now, so it still lists it as `would update <folder>/<name>: credential`
 
 ## Troubleshooting
 
@@ -254,7 +264,8 @@ A synced session can change its [protocol](sessions.md#create-and-edit-a-session
 | Exit code 1, `your administrator does not allow scripts to use script secrets` | The `ForbidScriptSecrets` policy is on | Use `auth_file` |
 | Exit code 1, `/api/dcim/... answered 401` or `answered 403` | The server refused the token | Create a new token with read access and store it again. A NetBox token that starts with `nbt_` is sent as `Bearer`, any other as `Token` |
 | Exit code 1, `could not be read` with a certificate error | The server certificate is not trusted by this computer | Install the certificate authority in the system store. The script does not turn certificate checks off |
-| The credentials of new sessions stay empty | The lookup counts `missing`, `ambiguous` or `unavailable`, see the **Summary** | Check that `vault_field` is the custom field key as defined on the server, fix the label in the device's custom field, or unlock the vault once since Transitus started. A headless run needs unattended unlock |
+| The credentials of new sessions stay empty | The lookup counts `missing`, `ambiguous` or `unavailable`, or the login was refused (the line says `without its login`, see [When a login is refused](#when-a-login-is-refused)), see the **Summary** | Check that `vault_field` is the custom field key as defined on the server, fix the label in the device's custom field, or unlock the vault once since Transitus started. A headless run needs unattended unlock |
+| Exit code 1, a message that names `credentials:assign` | Your own copy of the script does not have the scope that lets it use the credentials it finds | Add `"credentials:assign"` to the `api` line at the top of the copy, see [Scripts that assign credentials](scripting-capabilities.md#scripts-that-assign-credentials) |
 | `done: 0 created, 0 updated, 0 deleted, 0 conflicts` and nothing else | No device passed the filters | Check `include_tags` and `exclude_tags` (a tag matches by name or slug), and that the devices have a primary IP or set `require_ip=false` |
 
 ## Next steps

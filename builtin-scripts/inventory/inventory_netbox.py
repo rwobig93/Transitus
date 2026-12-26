@@ -1,5 +1,5 @@
 # transitus:capabilities
-# api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]
+# api = ["sessions:read", "sessions:write", "vault:list", "credentials:assign", "secrets:read"]
 # secrets = ["netbox"]
 # transitus:parameters
 # description = "Sync the sessions and folders of this profile with the NetBox inventory (preview first, then apply)"
@@ -143,7 +143,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast
 from urllib.parse import urlencode, urlsplit
 
 # Local packages
-from transitus import RpcError, TransitusClient
+from transitus import ErrorKind, RpcError, TransitusClient
 
 if TYPE_CHECKING:
 	from transitus.api import ResultRow, Session
@@ -161,6 +161,8 @@ LABELS_PER_LOOKUP = 256
 LABEL_CHARS = 128
 TAG_CHARS = 256
 MAX_TAGS = 32
+# The scope that lets the run use the credentials it finds
+ASSIGN_SCOPE = "credentials:assign"
 # The folder id of the top level, which the API spells as no folder
 TOP = ""
 
@@ -649,6 +651,7 @@ class Change:
 	session: Row | None = None
 	folder: str | None = None
 	path: tuple[str, ...] = ()
+	without_login: bool = False
 
 	def line(self, apply: bool) -> str:
 		prefix = "would " if not apply and self.action in ("create", "update", "move", "delete") else ""
@@ -684,8 +687,19 @@ class FolderIndex:
 			folder = self.__parents[folder]
 		return tuple(reversed(names))
 
+	def remove(self, folder: str) -> None:
+		place = (self.__parents.pop(folder), self.__names.pop(folder))
+		if self.__places.get(place) == folder:
+			del self.__places[place]
+
 	def parent_of(self, folder: str) -> str:
 		return self.__parents[folder]
+
+	def lineage(self, folder: str) -> Iterable[str]:
+		"""`folder` and the folders above it, without the top level."""
+		while folder != TOP:
+			yield folder
+			folder = self.__parents[folder]
 
 	def children(self) -> Counter[str]:
 		return Counter(self.__parents.values())
@@ -822,6 +836,8 @@ class Applier:
 		self.__transitus = transitus
 		self.__settings = settings
 		self.__folders = folders
+		# The ids of the folders this run created, parents first
+		self.__created: list[str] = []
 
 	def run(self, change: Change) -> None:
 		device, session = change.device, change.session
@@ -834,6 +850,45 @@ class Applier:
 		elif change.action == "delete" and session:
 			self.__transitus.sessions.delete(id=session["id"])
 
+	def attempt(self, change: Change) -> tuple[Change, str | None]:
+		"""Carries out `change`; returns it as carried out, with the reason when Transitus refused it.
+
+		A refused change is repeated once without the login when the session has none of its own to lose, so the rest of it still follows the server.
+		The folders created for a change that stays refused are deleted again.
+		"""
+		created = len(self.__created)
+		reason = self.__refusal(change)
+		if reason is not None and change.device and self.__can_leave_out_login(change):
+			change = replace(change, device=replace(change.device, credential=None), detail=f"without its login: {reason}", without_login=True)
+			reason = self.__refusal(change)
+		if reason is not None:
+			while len(self.__created) > created:
+				folder = self.__created.pop()
+				self.__transitus.folders.delete(id=folder)
+				self.__folders.remove(folder)
+		return change, reason
+
+	@staticmethod
+	def __can_leave_out_login(change: Change) -> bool:
+		"""Whether `change` attaches a login to a session without one and does more than that."""
+		if not change.device or not change.device.credential:
+			return False
+		if change.session is None:
+			return True
+		return not change.session["protocol"].get("credential") and change.detail != "credential"
+
+	def __refusal(self, change: Change) -> str | None:
+		"""Carries out `change`; the reason when Transitus refuses the credential of its session, so the other sessions still sync."""
+		try:
+			self.run(change)
+		except RpcError as error:
+			if change.device is None or error.kind not in (ErrorKind.PERMISSION_DENIED, ErrorKind.UNAVAILABLE):
+				raise
+			if ASSIGN_SCOPE in error.message:
+				raise InventoryError(error.message) from error
+			return error.message
+		return None
+
 	def __folder(self, path: Sequence[str]) -> str | None:
 		"""The id of the folder at `path`, created with its missing parents; None for the top level."""
 		current = TOP
@@ -842,6 +897,7 @@ class Applier:
 			if known is None:
 				created = self.__transitus.folders.create(name=name, parent=current or None)
 				self.__folders.add(cast(Row, created))
+				self.__created.append(created["id"])
 				known = created["id"]
 			current = known
 		return current or None
@@ -885,12 +941,20 @@ class Report:
 	changes: Sequence[Change]
 	skipped: Sequence[str]
 	credentials: Counter[str] = field(default_factory=Counter)
+	refused: int = 0
 
 	def count(self, *actions: str) -> int:
 		return sum(1 for change in self.changes if change.action in actions)
 
 	def done_line(self, apply: bool) -> str:
-		return f"{'' if apply else 'would '}done: {self.count('create')} created, {self.count('update', 'move')} updated, {self.count('delete')} deleted, {self.count('conflict')} conflicts"
+		line = f"{'' if apply else 'would '}done: {self.count('create')} created, {self.count('update', 'move')} updated, {self.count('delete')} deleted, {self.count('conflict')} conflicts"
+		if self.without_login:
+			line += f", {self.without_login} without a login"
+		return line + (f", {self.refused} refused" if self.refused else "")
+
+	@property
+	def without_login(self) -> int:
+		return sum(1 for change in self.changes if change.without_login)
 
 	def rows(self) -> "list[ResultRow]":
 		rows = {
@@ -900,11 +964,15 @@ class Report:
 			"Conflicts": self.count("conflict"),
 			"Skipped": len(self.skipped),
 		}
+		if self.without_login:
+			rows["Without login"] = self.without_login
+		if self.refused:
+			rows["Refused"] = self.refused
 		rows.update({f"Credentials {outcome}": number for outcome, number in sorted(self.credentials.items())})
 		return [{"label": label, "value": str(number)} for label, number in rows.items()]
 
 	def publish(self, transitus: TransitusClient, apply: bool) -> None:
-		transitus.run.set_result(summary=self.done_line(apply), status="warning" if self.count("conflict") else "success", rows=self.rows())
+		transitus.run.set_result(summary=self.done_line(apply), status="warning" if self.count("conflict") or self.without_login or self.refused else "success", rows=self.rows())
 
 
 # endregion
@@ -923,11 +991,25 @@ def sync(settings: Settings, transitus: TransitusClient, client: InventoryClient
 	applier = Applier(transitus, settings, folders)
 	for line in tree.skipped:
 		print(f"skip {line}")
+	done: list[Change] = []
+	refused = 0
+	# Folders that still hold a session because its change was refused
+	occupied: set[str] = set()
 	for change in changes:
-		print(change.line(settings.apply))
+		if change.folder in occupied:
+			continue
+		reason = None
 		if settings.apply:
-			applier.run(change)
-	report = Report(changes, tree.skipped, credentials)
+			change, reason = applier.attempt(change)
+		if reason is None:
+			print(change.line(settings.apply))
+			done.append(change)
+			continue
+		print(f"skip {change.subject}: {reason}")
+		refused += 1
+		if change.session:
+			occupied.update(folders.lineage(change.session.get("folder") or TOP))
+	report = Report(done, tree.skipped, credentials, refused)
 	print(report.done_line(settings.apply))
 	report.publish(transitus, settings.apply)
 

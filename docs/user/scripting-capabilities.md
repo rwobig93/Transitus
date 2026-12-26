@@ -24,7 +24,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder. Script files in the script's folder, the script library and the built-in scripts cannot be written | `transitus.fs.read`, `write`, `list`, and the file of `export.write` and `import.apply` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
 | `network` | Open TCP connections to the listed `host:port` endpoints | `transitus.net.tcp_exchange` |
-| `vault` | Read the secret of the listed vault entries, see their user names in `transitus.vault.list`, and have a button type them: `button_bars.invoke` refuses a button whose text has a `{vault:...}` or `{vault-user:...}` token for an entry not listed here with `permission_denied`, before anything is sent | `transitus.vault.resolve`, `transitus.button_bars.invoke` |
+| `vault` | Read the secret of the listed vault entries, use them as the login of the sessions and profiles the script saves (see [Scripts that assign credentials](#scripts-that-assign-credentials)), see their user names in `transitus.vault.list`, and have a button type them: `button_bars.invoke` refuses a button whose text has a `{vault:...}` or `{vault-user:...}` token for an entry not listed here with `permission_denied`, before anything is sent | `transitus.vault.resolve`, `transitus.button_bars.invoke` |
 
 Everything is denied unless listed, and asking for anything else is an error rather than a prompt. An unknown key in the manifest is an error, so a typo cannot widen what a script may do. Paths are resolved before the check, so `..` and symbolic links cannot reach outside the granted folders. Reads, command output and network replies are capped at 4 MiB. A program started with `transitus.process.exec` is ended together with every process it started when the run is cancelled or out of time, and anything it leaves running after it exits is ended too, so a command cannot start a background job that outlives the call (a process that deliberately leaves its process group or job, such as one started with `setsid`, is not caught). A vault secret reaches the script as an opaque value that prints as `<secret>` and never reaches the log, the run's result or what the run reads back from a tab (a typed and echoed secret reads back as `<secret>`). Resolving one needs an unlocked vault (see [Vault](vault.md))
 
@@ -50,7 +50,56 @@ Python scripts are not asked: they run with your full rights anyway. `transitus-
 
 ### Limit which scripts read a vault entry
 
-A `vault` grant names entries by id, and with your consent a script reads them. To keep an entry for a few scripts only, open it in the vault manager, go to its **Scripts** page and add those scripts. From then on `transitus.vault.resolve` refuses the entry to every other script with `permission_denied`, whatever its manifest says, also in a headless run, and so does `button_bars.invoke` for a button that types the entry. An entry with no scripts listed can be read by every script whose manifest names it. The list is stored encrypted with the entry, stays when you change the entry's secret or details and travels with the entry in an export that includes credentials. A script is named as the vault manager shows it, so a script outside the script library and the built-in scripts is named by its full path and matches only on a computer where the file has that path. It does not affect sessions or buttons you press
+A `vault` grant names entries by id, and with your consent a script reads them. To keep an entry for a few scripts only, open it in the vault manager, go to its **Scripts** page and add those scripts. From then on `transitus.vault.resolve` refuses the entry to every other script with `permission_denied`, whatever its manifest says, also in a headless run, and so does `button_bars.invoke` for a button that types the entry. An entry with no scripts listed can be read by every script whose manifest names it. The list is stored encrypted with the entry, stays when you change the entry's secret or details and travels with the entry in an export that includes credentials. A script is named as the vault manager shows it, so a script outside the script library and the built-in scripts is named by its full path and matches only on a computer where the file has that path. It also covers a script that makes the entry the login of a session or profile, see below. It does not affect sessions or buttons you press
+
+### Scripts that assign credentials
+
+A session sends its login to the host it names, so a script that could attach any saved credential to a session could send that credential to a server of its choice. `sessions:write` and `profiles:write` alone therefore do not allow it. `sessions.create`, `sessions.update`, `profiles.create`, `profiles.update`, `profiles.delete` and `profiles.set_default` fail with `permission_denied`, and change nothing, when the change would make a session or profile use a vault entry it did not use before, or send one to another host, port, protocol or RD Gateway. Over a connection that does not check the server, another proxy or jump host counts too, because it can read the login; an SSH session can be put behind a jump host without a grant. That includes a session pointed at a profile with a login, by name or by tag, a tag that picks a vault entry, a profile with a login made the default, and an RD Gateway added to a profile
+
+A script needs one of these, and with both the scripts the entry allows must include it, see [Limit which scripts read a vault entry](#limit-which-scripts-read-a-vault-entry):
+
+- the entry listed under `vault` in its manifest. This also allows a connection that does not check the server, such as plain FTP or most VNC security types
+- the scope `credentials:assign`, for a script that picks credentials by label. It covers every entry, but only for connections that check the server before the login is sent
+
+An RD Gateway or proxy written to a profile that has no login yet needs the scope, because a login you add later would go there
+
+A login that a session only inherits from the default profile of its protocol needs neither and is never checked. That default is your own choice for every server of the protocol, and a script that creates plain sessions under it works without a change. Edits that keep the login, host, port and protocol, such as a new name or note, need nothing either and work while the vault is locked. The one exception is a change that makes the connection less protected, such as turning TLS off for an FTP session: it counts as a new use
+
+| Who runs the change | What is checked |
+| --- | --- |
+| A Lua or JavaScript script, by hand, from a button or by a trigger | `vault` list or scope, both with [your consent](#grants-that-need-your-consent), and the scripts the entry allows |
+| A Python script | The scope, and the scripts the entry allows. It guards against mistakes only: Python runs with your full rights |
+| `transitus-cli run-script` against the running Transitus | As above. The run has no script identity unless **Script secrets for forwarded runs** is on, so an entry that lists scripts is refused: run the script from the Scripts panel or with `--headless` |
+| `transitus-cli run-script --headless` | As above. It needs [unattended unlock](vault.md#unattended-unlock) to read which scripts the entry allows |
+| A program with a scoped token of the local API | The scope |
+| `transitus-cli` itself and the owner token | Nothing: they have your full rights |
+
+The scripts an entry allows can only be read from the unlocked vault. A run you attend asks you to unlock it, any other fails with `unavailable`. The same happens for a tagged session without a login of its own while Transitus has not unlocked the vault since it started, because the tags may pick an entry. A script with `credentials:assign` continues in that case, and any script can continue by giving the session `credential = "none"`
+
+A session you allowed to send its credential without encryption stays where it is: no script can change its host, port, protocol or proxy, whatever it is granted. Change it in the session editor
+
+To update a script that fails with this message, add the scope to the `api` line it already has, or list the entry:
+
+```lua
+-- transitus:capabilities
+-- api = ["sessions:write", "credentials:assign"]
+```
+
+```lua
+-- transitus:capabilities
+-- api = ["sessions:write"]
+-- vault = ["6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10"]
+```
+
+JavaScript uses the same lines after `//`. A Python script cannot list entries, so it takes the scope:
+
+```python
+# transitus:capabilities
+# api = ["sessions:write", "credentials:assign"]
+```
+
+A script that changes many sessions should catch `permission_denied` and `unavailable` for each one, count them and go on
+
 ## Tab binding
 
 A run acts on one tab only: the tab it was started from. Transitus enforces this for every language: a Python run's binding is kept with its token inside Transitus, and no API call widens it. A Python script is still not sandboxed, so like any program you run it is trusted not to go around the API: it can run `transitus-cli`, which reaches every tab

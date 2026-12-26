@@ -811,6 +811,24 @@ impl GuiHost {
         checked
     }
 
+    /// Fails unless the script of `origin` may use every entry of `ids`; asks an attended run to
+    /// unlock the vault ([`Self::unlocked_vault`]), also when `ids` is empty.
+    async fn check_entries(
+        &self,
+        origin: &CallOrigin,
+        ids: &[CredentialRef],
+    ) -> Result<(), ApiError> {
+        self.unlocked_vault(origin).await.map_err(|err| {
+            let message = match err {
+                VaultError::NotInitialized => "there is no vault",
+                _ => "the vault is locked or cannot be read",
+            };
+            ApiError::new(ErrorKind::Unavailable, message)
+        })?;
+        ids.iter()
+            .try_for_each(|id| self.check_allowed_scripts(origin, *id))
+    }
+
     async fn password_for(
         &self,
         reader: Reader,
@@ -1301,6 +1319,14 @@ impl Host for GuiHost {
             .map(transitus_cli::vault_matches)
             .unwrap_or_else(|_| labels.into_iter().map(VaultMatch::unavailable).collect());
         Box::pin(async move { Ok(matches) })
+    }
+
+    fn check_vault_entries(
+        &self,
+        origin: CallOrigin,
+        ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, ()> {
+        Box::pin(async move { self.check_entries(&origin, &ids).await })
     }
 
     fn set_vault_tags(

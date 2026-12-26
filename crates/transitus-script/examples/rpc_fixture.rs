@@ -223,6 +223,19 @@ impl Host for FakeGui {
         })
     }
 
+    fn check_vault_entries(
+        &self,
+        _origin: CallOrigin,
+        _ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, ()> {
+        let checked = if self.locked {
+            Err(ApiError::new(ErrorKind::Unavailable, "the vault is locked"))
+        } else {
+            Ok(())
+        };
+        Box::pin(async move { checked })
+    }
+
     fn resolve_password(
         &self,
         _origin: CallOrigin,
@@ -399,10 +412,11 @@ impl Served {
 }
 
 /// The scopes of the inventory sync examples.
-const SYNC_SCOPES: [&str; 4] = [
+const SYNC_SCOPES: [&str; 5] = [
     "sessions:read",
     "sessions:write",
     "vault:list",
+    "credentials:assign",
     "secrets:read",
 ];
 

@@ -1,10 +1,12 @@
 use transitus_core::model::{ProtocolConfig, Session};
+use transitus_core::profiles::protocol::credential_reach::{CredentialReach, ReachChange};
 use transitus_core::profiles::{ProfileLayer, ProtocolProfileSet};
 use transitus_core::settings::{
     LockedFields, LockedSessionField, changed_locked_effective, changed_locked_overrides,
 };
 
 use super::error::ApiError;
+use super::store::Stored;
 
 /// The session fields an admin policy locks, enforced on API writes the way the session editor
 /// enforces them (`FieldPolicy` in transitus-app): a locked field keeps its stored value, or its
@@ -105,6 +107,7 @@ impl ProfilePolicy {
 /// cross a connection that does not encrypt it: a script may clear it (set it to false or remove
 /// the override) but not turn it on, because the editor is where the risk is confirmed. A value
 /// a write leaves as stored is not a change, so other edits of such a session or profile pass.
+/// The opt-in was given for one server, so a script cannot take the session to another one either.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CleartextGuard;
 
@@ -128,6 +131,23 @@ impl CleartextGuard {
     ) -> Result<(), ApiError> {
         let own = |profile: &ProfileLayer| profile.cleartext().allow_cleartext_credential;
         self.check(previous.and_then(own), own(next))
+    }
+
+    /// Checks that `change` leaves every session with the opt-in where it connects now.
+    pub(super) fn check_move(
+        self,
+        change: &ReachChange<'_>,
+        stored: &Stored,
+    ) -> Result<(), ApiError> {
+        match CredentialReach::moved_cleartext(change, &stored.sessions, &stored.profiles) {
+            Some(session) => Err(ApiError::denied(format!(
+                "the session `{}` may send its credential without encryption, so a script cannot \
+                 change its host, port, protocol or connect-through: change it in the session \
+                 editor",
+                session.name
+            ))),
+            None => Ok(()),
+        }
     }
 
     fn check(self, previous: Option<bool>, next: Option<bool>) -> Result<(), ApiError> {

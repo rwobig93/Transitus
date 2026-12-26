@@ -18,7 +18,7 @@ use std::fmt;
 
 use super::chain::{ConnectChange, SessionSnapshot};
 use super::resolve::{Effective, ProfileLayer, ProtocolProfileSet};
-use super::tag_match::TaggedCredential;
+use super::tag_match::{TagCredentials, TaggedCredential};
 use crate::model::{
     CredentialRef, GatewayCredential, PortForwardSpec, ProfileProtocol, ProtocolProfileId,
     ProxyChoice, ProxyRef, RdpGateway, Session, SessionId, Source,
@@ -37,6 +37,17 @@ pub enum ReachChange<'a> {
     },
     /// The tags of a vault entry replaced by the ones given.
     EntryTags(&'a TaggedCredential),
+}
+
+impl ReachChange<'_> {
+    /// The session the change is about; a profile or default reaches any number of them.
+    fn session(&self) -> Option<SessionId> {
+        match self {
+            Self::Connect(ConnectChange::Session(session)) => Some(session.id),
+            Self::Connect(ConnectChange::SessionProfile { session, .. }) => Some(*session),
+            _ => None,
+        }
+    }
 }
 
 /// What holds a credential.
@@ -65,7 +76,8 @@ pub struct Destination {
     /// Trimmed and in lower case.
     pub host: String,
     pub port: u16,
-    /// The hop that can read an [`Unchecked`](Protection::Unchecked) login on its way.
+    /// The hop that can read the login on its way, for an [`Unchecked`](Protection::Unchecked)
+    /// use.
     pub hop: Option<Box<Destination>>,
 }
 
@@ -197,16 +209,9 @@ impl CredentialReach {
         sessions: &SessionSnapshot,
         profiles: &ProtocolProfileSet,
     ) -> Added {
-        let before = State {
-            sessions: sessions.sessions().clone(),
-            profiles: profiles.clone(),
-        };
+        let before = State::of(sessions, profiles.clone());
         let after = before.with(change);
-        let changed = match change {
-            ReachChange::Connect(ConnectChange::Session(session)) => Some(session.id),
-            ReachChange::Connect(ConnectChange::SessionProfile { session, .. }) => Some(*session),
-            _ => None,
-        };
+        let changed = change.session();
 
         let mut added = Added {
             uses: Self::added_to_profiles(change, &before, &after),
@@ -235,6 +240,121 @@ impl CredentialReach {
                 });
         }
         added
+    }
+
+    /// Whether the tags of the vault's entries may decide what `change` adds. Where they do not,
+    /// [`added`](Self::added) answers the same whatever they are, [`unknown`] included, so the
+    /// vault need not be read.
+    ///
+    /// [`unknown`]: TagCredentials::unknown
+    pub fn depends_on_tags(
+        change: &ReachChange<'_>,
+        sessions: &SessionSnapshot,
+        profiles: &ProtocolProfileSet,
+    ) -> bool {
+        if matches!(change, ReachChange::EntryTags(_)) {
+            return true;
+        }
+        let unknown = profiles
+            .clone()
+            .with_tag_credentials(TagCredentials::unknown());
+        let before = State::of(sessions, unknown);
+        let after = before.with(change);
+        let uses = |state: &State, session: &Session| -> Vec<CredentialUse> {
+            let found = state.uses_of(session).into_iter();
+            found.map(|found| found.used).collect()
+        };
+        after.sessions.values().any(|next| {
+            let previous = before.sessions.get(&next.id);
+            let waits = after.profiles.waits_for_tag_credentials(next)
+                || previous.is_some_and(|it| before.profiles.waits_for_tag_credentials(it));
+            // A session that stays as it is in all of this takes the same entry to the same
+            // places before and after, whichever entry its tags pick.
+            waits
+                && previous.is_none_or(|previous| {
+                    picks_differently(previous, next)
+                        || moves_the_login(&before, previous, &after, next)
+                        || uses(&before, previous) != uses(&after, next)
+                })
+        })
+    }
+
+    /// Why nobody can say what `change` adds: it touches a login that a protocol profile or
+    /// defaults file of a newer version decides, and those are not read. The text names the file.
+    /// `None` when the change leaves every such login and where it goes as they are.
+    pub fn unread(
+        change: &ReachChange<'_>,
+        sessions: &SessionSnapshot,
+        profiles: &ProtocolProfileSet,
+    ) -> Option<String> {
+        if !profiles.has_newer_files() {
+            return None;
+        }
+        let of_protocol = match change {
+            ReachChange::Connect(ConnectChange::Profile(profile))
+                if !profile.signs_in_like(profiles.profile(profile.id())) =>
+            {
+                Some(profile.protocol())
+            }
+            ReachChange::Connect(ConnectChange::Default { protocol, profile })
+                if profiles.default_id(*protocol) != *profile =>
+            {
+                Some(*protocol)
+            }
+            ReachChange::ProfileRemoved { profile, .. } => {
+                profiles.profile(*profile).map(ProfileLayer::protocol)
+            }
+            _ => None,
+        };
+        if let Some(reason) = of_protocol.and_then(|protocol| profiles.newer_file(protocol)) {
+            return Some(reason.to_owned());
+        }
+        let before = State::of(sessions, profiles.clone());
+        let after = before.with(change);
+        after.sessions.values().find_map(|next| {
+            let previous = before.sessions.get(&next.id);
+            let block = after.profiles.newer_version_block(next).or_else(|| {
+                previous.and_then(|previous| before.profiles.newer_version_block(previous))
+            })?;
+            let touched = if change.session() == Some(next.id) {
+                touches_the_login(&before, previous, &after, next)
+            } else {
+                previous.is_some_and(|previous| carries_elsewhere(&before, previous, &after, next))
+            };
+            touched.then(|| block.to_owned())
+        })
+    }
+
+    /// The first session (by id) whose own cleartext opt-in is on and stays on, and that `change`
+    /// makes connect to another host, port or protocol or through another hop.
+    pub fn moved_cleartext<'s>(
+        change: &ReachChange<'_>,
+        sessions: &'s SessionSnapshot,
+        profiles: &ProtocolProfileSet,
+    ) -> Option<&'s Session> {
+        let opted_in = |session: &Session| {
+            session
+                .protocol
+                .cleartext_overrides()
+                .and_then(|unit| unit.allow_cleartext_credential)
+                == Some(true)
+        };
+        let mut candidates: Vec<&'s Session> = sessions
+            .sessions()
+            .values()
+            .filter(|session| opted_in(session))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        candidates.sort_by_key(|session| session.id.0);
+        let before = State::of(sessions, profiles.clone());
+        let after = before.with(change);
+        candidates.into_iter().find(|previous| {
+            after.sessions.get(&previous.id).is_some_and(|next| {
+                opted_in(next) && before.address_of(previous) != after.address_of(next)
+            })
+        })
     }
 
     /// The uses the changed profile itself gains. A profile made the default reports every entry
@@ -302,6 +422,53 @@ fn moves_the_login(before: &State, previous: &Session, after: &State, next: &Ses
         .any(|next| !old.iter().any(|old| old.covers(next)))
 }
 
+/// Whether a write of the session `next` touches the login an unread file may give it: who signs
+/// in, or where to. A login the session sets itself is not such a one, unless the file may still
+/// decide the port, the way there or whether the server is checked.
+fn touches_the_login(
+    before: &State,
+    previous: Option<&Session>,
+    after: &State,
+    next: &Session,
+) -> bool {
+    let protocol = ProfileProtocol::of(&next.protocol);
+    if protocol == ProfileProtocol::LocalShell {
+        return false;
+    }
+    let login = |session: &Session| session.protocol.login_overrides().credential;
+    let rematched = match previous {
+        Some(previous) => {
+            previous.tags != next.tags
+                || previous.protocol_profile != next.protocol_profile
+                || ProfileProtocol::of(&previous.protocol) != protocol
+        }
+        None => !next.tags.is_empty() || next.protocol_profile.is_some(),
+    };
+    if login(next).is_some() && !rematched && !chooses_protection(protocol) {
+        return false;
+    }
+    rematched
+        || previous.is_none_or(|previous| {
+            login(previous) != login(next)
+                || before.address_of(previous) != after.address_of(next)
+                || moves_the_login(before, previous, after, next)
+        })
+}
+
+/// Whether a write of something else sends the unread login of a session elsewhere. A hop counts
+/// where the unread file may choose a connection the hop can read.
+fn carries_elsewhere(before: &State, previous: &Session, after: &State, next: &Session) -> bool {
+    moves_the_login(before, previous, after, next)
+        || (chooses_protection(ProfileProtocol::of(&next.protocol))
+            && before.address_of(previous) != after.address_of(next))
+}
+
+/// Whether the settings of a session of `protocol` decide if the server is checked before the
+/// login is sent ([`Protection`]).
+fn chooses_protection(protocol: ProfileProtocol) -> bool {
+    matches!(protocol, ProfileProtocol::Ftp | ProfileProtocol::Vnc)
+}
+
 /// The sessions and profiles on one side of a write.
 struct State {
     sessions: HashMap<SessionId, Session>,
@@ -309,6 +476,13 @@ struct State {
 }
 
 impl State {
+    fn of(sessions: &SessionSnapshot, profiles: ProtocolProfileSet) -> Self {
+        Self {
+            sessions: sessions.sessions().clone(),
+            profiles,
+        }
+    }
+
     /// This state with `change` applied.
     fn with(&self, change: &ReachChange<'_>) -> Self {
         let mut sessions = self.sessions.clone();
@@ -342,6 +516,19 @@ impl State {
             }
         }
         Self { sessions, profiles }
+    }
+
+    /// Where `session` connects, with the hop next to the server.
+    fn address_of(&self, session: &Session) -> Destination {
+        let effective = self.profiles.resolve(session);
+        Destination {
+            hop: self.hop(&effective).map(|(hop, _)| Box::new(hop)),
+            ..Destination::new(
+                Service::Server(effective.protocol),
+                effective.host.unwrap_or_default(),
+                effective.port().unwrap_or_default(),
+            )
+        }
     }
 
     /// Every use of `session`.

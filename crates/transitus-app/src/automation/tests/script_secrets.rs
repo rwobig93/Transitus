@@ -100,6 +100,55 @@ async fn an_attended_read_of_a_locked_vault_asks_for_the_unlock_and_reads_after_
     );
 }
 
+/// Saving a login needs the entry's allowed scripts, which only the unlocked vault can read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attended_run_is_asked_to_unlock() {
+    use transitus_script::api::CredentialAccess;
+    use transitus_vault::{EntryKind, VaultEntry};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let slot = vault_with(&dir.path().join("vault"), &[]);
+    let entry = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())));
+    slot.get()
+        .expect("vault")
+        .lock()
+        .expect("lock")
+        .put_entry(&entry)
+        .expect("entry");
+    lock(&slot);
+    let (hub, mut asked) = UnlockHub::new();
+    let store = dir.path().join("store");
+    let api =
+        Arc::new(api::Api::open(&store, LockedFields::default(), host(&slot, &hub)).expect("api"));
+    let save = |attended: bool| {
+        let origin = run_origin(attended)
+            .with_credential_access(CredentialAccess::limited([entry.id], false));
+        let request = api::Request::from_json(
+            "sessions.create",
+            serde_json::json!({ "name": "s", "protocol": {
+                "protocol": "Ssh", "host": "h", "credential": entry.id } }),
+        )
+        .expect("request");
+        let api = api.clone();
+        tokio::spawn(async move {
+            api.call_as(request, &origin, &api::CancelToken::new())
+                .await
+        })
+    };
+
+    let unattended = save(false).await.expect("task").expect_err("locked");
+    assert!(asked.try_recv().is_err(), "nobody is there to ask");
+    let saving = save(true);
+    asked.recv().await.expect("the dialog was asked for");
+    unlock(&slot);
+    hub.answer_at(true, Instant::now());
+
+    assert_eq!(unattended.kind, ErrorKind::Unavailable);
+    let saved = saving.await.expect("task").expect("saved after the unlock");
+    assert_eq!(saved["protocol"]["credential"], serde_json::json!(entry.id));
+    assert_eq!(api.store().sessions(None).expect("sessions").len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_skipped_unlock_leaves_the_read_unavailable() {
     let dir = tempfile::tempdir().expect("tempdir");

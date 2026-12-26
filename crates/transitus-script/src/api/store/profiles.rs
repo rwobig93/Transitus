@@ -11,6 +11,7 @@ use transitus_core::model::{
     RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, SftpProtocolProfile,
     SshConfigProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
+use transitus_core::profiles::protocol::credential_reach::ReachChange;
 use transitus_core::profiles::protocol::{ProtocolKind, ProtocolProfileValidator};
 use transitus_core::profiles::{
     ConnectChange, DefaultChange, DeleteError, NameProblem, ProfileKind as CoreKind, ProfileLayer,
@@ -19,7 +20,7 @@ use transitus_core::profiles::{
 use transitus_core::storage::StoredEntity;
 use uuid::Uuid;
 
-use super::{ApiStore, missing, valid_name, valid_tags};
+use super::{ApiStore, PendingWrite, Stored, missing, valid_name, valid_tags};
 use crate::api::error::{ApiError, ErrorKind};
 use crate::api::model::{Event, NewProfile, Profile, ProfileDeleted, ProfileKind, ProfileSummary};
 use crate::api::validators::ProfileValidators;
@@ -199,6 +200,79 @@ macro_rules! by_kind {
     };
 }
 
+/// A profile about to be created or replaced.
+pub(in crate::api) struct ProfileWrite {
+    profile: Profile,
+    /// Set for the protocol kinds, which can hold logins.
+    layer: Option<(ProfileLayer, Stored)>,
+}
+
+impl PendingWrite for ProfileWrite {
+    type Saved = Profile;
+
+    fn reach(&self) -> Option<(ReachChange<'_>, &Stored)> {
+        let (layer, stored) = self.layer.as_ref()?;
+        Some((ReachChange::Connect(ConnectChange::Profile(layer)), stored))
+    }
+
+    fn save(self, store: &ApiStore) -> Result<Profile, ApiError> {
+        by_kind!(self.profile.kind(), P => {
+            store.save_profile::<P>(ApiStore::of_kind(self.profile)?)
+        })
+    }
+}
+
+/// A profile about to be deleted.
+pub(in crate::api) struct ProfileRemoval {
+    kind: ProfileKind,
+    id: Uuid,
+    /// What its sessions use instead (`Some(None)`: the default).
+    reassign: Option<Option<Uuid>>,
+    /// Set for a protocol profile, unless sessions still use it and the delete is refused.
+    stored: Option<Stored>,
+}
+
+impl PendingWrite for ProfileRemoval {
+    type Saved = ProfileDeleted;
+
+    fn reach(&self) -> Option<(ReachChange<'_>, &Stored)> {
+        let change = ReachChange::ProfileRemoved {
+            profile: ProtocolProfileId(self.id),
+            reassign: self.reassign.flatten().map(ProtocolProfileId),
+        };
+        Some((change, self.stored.as_ref()?))
+    }
+
+    fn save(self, store: &ApiStore) -> Result<ProfileDeleted, ApiError> {
+        by_kind!(self.kind, P => store.remove::<P>(self.id, self.reassign))
+    }
+}
+
+/// A default profile about to be set or cleared.
+pub(in crate::api) struct DefaultWrite {
+    kind: ProfileKind,
+    id: Option<Uuid>,
+    /// Set for the protocol kinds.
+    stored: Option<(ProfileProtocol, Stored)>,
+}
+
+impl PendingWrite for DefaultWrite {
+    type Saved = ();
+
+    fn reach(&self) -> Option<(ReachChange<'_>, &Stored)> {
+        let (protocol, stored) = self.stored.as_ref()?;
+        let change = ConnectChange::Default {
+            protocol: *protocol,
+            profile: self.id.map(ProtocolProfileId),
+        };
+        Some((ReachChange::Connect(change), stored))
+    }
+
+    fn save(self, store: &ApiStore) -> Result<(), ApiError> {
+        by_kind!(self.kind, P => store.save_default::<P>(self.id))
+    }
+}
+
 impl ApiStore {
     /// The profiles of `kind` by id and name, the built-in ones included.
     pub fn profiles(&self, kind: ProfileKind) -> Result<Vec<ProfileSummary>, ApiError> {
@@ -226,22 +300,22 @@ impl ApiStore {
         Ok(summaries)
     }
 
-    /// Stores `profile` under a new id.
-    pub fn create_profile(
+    /// `profile` to store under a new id.
+    pub(in crate::api) fn new_profile(
         &self,
         kind: ProfileKind,
         profile: NewProfile,
-    ) -> Result<Profile, ApiError> {
+    ) -> Result<ProfileWrite, ApiError> {
         by_kind!(kind, P => self.write::<P>(Self::of_kind::<P>(profile.0)?.stamped(Uuid::new_v4())))
     }
 
-    /// Replaces profile `id` with `profile`.
-    pub fn update_profile(
+    /// Profile `id` to replace with `profile`.
+    pub(in crate::api) fn changed_profile(
         &self,
         kind: ProfileKind,
         id: Uuid,
         profile: Profile,
-    ) -> Result<Profile, ApiError> {
+    ) -> Result<ProfileWrite, ApiError> {
         by_kind!(kind, P => {
             let profile = Self::of_kind::<P>(profile)?;
             self.get::<P>(id)?;
@@ -249,27 +323,36 @@ impl ApiStore {
         })
     }
 
-    /// Deletes profile `id`. Sessions that use it are pointed at `replacement`, or at the
+    /// Profile `id` to delete. Sessions that use it are pointed at `replacement`, or at the
     /// default when `use_default` (for a kind without one of its own, at what they inherit);
     /// with neither, the delete is refused while any use it.
-    pub fn delete_profile(
+    pub(in crate::api) fn removed_profile(
         &self,
         kind: ProfileKind,
         id: Uuid,
         replacement: Option<Uuid>,
         use_default: bool,
-    ) -> Result<ProfileDeleted, ApiError> {
+    ) -> Result<ProfileRemoval, ApiError> {
         if replacement.is_some() && use_default {
             return Err(ApiError::invalid(
                 "name a replacement or use_default, not both",
             ));
         }
-        by_kind!(kind, P => self.remove::<P>(id, replacement, use_default))
+        let reassign = match (replacement, use_default) {
+            (Some(to), _) => Some(Some(to)),
+            (None, true) => Some(None),
+            (None, false) => None,
+        };
+        by_kind!(kind, P => self.removal::<P>(id, reassign))
     }
 
-    /// Makes profile `id` the default of `kind`; `None` leaves no default. Refused for a kind
+    /// Profile `id` to make the default of `kind`; `None` leaves no default. Refused for a kind
     /// whose default is a unit of the protocol default profiles.
-    pub fn set_default_profile(&self, kind: ProfileKind, id: Option<Uuid>) -> Result<(), ApiError> {
+    pub(in crate::api) fn changed_default(
+        &self,
+        kind: ProfileKind,
+        id: Option<Uuid>,
+    ) -> Result<DefaultWrite, ApiError> {
         by_kind!(kind, P => self.default_to::<P>(id))
     }
 
@@ -337,8 +420,8 @@ impl ApiStore {
         Ok(loaded.wrap())
     }
 
-    /// Saves `profile` as the store's save-time checks allow.
-    fn write<P: ApiProfile>(&self, mut profile: P) -> Result<Profile, ApiError> {
+    /// `profile` as it would be saved, held to the checks the store does not make itself.
+    fn write<P: ApiProfile>(&self, mut profile: P) -> Result<ProfileWrite, ApiError> {
         let profiles = self.open_profiles::<P>()?;
         read_only(profiles.store.read_only_reason(profile.id()))?;
         let name = valid_name(profile.name().to_owned())?;
@@ -353,10 +436,22 @@ impl ApiStore {
         {
             *tags = valid_tags(std::mem::take(tags))?;
         }
-        if let Some(layer) = profile.layer() {
-            self.check_protocol_profile(&layer)?;
-        }
-        profiles
+        let layer = match profile.layer() {
+            Some(layer) => {
+                let stored = self.check_protocol_profile(&layer)?;
+                Some((layer, stored))
+            }
+            None => None,
+        };
+        Ok(ProfileWrite {
+            profile: profile.wrap(),
+            layer,
+        })
+    }
+
+    /// Saves `profile` as the store's save-time checks allow.
+    fn save_profile<P: ApiProfile>(&self, profile: P) -> Result<Profile, ApiError> {
+        self.open_profiles::<P>()?
             .store
             .save_validated(&profile, P::validator(&self.validators))
             .map_err(save_error)?;
@@ -367,30 +462,44 @@ impl ApiStore {
         Ok(profile.wrap())
     }
 
-    fn remove<P: ApiProfile>(
+    fn removal<P: ApiProfile>(
         &self,
         id: Uuid,
-        replacement: Option<Uuid>,
-        use_default: bool,
-    ) -> Result<ProfileDeleted, ApiError> {
-        let mut profiles = self.open_profiles::<P>()?;
+        reassign: Option<Option<Uuid>>,
+    ) -> Result<ProfileRemoval, ApiError> {
+        let profiles = self.open_profiles::<P>()?;
         let profile_id = P::id_from_uuid(id);
         profiles
             .store
             .load(profile_id)
             .map_err(|err| missing(err, "profile", id))?;
         read_only(profiles.store.read_only_reason(profile_id))?;
-        let reassign = match (replacement, use_default) {
-            (Some(to), _) => Some(Some(P::id_from_uuid(to))),
-            (None, true) => Some(None),
-            (None, false) => None,
-        };
-        if let (Some(_), Some(to)) = (P::protocol(), reassign) {
+        let mut stored = None;
+        if P::protocol().is_some() {
             let users = profiles.store.referrers(profile_id).map_err(delete_error)?;
-            self.check_reassignment(&users, to.map(P::id_uuid))?;
+            let now = self.stored();
+            if let Some(to) = reassign {
+                self.check_reassignment(&now, &users, to)?;
+            }
+            stored = (reassign.is_some() || users.is_empty()).then_some(now);
         }
-        let outcome = profiles
-            .delete(profile_id, reassign)
+        Ok(ProfileRemoval {
+            kind: P::KIND,
+            id,
+            reassign,
+            stored,
+        })
+    }
+
+    fn remove<P: ApiProfile>(
+        &self,
+        id: Uuid,
+        reassign: Option<Option<Uuid>>,
+    ) -> Result<ProfileDeleted, ApiError> {
+        let reassign = reassign.map(|to| to.map(P::id_from_uuid));
+        let outcome = self
+            .open_profiles::<P>()?
+            .delete(P::id_from_uuid(id), reassign)
             .map_err(delete_error)?;
         self.announce(Event::ProfileChanged { kind: P::KIND, id });
         match outcome.default {
@@ -416,45 +525,62 @@ impl ApiStore {
     /// Refuses pointing the sessions `users` at protocol profile `to` (the default profile of
     /// their protocol when `None`) when that turns on a locked feature for one of them or makes
     /// one connect through itself.
-    fn check_reassignment(&self, users: &[Referrer], to: Option<Uuid>) -> Result<(), ApiError> {
-        let profiles = self.profile_set();
+    fn check_reassignment(
+        &self,
+        stored: &Stored,
+        users: &[Referrer],
+        to: Option<Uuid>,
+    ) -> Result<(), ApiError> {
         for user in users {
             let previous = self.load_session(user.id)?;
             let mut next = previous.clone();
             next.protocol_profile = to.map(ProtocolProfileId);
-            self.policy.check(&profiles, Some(&previous), &next)?;
-            self.check_connect_through(&profiles, ConnectChange::Session(&next))?;
+            self.policy
+                .check(&stored.profiles, Some(&previous), &next)?;
+            Self::check_connect_through(stored, ConnectChange::Session(&next))?;
         }
         Ok(())
     }
 
     /// Refuses making `profile` the default of `protocol` while it turns on a locked feature or
-    /// would make a session connect through itself.
+    /// would make a session connect through itself; returns what it was checked against.
     fn check_default(
         &self,
         protocol: ProfileProtocol,
         profile: Option<ProtocolProfileId>,
-    ) -> Result<(), ApiError> {
-        let profiles = self.profile_set();
-        if let Some(layer) = profile.and_then(|id| profiles.profile(id)) {
+    ) -> Result<Stored, ApiError> {
+        let stored = self.stored();
+        if let Some(layer) = profile.and_then(|id| stored.profiles.profile(id)) {
             self.policy.profiles().check(None, layer)?;
         }
-        self.check_connect_through(&profiles, ConnectChange::Default { protocol, profile })
+        Self::check_connect_through(&stored, ConnectChange::Default { protocol, profile })?;
+        Ok(stored)
     }
 
-    fn default_to<P: ApiProfile>(&self, id: Option<Uuid>) -> Result<(), ApiError> {
+    fn default_to<P: ApiProfile>(&self, id: Option<Uuid>) -> Result<DefaultWrite, ApiError> {
         Self::keeps_default::<P>()?;
-        let mut profiles = self.open_profiles::<P>()?;
         if let Some(id) = id {
-            profiles
+            self.open_profiles::<P>()?
                 .store
                 .load(P::id_from_uuid(id))
                 .map_err(|err| missing(err, "profile", id))?;
         }
-        if let Some(protocol) = P::protocol() {
-            self.check_default(protocol, id.map(ProtocolProfileId))?;
-        }
-        profiles
+        let stored = match P::protocol() {
+            Some(protocol) => {
+                let stored = self.check_default(protocol, id.map(ProtocolProfileId))?;
+                Some((protocol, stored))
+            }
+            None => None,
+        };
+        Ok(DefaultWrite {
+            kind: P::KIND,
+            id,
+            stored,
+        })
+    }
+
+    fn save_default<P: ApiProfile>(&self, id: Option<Uuid>) -> Result<(), ApiError> {
+        self.open_profiles::<P>()?
             .set_default(id.map(P::id_from_uuid))
             .map_err(|err| ApiError::new(ErrorKind::Storage, err.0))?;
         self.announce(Event::ProfileDefaultChanged { kind: P::KIND });

@@ -486,6 +486,32 @@ fn a_headless_run_has_no_tabs_and_no_vault() {
 }
 
 #[test]
+fn a_headless_run_saves_tagged_sessions_in_a_folder_without_a_vault() {
+    let lab = Lab::new();
+    let script = lab.script(
+        "tagged.lua",
+        r#"
+        -- transitus:capabilities
+        -- api = ["sessions:read", "sessions:write"]
+        local session = transitus.sessions.create{
+          name = "web", tags = { "lab" }, protocol = { protocol = "Ssh", host = "web.example" },
+        }
+        session.protocol.host = "web2.example"
+        session.tags = { "prod" }
+        transitus.sessions.update{ session = session }
+        "#,
+    );
+    let data = lab.data().to_string_lossy().into_owned();
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy(), "--data-dir", &data]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    let saved = lab.store().store().sessions(None).expect("sessions");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].tags, ["prod"]);
+}
+
+#[test]
 fn with_nothing_serving_the_endpoint_the_run_is_headless() {
     let mut lab = Lab::new();
     lab.endpoint = Some(test_endpoint(lab.dir.path()));

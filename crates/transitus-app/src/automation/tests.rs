@@ -1140,6 +1140,17 @@ fn ssh_request(name: &str, folder: FolderId) -> api::CreateSessionRequest {
     }
 }
 
+async fn create_through(api: &api::Api, request: api::CreateSessionRequest) -> SessionId {
+    let created = api
+        .call(
+            api::Request::CreateSession(request),
+            &api::CancelToken::new(),
+        )
+        .await
+        .expect("session");
+    serde_json::from_value(created["id"].clone()).expect("id")
+}
+
 #[tokio::test]
 async fn api_writes_are_published_once_and_another_process_writes_are_published_too() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1163,20 +1174,16 @@ async fn api_writes_are_published_once_and_another_process_writes_are_published_
         .store()
         .create_folder("Lab".into(), None)
         .expect("folder");
-    let created = api
-        .store()
-        .create_session(ssh_request("api", folder.id))
-        .expect("session");
+    let created = create_through(&api, ssh_request("api", folder.id)).await;
     // Another process has a store (and an event stream) of its own.
-    let outside = api::ApiStore::open(
+    let (outside_events, _) = mpsc::unbounded_channel();
+    let outside = api::Api::open(
         dir.path(),
-        api::SessionPolicy::new(LockedFields::default()),
-        api::Events::new(),
+        LockedFields::default(),
+        Arc::new(GuiHost::new(outside_events, VaultSlot::default())),
     )
-    .expect("outside store");
-    let scripted = outside
-        .create_session(ssh_request("outside", folder.id))
-        .expect("outside session");
+    .expect("outside api");
+    let scripted = create_through(&outside, ssh_request("outside", folder.id)).await;
     // The tree reports the outside session after a tick; the ticks around it are also when the
     // API's own writes could be wrongly repeated.
     pump_tree(&mut tree, &automation, || false);
@@ -1189,12 +1196,8 @@ async fn api_writes_are_published_once_and_another_process_writes_are_published_
         seen,
         [
             api::Event::FolderCreated { folder: folder.id },
-            api::Event::SessionCreated {
-                session: created.id
-            },
-            api::Event::SessionCreated {
-                session: scripted.id
-            },
+            api::Event::SessionCreated { session: created },
+            api::Event::SessionCreated { session: scripted },
         ],
         "each change once: the API's own from the API, the outside one from the tree"
     );

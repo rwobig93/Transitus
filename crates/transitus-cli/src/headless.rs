@@ -223,7 +223,7 @@ impl HeadlessHost {
     /// The tagged entries a session's unset credential resolves by, as the window reads them:
     /// none without a vault, unknown when the vault cannot be unlocked or read.
     fn tag_credentials(&self) -> TagCredentials {
-        let Ok(vault) = self.vault() else {
+        let Some(vault) = self.vault().ok().filter(|vault| !vault.is_missing()) else {
             return TagCredentials::none();
         };
         vault
@@ -328,6 +328,24 @@ impl Host for HeadlessHost {
             None => labels.into_iter().map(VaultMatch::unavailable).collect(),
         };
         Box::pin(async move { Ok(matches) })
+    }
+
+    /// Reads the allowed scripts with the unattended key; never asks for an unlock.
+    fn check_vault_entries(
+        &self,
+        origin: CallOrigin,
+        ids: Vec<CredentialRef>,
+    ) -> HostFuture<'_, ()> {
+        let checked = self.vault().and_then(|vault| {
+            vault
+                .with_unlocked(|unlocked| {
+                    ids.iter().try_for_each(|id| {
+                        EntryScripts::check(origin.script(), unlocked.allowed_scripts(*id))
+                    })
+                })
+                .map_err(|reason| Self::unavailable(&reason))?
+        });
+        Box::pin(async move { checked })
     }
 
     /// Writes with the unattended key; the unlock it may need is audited like every unattended
@@ -761,6 +779,80 @@ mod tests {
         (HeadlessHost::with_vault(Arc::new(unattended)), id, dir)
     }
 
+    /// Creates a session with the login `id` over `host`, as a run of `script` that may assign
+    /// any entry.
+    fn save_login(
+        host: HeadlessHost,
+        id: CredentialRef,
+        script: &str,
+    ) -> Result<serde_json::Value, ApiError> {
+        use transitus_script::api::{CancelToken, CredentialAccess, Request};
+
+        let store = tempfile::tempdir().expect("tempdir");
+        let api = Api::open(
+            store.path(),
+            transitus_core::settings::LockedFields::default(),
+            Arc::new(host),
+        )
+        .expect("api");
+        let origin = CallOrigin::new("job.lua", true)
+            .with_script(Some(ScriptIdentity::parse(script).expect("identity")))
+            .with_credential_access(CredentialAccess::limited([], true));
+        let request = Request::from_json(
+            "sessions.create",
+            serde_json::json!({ "name": "s", "protocol": {
+                "protocol": "Ssh", "host": "h", "credential": id } }),
+        )
+        .expect("request");
+        let saved = crate::runtime().expect("runtime").block_on(api.call_as(
+            request,
+            &origin,
+            &CancelToken::new(),
+        ));
+        let stored = api.store().sessions(None).expect("sessions").len();
+        assert_eq!(stored, usize::from(saved.is_ok()));
+        saved
+    }
+
+    #[test]
+    fn headless_without_unattended_unlock_is_unavailable() {
+        use transitus_vault::{MasterPasswordKek, Vault, VaultEntry};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kek = MasterPasswordKek::for_tests(Secret::new("master".to_owned())).expect("kek");
+        let mut vault = Vault::create(dir.path(), &kek).expect("create");
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new("s3cret".to_owned())));
+        vault.put_entry(&entry).expect("put");
+        vault.lock();
+        let unattended = UnattendedVault::new(
+            dir.path().to_owned(),
+            Arc::new(Provisioned(OneEntry::default())),
+        );
+        let host = HeadlessHost::with_vault(Arc::new(unattended));
+
+        let err = save_login(host, entry.id, "network/sync.lua").expect_err("locked");
+
+        assert_eq!(err.kind, ErrorKind::Unavailable, "{err}");
+    }
+
+    #[test]
+    fn a_headless_run_saves_a_login_only_for_a_script_on_the_entrys_allowed_list() {
+        for (script, saves) in [("network/sync.lua", true), ("network/other.lua", false)] {
+            let listed = ScriptIdentity::parse("network/sync.lua").expect("identity");
+            let (host, id, _dir) = host_with_allowed(&[listed]);
+
+            let saved = save_login(host, id, script);
+
+            match saved {
+                Ok(_) => assert!(saves, "{script}"),
+                Err(err) => {
+                    assert!(!saves, "{script}: {err}");
+                    assert_eq!(err.kind, ErrorKind::PermissionDenied);
+                }
+            }
+        }
+    }
+
     fn password_for(
         host: &HeadlessHost,
         id: CredentialRef,
@@ -843,5 +935,21 @@ mod tests {
             .block_on(HeadlessHost::default().vault_tag_credentials())
             .expect("tags");
         assert!(without.is_known() && without.iter().next().is_none());
+    }
+
+    #[test]
+    fn a_folder_without_a_vault_has_no_tag_credentials_and_a_vault_that_cannot_be_opened_unknown_ones()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tags = || {
+            let vault = UnattendedVault::new(dir.path().to_owned(), Arc::new(NoUnlock));
+            HeadlessHost::with_vault(Arc::new(vault)).tag_credentials()
+        };
+
+        assert_eq!(tags(), TagCredentials::none());
+        for broken in ["not a vault file", "schema_version = 99\n"] {
+            std::fs::write(dir.path().join(transitus_vault::VAULT_FILE), broken).expect("write");
+            assert_eq!(tags(), TagCredentials::unknown(), "{broken}");
+        }
     }
 }

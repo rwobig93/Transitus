@@ -388,6 +388,23 @@ impl ProfileLayer {
         &self.name
     }
 
+    /// Whether the profile differs from the stored `previous` (from an empty one when it is new)
+    /// only in what has no part in who signs in where: its name, terminal, typography, keepalive
+    /// or tab title.
+    pub(super) fn signs_in_like(&self, previous: Option<&Self>) -> bool {
+        let part = |profile: &Self| {
+            let layer = Layer {
+                terminal: TerminalOverrides::default(),
+                typography: TypographyOverrides::default(),
+                keepalive: KeepaliveOverrides::default(),
+                tab_title: TabTitleOverrides::default(),
+                ..profile.layer.clone()
+            };
+            (profile.tags.clone(), layer)
+        };
+        part(self) == previous.map(part).unwrap_or_default()
+    }
+
     /// The session tags the profile is applied by.
     pub fn tags(&self) -> &[String] {
         &self.tags
@@ -860,6 +877,16 @@ struct NewerFiles {
     defaults: Option<String>,
 }
 
+impl NewerFiles {
+    /// The text of one profile of `protocol`, if there is any.
+    fn profile_of(&self, protocol: ProfileProtocol) -> Option<&str> {
+        self.profiles
+            .values()
+            .find(|(of, _)| *of == protocol)
+            .map(|(_, reason)| reason.as_str())
+    }
+}
+
 /// The protocol profiles, the default of each protocol and the policy baseline: everything a
 /// session's effective settings are resolved from.
 #[derive(Clone, Debug)]
@@ -998,9 +1025,8 @@ impl ProtocolProfileSet {
         self.newer_default_block(protocol).or_else(|| {
             // The tags of an unread profile are unknown, so it may be one of this session's.
             (!session.tags.is_empty())
-                .then(|| self.newer.profiles.values().find(|(of, _)| *of == protocol))
+                .then(|| self.newer.profile_of(protocol))
                 .flatten()
-                .map(|(_, reason)| reason.as_str())
         })
     }
 
@@ -1012,6 +1038,20 @@ impl ProtocolProfileSet {
             let (_, reason) = self.newer.profiles.get(&id)?;
             Some(reason)
         })
+    }
+
+    /// Whether a profile or the defaults file was left out because a newer version wrote it.
+    pub(super) fn has_newer_files(&self) -> bool {
+        self.newer.defaults.is_some() || !self.newer.profiles.is_empty()
+    }
+
+    /// Why what is read of `protocol` may not be all there is: the defaults file or a profile of
+    /// the protocol was written by a newer version.
+    pub(super) fn newer_file(&self, protocol: ProfileProtocol) -> Option<&str> {
+        self.newer
+            .defaults
+            .as_deref()
+            .or_else(|| self.newer.profile_of(protocol))
     }
 
     /// `profile` as it is about to be saved.

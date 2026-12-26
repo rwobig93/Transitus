@@ -680,6 +680,128 @@ class SyncCases(test_client.ServerTestCase):
 			{"Berlin/Firewall/edge-fw1", "Munich/Access Switch/lab-sw1", "Berlin/Floor 1/Access Switch/spare-sw1", "Munich/Cage B/Access Switch/lab-sw2"},
 		)
 
+	def names(self, lines: list[str], start: str, part: str = "") -> list[str]:
+		"""The names of the sessions on the lines that start with `start` and hold `part`."""
+		return sorted(line.split(": ")[0].rsplit("/", 1)[-1] for line in lines if line.startswith(start) and part in line)
+
+	def output(self, process: "subprocess.CompletedProcess[str]") -> list[str]:
+		self.assertEqual((process.returncode, process.stderr), (0, ""), process.stdout)
+		return process.stdout.splitlines()
+
+	def test_a_new_session_refused_for_its_login_is_created_without_it(self) -> None:
+		lines = self.sync(self.serve(), "protocol_rules=Vnc: name => core-sw1")
+
+		self.assertEqual(self.names(lines, "create ", "without its login: "), ["core-sw1"])
+		self.assertEqual(set(self.view()), set(self.tree()))
+		credentials = {path: credential for path, (_, _, credential) in self.view().items()}
+		self.assertIsNone(credentials[self.CORE[0]])
+		self.assertEqual(credentials[self.CORE[1]], NETOPS_RO)
+		self.assertEqual(lines[-1], "done: 6 created, 0 updated, 0 deleted, 0 conflicts, 1 without a login")
+
+	def test_a_login_that_is_still_refused_is_not_reported_as_a_change(self) -> None:
+		server = self.serve()
+		self.sync(server, "protocol_rules=Vnc: name => core-sw1")
+		before = self.sessions()
+
+		lines = self.sync(server, "protocol_rules=Vnc: name => core-sw1")
+
+		self.assertEqual(self.names(lines, "skip ", "vault"), ["core-sw1"])
+		self.assertEqual(self.names(lines, "update "), [])
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts, 1 refused")
+		self.assertEqual(self.sessions(), before)
+
+	def test_a_session_made_without_its_login_gets_it_once_that_is_allowed(self) -> None:
+		server = self.serve()
+		self.sync(server, "protocol_rules=Vnc: name => core-sw1")
+
+		lines = self.sync(server, "protocol_rules=Ssh: name => core-sw1")
+
+		self.assertIn(f"update {self.CORE[0]}: protocol, credential", lines)
+		self.assertEqual(self.view(), self.tree())
+		self.assertEqual(self.sync(server)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_refused_update_skips_the_session_whole_and_keeps_its_address(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		session = self.sessions()[self.CORE[0]]
+		self.amend(session, protocol={**session["protocol"], "host": "192.0.2.9"})
+		before = self.sessions()
+
+		lines = self.sync(server, "protocol_rules=Vnc: name => core-sw1")
+
+		self.assertEqual(self.names(lines, "skip ", "vault"), ["core-sw1"])
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts, 1 refused")
+		self.assertEqual(self.sessions(), before)
+
+	def test_a_refused_update_of_a_session_without_a_login_is_made_without_it(self) -> None:
+		server = self.serve()
+		rules = "protocol_rules=Vnc: name => core-sw1"
+		self.sync(server, rules)
+		session = self.sessions()[self.CORE[0]]
+		ownership = [tag for tag in session["tags"] if tag.startswith("inventory:")]
+		self.amend(session, description="by hand", tags=ownership, protocol={**session["protocol"], "host": "192.0.2.9"})
+
+		lines = self.sync(server, rules)
+
+		self.assertEqual(self.names(lines, "update ", "without its login: "), ["core-sw1"])
+		self.assertEqual(self.view(), {**self.tree(), self.CORE[0]: (*self.tree()[self.CORE[0]][:2], None)})
+		self.assertEqual(set(self.sessions()[self.CORE[0]]["tags"]), self.tags_of(1))
+		self.assertEqual(lines[-1], "done: 0 created, 1 updated, 0 deleted, 0 conflicts, 1 without a login")
+
+	def test_a_refused_move_of_a_session_without_a_login_is_made_without_it(self) -> None:
+		server = self.serve()
+		rules = "protocol_rules=Vnc: name => core-sw1"
+		self.sync(server, rules)
+
+		lines = self.sync(server, rules, "root=Inventory")
+
+		self.assertEqual(self.names(lines, "move ", "without its login: "), ["core-sw1"])
+		self.assertEqual(set(self.view()), {f"Inventory/{path}" for path in self.tree()})
+		self.assertIsNone(self.view()[f"Inventory/{self.CORE[0]}"][2])
+		self.assertTrue(lines[-1].endswith(" 0 conflicts, 1 without a login"), lines[-1])
+
+	def test_a_session_with_a_login_of_its_own_keeps_its_address_when_another_is_refused(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		session = self.sessions()[self.CORE[0]]
+		self.amend(session, protocol={**session["protocol"], "host": "192.0.2.9", "credential": "00000000-0000-0000-0000-00006f776e00"})
+		before = self.sessions()
+
+		lines = self.sync(server, "protocol_rules=Vnc: name => core-sw1")
+
+		self.assertEqual(self.names(lines, "skip ", "vault"), ["core-sw1"])
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts, 1 refused")
+		self.assertEqual(self.sessions(), before)
+
+	def test_a_refused_move_keeps_the_old_folders_and_leaves_no_new_ones(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		session = self.sessions()["Berlin/Firewall/edge-fw1"]
+		self.amend(session, protocol={**session["protocol"], "credential": NETOPS_RO})
+
+		lines = self.sync(server, "protocol_rules=Vnc: name => edge-fw1", "root=Inventory")
+
+		self.assertEqual(self.names(lines, "skip ", "vault"), ["edge-fw1"])
+		self.assertIn("Berlin/Firewall/edge-fw1", self.sessions())
+		self.assertIn("Inventory/Berlin", self.folders())
+		self.assertNotIn("Inventory/Berlin/Firewall", self.folders())
+		self.assertTrue(lines[-1].startswith("done: 0 created, 5 updated, "), lines[-1])
+
+	def test_a_locked_vault_creates_the_sessions_without_their_login(self) -> None:
+		with tempfile.TemporaryDirectory() as directory:
+			token = Path(directory) / "token"
+			token.write_text(NETBOX_TOKEN if self.product is NETBOX else NAUTOBOT_TOKEN, encoding="utf-8")
+			server = self.serve()
+			arguments = ("apply=true", f"auth_file={token}")
+
+			first = self.output(self.run_script(server, *arguments, token_key="locked_netbox_sync_token", endpoint_key="locked_endpoint"))
+			second = self.output(self.run_script(server, *arguments, token_key="locked_netbox_sync_token", endpoint_key="locked_endpoint"))
+
+		self.assertEqual(self.names(first, "create ", "without its login: "), ["core-sw1", "core-sw2"])
+		self.assertEqual(first[-1], "done: 6 created, 0 updated, 0 deleted, 0 conflicts, 2 without a login")
+		self.assertEqual(self.names(second, "skip ", "vault"), ["core-sw1", "core-sw2"])
+		self.assertEqual(second[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts, 2 refused")
+
 	def test_an_assigned_credential_is_kept_when_the_label_no_longer_resolves(self) -> None:
 		server = self.serve()
 		self.sync(server)
@@ -841,11 +963,11 @@ class SyncCases(test_client.ServerTestCase):
 		self.sync(server, "protocol_rules=Rdp: tag => lab")
 		before = self.ids()
 
-		lines = self.sync(server, "protocol_rules=Vnc: role => Core Switch")
+		lines = self.sync(server, "protocol_rules=Telnet: role => Core Switch")
 
 		self.assertEqual(self.ids(), before)
 		self.assertEqual(len(self.sessions()), 6)
-		expected = {"Berlin/Floor 1/Room 101/Core Switch/core-sw1": ("Vnc", None), "Berlin/Floor 1/Room 101/Core Switch/core-sw2": ("Vnc", None)}
+		expected = {"Berlin/Floor 1/Room 101/Core Switch/core-sw1": ("Telnet", None), "Berlin/Floor 1/Room 101/Core Switch/core-sw2": ("Telnet", None)}
 		self.assertEqual(self.protocols(), {path: expected.get(path, ("Ssh", 22)) for path in self.tree()})
 		self.assertIn("update Berlin/Floor 1/Room 101/Core Switch/core-sw1: protocol", lines)
 		self.assertIn("update Munich/Access Switch/lab-sw1: protocol", lines)
@@ -1051,6 +1173,97 @@ class ProgressReporterTests(unittest.TestCase):
 			report(1.0, "b")
 
 			self.assertEqual(len(progress.sent), 2, script)
+
+
+class RefusedSessionTests(unittest.TestCase):
+	"""Which refused changes both scripts repeat without the login, driven with a fake client."""
+
+	SCRIPTS = ("inventory_netbox.py", "inventory_nautobot.py")
+
+	class Sessions:
+		"""Refuses every save that carries a credential, or every save when `always` is set."""
+
+		def __init__(self, kind: str = "permission_denied", message: str = "refused", always: bool = False) -> None:
+			self.refusal = (kind, message)
+			self.always = always
+			self.saved: list[dict[str, Any]] = []
+
+		def create(self, **request: Any) -> None:
+			self.save(request["protocol"])
+
+		def update(self, session: dict[str, Any]) -> None:
+			self.save(session["protocol"])
+
+		def save(self, protocol: dict[str, Any]) -> None:
+			self.saved.append(protocol)
+			if self.always or "credential" in protocol:
+				kind, message = self.refusal
+				raise transitus.RpcError(-32000, message, kind)
+
+	class Folders:
+		def __init__(self) -> None:
+			self.existing: list[str] = []
+
+		def create(self, name: str, parent: str | None) -> dict[str, Any]:
+			self.existing.append(name)
+			return {"id": name, "name": name, "parent": parent}
+
+		def delete(self, id: str) -> None:
+			# Only the folder created last can be empty
+			assert self.existing.pop() == id
+
+	class Fake:
+		def __init__(self, sessions: "RefusedSessionTests.Sessions") -> None:
+			self.sessions = sessions
+			self.folders = RefusedSessionTests.Folders()
+
+	def attempt(self, script: str, fake: "RefusedSessionTests.Fake", action: str, detail: str = "", path: tuple[str, ...] = ()) -> tuple[Any, str | None]:
+		"""Attempts `action` for a device whose login the server names; an update or move is of a stored session without one."""
+		module = ProtocolRulesTests.module(script)
+		device = module.Device(id="1", name="sw1", path=path, host="10.0.0.1", description=None, label="netops-ro", credential=NETOPS_RO)
+		session = None if action == "create" else {"id": "s1", "name": "sw1", "tags": [], "protocol": {"protocol": "Ssh", "host": "192.0.2.9"}}
+		applier = module.Applier(fake, module.Settings(url="https://inventory.example"), module.FolderIndex([]))
+		return applier.attempt(module.Change(action, "sw1", detail, device, session, path=path))
+
+	def test_a_refused_login_is_left_off(self) -> None:
+		for script in self.SCRIPTS:
+			for action, detail in (("create", ""), ("update", "host, credential"), ("move", "")):
+				for kind in ("permission_denied", "unavailable"):
+					fake = self.Fake(self.Sessions(kind))
+
+					change, reason = self.attempt(script, fake, action, detail)
+
+					case = f"{script}: {action} {kind}"
+					self.assertEqual((reason, change.without_login, change.detail), (None, True, "without its login: refused"), case)
+					self.assertEqual(["credential" in protocol for protocol in fake.sessions.saved], [True, False], case)
+
+	def test_a_change_of_the_login_alone_is_not_repeated(self) -> None:
+		for script in self.SCRIPTS:
+			fake = self.Fake(self.Sessions())
+
+			change, reason = self.attempt(script, fake, "update", "credential")
+
+			self.assertEqual((reason, change.without_login, len(fake.sessions.saved)), ("refused", False, 1), script)
+
+	def test_a_change_refused_without_the_login_too_is_skipped_and_leaves_no_new_folder(self) -> None:
+		for script in self.SCRIPTS:
+			for action in ("create", "move"):
+				fake = self.Fake(self.Sessions(always=True))
+
+				_, reason = self.attempt(script, fake, action, path=("Berlin", "Firewall"))
+
+				self.assertEqual((reason, len(fake.sessions.saved), fake.folders.existing), ("refused", 2, []), f"{script}: {action}")
+
+	def test_a_missing_scope_ends_the_run(self) -> None:
+		for script in self.SCRIPTS:
+			for action, detail in (("create", ""), ("update", "host, credential")):
+				fake = self.Fake(self.Sessions(message="It needs the scope `credentials:assign`"))
+
+				# The class is that of the module attempt loads, so it is matched by name
+				with self.assertRaisesRegex(Exception, "credentials:assign") as raised:
+					self.attempt(script, fake, action, detail)
+
+				self.assertEqual((type(raised.exception).__name__, len(fake.sessions.saved)), ("InventoryError", 1), f"{script}: {action}")
 
 
 class PlainHttpTests(unittest.TestCase):
@@ -1264,7 +1477,7 @@ class ManifestTests(unittest.TestCase):
 			parameters = self.block(script, "transitus:parameters")["parameter"]
 			by_name = {parameter["name"]: parameter for parameter in parameters}
 
-			self.assertEqual(manifest, {"api": ["sessions:read", "sessions:write", "vault:list", "secrets:read"], "secrets": [secret]}, script)
+			self.assertEqual(manifest, {"api": ["sessions:read", "sessions:write", "vault:list", "credentials:assign", "secrets:read"], "secrets": [secret]}, script)
 			self.assertEqual(by_name["auth_name"]["default"], secret, script)
 			self.assertEqual(by_name["url"]["required"], True, script)
 			self.assertEqual(by_name["apply"]["default"], False, script)

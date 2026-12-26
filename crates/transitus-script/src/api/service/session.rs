@@ -15,6 +15,7 @@ impl Api {
         cancel: &CancelToken,
     ) -> Result<Value, ApiError> {
         let host = self.host.as_ref();
+        let method = request.method();
         match request {
             Request::ListSessions(p) => to_json(self.store.sessions(p.folder)?),
             Request::GetSession(p) => to_json(self.store.session(p.id)?),
@@ -22,11 +23,22 @@ impl Api {
                 let tagged = host.vault_tag_credentials().await?;
                 to_json(self.store.effective_session(p.id, tagged)?)
             }
-            Request::CreateSession(p) => to_json(self.store.create_session(p)?),
-            Request::UpdateSession(p) => {
-                to_json(self.store.update_session(p.session, origin.attended())?)
+            Request::CreateSession(p) => {
+                self.save(method, origin, cancel, || self.store.new_session(p.clone()))
+                    .await
             }
-            Request::MoveSession(p) => to_json(self.store.move_session(p.id, p.folder)?),
+            Request::UpdateSession(p) => {
+                self.save(method, origin, cancel, || {
+                    self.store
+                        .changed_session(p.session.clone(), origin.attended())
+                })
+                .await
+            }
+            Request::MoveSession(p) => {
+                // It saves the whole session as loaded, which must not undo a checked write.
+                let _saving = self.saving_turn(cancel).await?;
+                to_json(self.store.move_session(p.id, p.folder)?)
+            }
             Request::DeleteSession(p) => to_json(self.store.delete_session(p.id)?),
             Request::Connect(p) => {
                 self.store.connectable(p.id)?;

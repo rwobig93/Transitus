@@ -24,6 +24,8 @@ regex-automata = "0.4.18"
 regex-syntax = "0.8.11"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
+# Reports a session log writer that did not finish (src/session_log.rs).
+tracing = "0.1.44"
 toml = "1.1.6"
 # Session logging: UTC calendar fields only. Already in Cargo.lock (via tracing-appender);
 # 0.3.55 confirmed latest on crates.io 2026-09-28.

@@ -98,24 +98,40 @@
 //!
 //! # Threading, flushing and teardown
 //!
-//! [`crate::parser::TextSink::text`] runs synchronously inside `feed` and
-//! must not block, so output goes through a 32 KiB [`BufWriter`]. The buffer
-//! is flushed when full, at rotation, on [`SessionLogger::flush`] (call it
-//! when the pump goes idle) and on close. A crash can lose the unflushed
-//! tail. A full buffer means one `write` syscall on the calling thread, which
-//! is the only time I/O happens inside `feed`.
+//! [`SessionLogger::start`] opens the first segment on the calling thread, so
+//! its errors are returned from there. After that all file I/O happens on one
+//! writer thread per logger: [`SessionLogger::log_raw`], the text sink and
+//! [`SessionLogger::begin_connection`] read the clock and queue, so timestamps
+//! and the day rollover use the time the output arrived. The queue is written
+//! in order, one entry per write, and the file is flushed each time the queue
+//! runs empty; a crash loses at most what is still queued.
 //!
-//! [`SessionLogger::close`] (also run on drop) flushes and closes the file
-//! handle even while a [`SessionLogger::text_sink`] clone is still alive in a
-//! parser; later writes are ignored. A write error is not surfaced through
-//! `feed`: it stops the log and is reported by [`SessionLogger::take_error`].
+//! Logging never waits for the disk. The queue counts as full at 8 MiB, and
+//! the caller keeps it there by asking [`SessionLogger::hold`] before it logs
+//! more: while the queue is full it leaves its output where it is, so nothing
+//! is lost and the memory stays bounded. A disk that is slow but moving holds
+//! the output for as long as it takes. One that writes nothing for 5 s while
+//! the queue is full stops the log with a "disk too slow" error, which drops
+//! what is queued.
+//!
+//! A write error stops the log too and releases the file name. The first error
+//! is reported by [`SessionLogger::take_error`]; [`SessionLogger::on_change`]
+//! says when to look, and when a full queue has room again.
+//!
+//! [`SessionLogger::close`] and dropping the logger have the writer finish the
+//! queue and close the file, even while a [`SessionLogger::text_sink`] clone is
+//! still alive in a parser; later writes are ignored. `close` waits for at most
+//! 5 s and returns the error of a log that failed. A drop does not wait, and an
+//! error nobody took goes to the application log. Before the process ends,
+//! [`SessionLogger::finish_all`] gives every writer left the same 5 s together.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, UtcOffset};
@@ -123,7 +139,22 @@ use transitus_core::settings::{EffectiveSettings, LockedFields};
 
 use crate::parser::TextSink;
 
+pub mod fake;
+
 const WRITE_BUFFER_BYTES: usize = 32 * 1024;
+
+/// Output waiting for the writer thread at which the queue is full, counting a small cost per
+/// entry.
+const QUEUE_BYTES: usize = 8 * 1024 * 1024;
+
+/// How long the disk may write nothing while the queue is full before the log stops.
+const QUEUE_STALL: Duration = Duration::from_secs(5);
+
+/// How long a flush, a close or the end of the process waits for the writer threads.
+const WRITER_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a new log waits for a dropped one to give up the file name it wants.
+const NAME_WAIT: Duration = Duration::from_millis(200);
 
 /// Default rotation threshold.
 pub const DEFAULT_MAX_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
@@ -582,6 +613,22 @@ static OPEN_LOGS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::defau
 struct LogClaim(PathBuf);
 
 impl LogClaim {
+    fn key(path: PathBuf) -> PathBuf {
+        // Windows file names are case-insensitive.
+        if cfg!(windows) {
+            PathBuf::from(path.to_string_lossy().to_lowercase())
+        } else {
+            path
+        }
+    }
+
+    fn is_held(directory: &Path, name: &str) -> bool {
+        OPEN_LOGS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&Self::key(directory.join(name)))
+    }
+
     /// Holds `name` in `directory`, or `stem-2.ext`, `stem-3.ext`, ... when another live logger
     /// has it; returns the claim and the name it covers.
     fn acquire(directory: &Path, name: &str) -> Result<(Self, String), SessionLogError> {
@@ -592,13 +639,7 @@ impl LogClaim {
             } else {
                 insert_before_extension(name, &format!("-{n}"))
             };
-            let path = directory.join(&candidate);
-            // Windows file names are case-insensitive.
-            let key = if cfg!(windows) {
-                PathBuf::from(path.to_string_lossy().to_lowercase())
-            } else {
-                path
-            };
+            let key = Self::key(directory.join(&candidate));
             if held.insert(key.clone()) {
                 return Ok((Self(key), candidate));
             }
@@ -642,6 +683,8 @@ fn open_private(path: &Path) -> Result<File, SessionLogError> {
 
 type Clock = Box<dyn Fn() -> SystemTime + Send>;
 
+type Waker = Box<dyn Fn() + Send>;
+
 struct Inner {
     writer: Option<BufWriter<File>>,
     directory: PathBuf,
@@ -659,9 +702,7 @@ struct Inner {
     max_segment_bytes: Option<u64>,
     timestamps: bool,
     at_line_start: bool,
-    clock: Clock,
     paths: Vec<PathBuf>,
-    error: Option<io::Error>,
 }
 
 impl Inner {
@@ -691,13 +732,12 @@ impl Inner {
         }
     }
 
-    fn record(&mut self, data: &[u8]) {
-        if data.is_empty() || self.writer.is_none() {
-            return;
+    fn record(&mut self, data: &[u8], now: SystemTime) -> Result<(), SessionLogError> {
+        if data.is_empty() {
+            return Ok(());
         }
-        if let Err(err) = self.roll_day().and_then(|_| self.append(data)) {
-            self.fail(err);
-        }
+        self.roll_day(now)?;
+        self.append(data)
     }
 
     fn day_of(&self, when: SystemTime) -> i64 {
@@ -707,8 +747,7 @@ impl Inner {
 
     /// Moves on to the new day's file when the local day changed and the name depends on it.
     /// True when the file changed, in which case the connection line has been written.
-    fn roll_day(&mut self) -> Result<bool, SessionLogError> {
-        let now = (self.clock)();
+    fn roll_day(&mut self, now: SystemTime) -> Result<bool, SessionLogError> {
         let day = self.day_of(now);
         if day == self.day {
             return Ok(false);
@@ -735,20 +774,11 @@ impl Inner {
         Ok(true)
     }
 
-    fn begin_connection(&mut self) {
-        if self.writer.is_none() {
-            return;
-        }
-        let now = (self.clock)();
-        let written = self.roll_day().and_then(|rolled| {
-            if rolled {
-                Ok(())
-            } else {
-                self.write_connection_line(now)
-            }
-        });
-        if let Err(err) = written {
-            self.fail(err);
+    fn begin_connection(&mut self, now: SystemTime) -> Result<(), SessionLogError> {
+        if self.roll_day(now)? {
+            Ok(())
+        } else {
+            self.write_connection_line(now)
         }
     }
 
@@ -779,51 +809,28 @@ impl Inner {
         Ok(())
     }
 
-    fn fail(&mut self, err: SessionLogError) {
-        self.writer = None;
-        self.claim = None;
-        self.error = Some(match err {
-            SessionLogError::Io(e) => e,
-            other => io::Error::other(other.to_string()),
-        });
-    }
-
     /// Writes `data`, prefixing each line start when timestamps are on.
-    fn write_stream(&mut self, data: &[u8]) {
+    fn write_stream(&mut self, data: &[u8], now: SystemTime) -> Result<(), SessionLogError> {
         if !self.timestamps {
-            self.record(data);
-            return;
+            return self.record(data, now);
         }
         for piece in data.split_inclusive(|&b| b == b'\n') {
             let mut buf = Vec::with_capacity(piece.len() + 26);
             if self.at_line_start {
-                buf.extend_from_slice(self.timestamp_prefix().as_bytes());
+                buf.extend_from_slice(timestamp_prefix(now).as_bytes());
             }
             buf.extend_from_slice(piece);
             self.at_line_start = piece.ends_with(b"\n");
-            self.record(&buf);
+            self.record(&buf, now)?;
         }
+        Ok(())
     }
 
-    fn timestamp_prefix(&self) -> String {
-        let dt = OffsetDateTime::from((self.clock)());
-        format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z ",
-            dt.year(),
-            u8::from(dt.month()),
-            dt.day(),
-            dt.hour(),
-            dt.minute(),
-            dt.second(),
-            dt.millisecond()
-        )
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self.writer.as_mut() {
-            Some(w) => w.flush(),
-            None => Ok(()),
+    fn flush(&mut self) -> Result<(), SessionLogError> {
+        if let Some(writer) = self.writer.as_mut() {
+            writer.flush()?;
         }
+        Ok(())
     }
 
     fn close(&mut self) -> io::Result<()> {
@@ -835,13 +842,382 @@ impl Inner {
     }
 }
 
-fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
-    inner.lock().unwrap_or_else(PoisonError::into_inner)
+fn timestamp_prefix(now: SystemTime) -> String {
+    let dt = OffsetDateTime::from(now);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z ",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        dt.millisecond()
+    )
 }
 
-/// Owns one session's log file(s). Dropping it flushes and closes them.
+fn into_io(err: SessionLogError) -> io::Error {
+    match err {
+        SessionLogError::Io(e) => e,
+        other => io::Error::other(other.to_string()),
+    }
+}
+
+/// How much the queue holds and how long callers wait on the writer.
+#[derive(Clone, Copy)]
+struct Limits {
+    queue_bytes: usize,
+    stall: Duration,
+    wait: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            queue_bytes: QUEUE_BYTES,
+            stall: QUEUE_STALL,
+            wait: WRITER_WAIT,
+        }
+    }
+}
+
+enum OpKind {
+    Data(Vec<u8>),
+    BeginConnection,
+    Flush,
+    Close,
+}
+
+/// One entry of the queue, with the time it was queued.
+struct Op {
+    at: SystemTime,
+    kind: OpKind,
+}
+
+impl Op {
+    fn cost(kind: &OpKind) -> usize {
+        let data = match kind {
+            OpKind::Data(data) => data.len(),
+            OpKind::BeginConnection | OpKind::Flush | OpKind::Close => 0,
+        };
+        size_of::<Self>() + data
+    }
+}
+
+/// What the callers and the writer thread share.
+struct Queue {
+    ops: VecDeque<Op>,
+    bytes: usize,
+    clock: Clock,
+    /// False once closed or stopped by an error: nothing more is queued.
+    open: bool,
+    /// Ended by an error: what was queued is dropped and nobody waits for the writer.
+    stopped: bool,
+    flushes_asked: u64,
+    flushes_done: u64,
+    /// The writer thread has closed the file and released the name.
+    finished: bool,
+    /// A wait for the writer timed out, so no later one waits again.
+    abandoned: bool,
+    /// The logger is gone, so an error has no one to take it.
+    detached: bool,
+    /// What stopped the log, until [`SessionLogger::take_error`] takes it.
+    error: Option<io::Error>,
+    /// When the caller first found the queue full; `None` while there is room.
+    held_since: Option<Instant>,
+    /// When the writer last got an entry done.
+    moved: Instant,
+    /// The caller waits for room.
+    wants_room: bool,
+    waker: Option<Waker>,
+    paths: Vec<PathBuf>,
+}
+
+impl Queue {
+    fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker();
+        }
+    }
+
+    /// Ends the log with `error`; the first one counts.
+    fn stop(&mut self, error: io::Error) {
+        if self.stopped {
+            return;
+        }
+        self.open = false;
+        self.stopped = true;
+        self.ops.clear();
+        self.bytes = 0;
+        if self.detached {
+            log_unreported(&error);
+        } else {
+            self.error = Some(error);
+            self.wake();
+        }
+    }
+
+    fn close(&mut self) {
+        if self.open {
+            self.open = false;
+            self.ops.push_back(Op {
+                at: SystemTime::UNIX_EPOCH,
+                kind: OpKind::Close,
+            });
+        }
+    }
+
+    /// Nothing more is coming from the writer: the file is closed or the log failed.
+    fn over(&self) -> bool {
+        self.finished || self.stopped
+    }
+}
+
+/// Reports what ended a log whose logger is gone.
+fn log_unreported(error: &io::Error) {
+    tracing::warn!(%error, "a session log is incomplete");
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+    limits: Limits,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues output or a connection line; never waits (see [`SessionLogger::hold`]).
+    fn push(&self, kind: OpKind) {
+        let mut queue = self.lock();
+        if !queue.open {
+            return;
+        }
+        let at = (queue.clock)();
+        queue.bytes += Op::cost(&kind);
+        queue.ops.push_back(Op { at, kind });
+        self.changed.notify_all();
+    }
+
+    /// Closes the log without waiting; from here on its errors go to the application log.
+    fn detach(&self) {
+        let mut queue = self.lock();
+        queue.close();
+        queue.detached = true;
+        queue.waker = None;
+        if let Some(error) = queue.error.take() {
+            log_unreported(&error);
+        }
+        self.changed.notify_all();
+    }
+
+    /// Waits until `deadline` for the log to be over; false when it is not.
+    fn over_by(&self, deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.changed
+            .wait_timeout_while(self.lock(), left, |queue| !queue.over())
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .over()
+    }
+
+    /// Waits until `done` holds, for as long as a writer is waited for. False on a timeout.
+    fn wait_for<'a>(
+        &'a self,
+        queue: MutexGuard<'a, Queue>,
+        done: impl Fn(&Queue) -> bool,
+    ) -> (MutexGuard<'a, Queue>, bool) {
+        let wait = if queue.abandoned {
+            Duration::ZERO
+        } else {
+            self.limits.wait
+        };
+        let (mut queue, _) = self
+            .changed
+            .wait_timeout_while(queue, wait, |queue| !done(queue))
+            .unwrap_or_else(PoisonError::into_inner);
+        let finished = done(&queue);
+        queue.abandoned |= !finished;
+        (queue, finished)
+    }
+}
+
+/// The writers of this process, including those whose logger is gone.
+#[derive(Default)]
+struct Writers(Mutex<Vec<Weak<Shared>>>);
+
+static WRITERS: LazyLock<Writers> = LazyLock::new(Writers::default);
+
+impl Writers {
+    fn add(&self, shared: &Arc<Shared>) {
+        let mut writers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        writers.retain(|writer| writer.strong_count() > 0);
+        writers.push(Arc::downgrade(shared));
+    }
+
+    fn live(&self) -> Vec<Arc<Shared>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|shared| !shared.lock().over())
+            .collect()
+    }
+
+    /// Gives the writers of dropped loggers `wait` together to release their names. Each one is
+    /// waited for once, so a dead disk does not hold up every new log.
+    fn settle(&self, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        for shared in self.live() {
+            let waits = {
+                let queue = shared.lock();
+                queue.detached && !queue.abandoned
+            };
+            if waits && !shared.over_by(deadline) {
+                shared.lock().abandoned = true;
+            }
+        }
+    }
+
+    /// Closes every log, then waits for all of them together; returns how many did not finish.
+    fn finish(&self, wait: Duration) -> usize {
+        let writers = self.live();
+        for shared in &writers {
+            shared.detach();
+        }
+        let deadline = Instant::now() + wait;
+        let unfinished = writers
+            .iter()
+            .filter(|shared| !shared.over_by(deadline))
+            .count();
+        if unfinished > 0 {
+            tracing::warn!(
+                logs = unfinished,
+                "session logs were not written to the end in time"
+            );
+        }
+        unfinished
+    }
+}
+
+/// Marks the writer as finished when its thread ends, however it ends.
+struct Finished(Arc<Shared>);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        let mut queue = self.0.lock();
+        if thread::panicking() {
+            queue.stop(io::Error::other("the session log writer failed"));
+        }
+        queue.open = false;
+        queue.finished = true;
+        self.0.changed.notify_all();
+    }
+}
+
+/// The writer thread: writes the queue in order until it is closed or a write fails.
+/// `before_write` runs ahead of each entry that writes.
+fn write_queued(shared: Arc<Shared>, inner: Inner, mut before_write: impl FnMut()) {
+    let finished = Finished(shared);
+    let shared = &finished.0;
+    // Declared after `finished`, so the file is closed before the writer counts as finished.
+    let mut inner = inner;
+    let mut unflushed = false;
+    loop {
+        let op = {
+            let mut queue = shared.lock();
+            loop {
+                if let Some(op) = queue.ops.pop_front() {
+                    queue.bytes = queue.bytes.saturating_sub(Op::cost(&op.kind));
+                    queue.moved = Instant::now();
+                    if queue.wants_room && queue.bytes < shared.limits.queue_bytes {
+                        queue.wants_room = false;
+                        queue.wake();
+                    }
+                    break Some(op);
+                }
+                if unflushed {
+                    break None;
+                }
+                if !queue.open {
+                    return;
+                }
+                queue = shared
+                    .changed
+                    .wait(queue)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        let mut flush_asked = false;
+        let written = match op {
+            None => {
+                unflushed = false;
+                inner.flush()
+            }
+            Some(Op {
+                at,
+                kind: OpKind::Data(data),
+            }) => {
+                before_write();
+                unflushed = true;
+                inner.write_stream(&data, at)
+            }
+            Some(Op {
+                at,
+                kind: OpKind::BeginConnection,
+            }) => {
+                before_write();
+                unflushed = true;
+                inner.begin_connection(at)
+            }
+            Some(Op {
+                kind: OpKind::Flush,
+                ..
+            }) => {
+                flush_asked = true;
+                unflushed = false;
+                inner.flush()
+            }
+            Some(Op {
+                kind: OpKind::Close,
+                ..
+            }) => {
+                if let Err(err) = inner.close() {
+                    shared.lock().stop(err);
+                }
+                return;
+            }
+        };
+        if let Err(err) = written {
+            let paths = std::mem::take(&mut inner.paths);
+            // Closes the file and releases the name before the error is seen.
+            drop(inner);
+            let mut queue = shared.lock();
+            queue.paths = paths;
+            queue.stop(into_io(err));
+            return;
+        }
+        let mut queue = shared.lock();
+        if queue.paths.len() != inner.paths.len() {
+            queue.paths.clone_from(&inner.paths);
+        }
+        if flush_asked {
+            queue.flushes_done += 1;
+            shared.changed.notify_all();
+        }
+    }
+}
+
+fn copy_of(err: &io::Error) -> io::Error {
+    io::Error::new(err.kind(), err.to_string())
+}
+
+/// Owns one session's log file(s). Dropping it has the writer thread finish and close them.
 pub struct SessionLogger {
-    inner: Arc<Mutex<Inner>>,
+    shared: Arc<Shared>,
     mode: LogMode,
 }
 
@@ -866,6 +1242,24 @@ impl SessionLogger {
         policy: SessionLogPolicy,
         clock: impl Fn() -> SystemTime + Send + 'static,
     ) -> Result<Self, SessionLogError> {
+        Self::start_writer(
+            config,
+            meta,
+            policy,
+            Box::new(clock),
+            Limits::default(),
+            || {},
+        )
+    }
+
+    fn start_writer(
+        config: &SessionLogConfig,
+        meta: &SessionMetadata,
+        policy: SessionLogPolicy,
+        clock: Clock,
+        limits: Limits,
+        before_write: impl FnMut() + Send + 'static,
+    ) -> Result<Self, SessionLogError> {
         if policy.is_forced_off() {
             return Err(SessionLogError::DisabledByPolicy);
         }
@@ -876,6 +1270,9 @@ impl SessionLogger {
         let resolved_name = resolve_file_name(&config.filename_template, meta, started)?;
         if !config.directory.exists() {
             transitus_core::storage::ensure_private_dir(&config.directory)?;
+        }
+        if LogClaim::is_held(&config.directory, &resolved_name) {
+            WRITERS.settle(NAME_WAIT);
         }
         let (claim, base_name) = LogClaim::acquire(&config.directory, &resolved_name)?;
         let mut inner = Inner {
@@ -892,14 +1289,39 @@ impl SessionLogger {
             max_segment_bytes: config.max_segment_bytes,
             timestamps: config.timestamps,
             at_line_start: true,
-            clock: Box::new(clock),
             paths: Vec::new(),
-            error: None,
         };
         inner.day = inner.day_of(started);
         inner.open_segment()?;
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue {
+                ops: VecDeque::new(),
+                bytes: 0,
+                clock,
+                open: true,
+                stopped: false,
+                flushes_asked: 0,
+                flushes_done: 0,
+                finished: false,
+                abandoned: false,
+                detached: false,
+                error: None,
+                held_since: None,
+                moved: Instant::now(),
+                wants_room: false,
+                waker: None,
+                paths: inner.paths.clone(),
+            }),
+            changed: Condvar::new(),
+            limits,
+        });
+        let writer = Arc::clone(&shared);
+        thread::Builder::new()
+            .name("session-log".into())
+            .spawn(move || write_queued(writer, inner, before_write))?;
+        WRITERS.add(&shared);
         Ok(Self {
-            inner: Arc::new(Mutex::new(inner)),
+            shared,
             mode: config.mode,
         })
     }
@@ -908,7 +1330,7 @@ impl SessionLogger {
     /// after a blank line when the file already has content. `start` does not write it, so
     /// raw output stays byte-for-byte what was received.
     pub fn begin_connection(&self) {
-        lock(&self.inner).begin_connection();
+        self.shared.push(OpKind::BeginConnection);
     }
 
     pub fn mode(&self) -> LogMode {
@@ -918,8 +1340,8 @@ impl SessionLogger {
     /// Records host bytes as passed to `feed`; a no-op unless the mode is
     /// [`LogMode::Raw`].
     pub fn log_raw(&self, bytes: &[u8]) {
-        if self.mode == LogMode::Raw {
-            lock(&self.inner).write_stream(bytes);
+        if self.mode == LogMode::Raw && !bytes.is_empty() {
+            self.shared.push(OpKind::Data(bytes.to_vec()));
         }
     }
 
@@ -928,56 +1350,129 @@ impl SessionLogger {
     pub fn text_sink(&self) -> Option<Box<dyn TextSink>> {
         (self.mode == LogMode::PlainText).then(|| {
             Box::new(PlainTextSink {
-                inner: Arc::clone(&self.inner),
+                shared: Arc::clone(&self.shared),
             }) as Box<dyn TextSink>
         })
     }
 
-    /// Flushes buffered output to the file.
-    pub fn flush(&self) -> io::Result<()> {
-        lock(&self.inner).flush()
+    /// Calls `waker` when an error stopped the log and when a queue that [`Self::hold`] found
+    /// full has room again. It runs on any thread, must not block and must not call the logger.
+    pub fn on_change(&self, waker: impl Fn() + Send + 'static) {
+        let mut queue = self.shared.lock();
+        queue.waker = Some(Box::new(waker));
+        if queue.error.is_some() {
+            queue.wake();
+        }
     }
 
-    /// Flushes and closes the file handle; idempotent. Later writes are
-    /// ignored, including through an installed text sink.
+    /// Whether to hold back more output because the queue is full, and for how long: ask again
+    /// when the returned time is over or [`Self::on_change`] calls. `None` means go on, also for
+    /// a log that has ended. A disk that wrote nothing in all that time stops the log.
+    pub fn hold(&self) -> Option<Duration> {
+        let mut queue = self.shared.lock();
+        if !queue.open || queue.bytes < self.shared.limits.queue_bytes {
+            queue.held_since = None;
+            queue.wants_room = false;
+            return None;
+        }
+        let now = Instant::now();
+        let since = (*queue.held_since.get_or_insert(now)).max(queue.moved);
+        let left = (since + self.shared.limits.stall).saturating_duration_since(now);
+        if left.is_zero() {
+            queue.stop(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "disk too slow to keep up with the session log",
+            ));
+            self.shared.changed.notify_all();
+            return None;
+        }
+        queue.wants_room = true;
+        Some(left)
+    }
+
+    /// Waits until everything queued so far is in the file.
+    pub fn flush(&self) -> io::Result<()> {
+        let mut queue = self.shared.lock();
+        let mut finished = true;
+        if queue.open {
+            queue.flushes_asked += 1;
+            let ticket = queue.flushes_asked;
+            queue.ops.push_back(Op {
+                at: SystemTime::UNIX_EPOCH,
+                kind: OpKind::Flush,
+            });
+            self.shared.changed.notify_all();
+            (queue, finished) = self.shared.wait_for(queue, |queue| {
+                queue.flushes_done >= ticket || queue.finished || queue.error.is_some()
+            });
+        }
+        match &queue.error {
+            Some(err) => Err(copy_of(err)),
+            None if finished => Ok(()),
+            None => Err(io::ErrorKind::TimedOut.into()),
+        }
+    }
+
+    /// Writes what is queued, closes the file and waits for both; idempotent. Later writes are
+    /// ignored, including through an installed text sink. Returns what stopped the log when
+    /// nobody took that error yet.
     pub fn close(&self) -> io::Result<()> {
-        lock(&self.inner).close()
+        let mut queue = self.shared.lock();
+        queue.close();
+        self.shared.changed.notify_all();
+        let (mut queue, over) = self.shared.wait_for(queue, Queue::over);
+        match queue.error.take() {
+            Some(error) => Err(error),
+            None if over => Ok(()),
+            None => Err(io::ErrorKind::TimedOut.into()),
+        }
+    }
+
+    /// Closes every session log of this process and waits for all of them together, for at most
+    /// 5 s; what is not written by then is reported in the application log. For the end of the
+    /// process.
+    pub fn finish_all() {
+        WRITERS.finish(WRITER_WAIT);
     }
 
     /// False after [`Self::close`] or a write error.
     pub fn is_open(&self) -> bool {
-        lock(&self.inner).writer.is_some()
+        self.shared.lock().open
     }
 
     /// Path of the segment currently being written.
     pub fn current_path(&self) -> PathBuf {
-        lock(&self.inner).paths.last().cloned().unwrap_or_default()
+        self.segment_paths().pop().unwrap_or_default()
     }
 
-    /// Every segment this logger has opened, oldest first.
+    /// Every segment this logger has opened, oldest first, once everything queued is written.
     pub fn segment_paths(&self) -> Vec<PathBuf> {
-        lock(&self.inner).paths.clone()
+        // A log that failed still has its segments; the failure is `take_error`'s to report.
+        let _ = self.flush();
+        self.shared.lock().paths.clone()
     }
 
     /// Takes the write error that stopped logging, if any.
     pub fn take_error(&self) -> Option<io::Error> {
-        lock(&self.inner).error.take()
+        self.shared.lock().error.take()
     }
 }
 
 impl Drop for SessionLogger {
     fn drop(&mut self) {
-        let _ = self.close();
+        self.shared.detach();
     }
 }
 
 struct PlainTextSink {
-    inner: Arc<Mutex<Inner>>,
+    shared: Arc<Shared>,
 }
 
 impl TextSink for PlainTextSink {
     fn text(&mut self, text: &str) {
-        lock(&self.inner).write_stream(text.as_bytes());
+        if !text.is_empty() {
+            self.shared.push(OpKind::Data(text.as_bytes().to_vec()));
+        }
     }
 }
 
@@ -1039,3 +1534,6 @@ impl LogRetention {
         report
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -7,6 +7,7 @@ use transitus_proto::transport::TransportEvent;
 use transitus_ssh::events::SshEvent;
 use transitus_ssh::hostkey::ChangedHostKey;
 use transitus_term::parser::TermEvent;
+use transitus_term::session_log::SessionLogger;
 
 use super::connect::ConnectionState;
 use super::forwards::ForwardEvent;
@@ -34,6 +35,13 @@ impl Sessions {
                 event,
             } => self.on_pump(tab, generation, event, effective, windows),
             Message::Drain { tab } => self.drain_output(tab, windows),
+            Message::LogChanged { tab } => self.on_log_changed(tab, windows),
+            Message::LogDue { tab } => {
+                if let Some(entry) = self.entries.get_mut(&tab) {
+                    entry.log_due_scheduled = false;
+                }
+                self.on_log_changed(tab, windows)
+            }
             Message::ZoomSettled { tab, stamp } => {
                 self.save_zoom(tab, stamp, effective, locked, windows);
                 Effects::none()
@@ -186,7 +194,7 @@ impl Sessions {
                     return self.drain_output(tab, windows);
                 }
             }
-            PumpEvent::Idle => entry.flush_log(),
+            PumpEvent::Idle => entry.check_log(),
             PumpEvent::Transport(event) => {
                 entry.on_transport(tab, &event);
                 // The lifecycle reconnected after a loss: the output of the lost connection is
@@ -232,15 +240,42 @@ impl Sessions {
         }
     }
 
+    /// Shows an error of `tab`'s session log and goes on with the output the log held back.
+    fn on_log_changed(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return Effects::none();
+        };
+        entry.check_log();
+        if entry.backlog.is_empty() || entry.drain_scheduled {
+            return Effects::none();
+        }
+        self.drain_output(tab, windows)
+    }
+
     /// Parses the next piece of `tab`'s backlog with one bounded parser call, returns the pump's
     /// credit for each chunk that finished, and asks for another [`Message::Drain`] while output
     /// is left. One call per message keeps each UI update within about a frame, so a host that
     /// sends costly sequences slows its own tab instead of freezing every window.
+    ///
+    /// While the tab's session log is full nothing is parsed, so the pump gets no credit back and
+    /// the host waits: only this tab slows to the speed of the disk. It goes on when the log has
+    /// room ([`Message::LogChanged`]) or stopped because the disk wrote nothing for too long
+    /// ([`Message::LogDue`]).
     fn drain_output(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };
         entry.drain_scheduled = false;
+        if let Some(wait) = entry.logger.as_ref().and_then(SessionLogger::hold) {
+            if entry.log_due_scheduled {
+                return Effects::none();
+            }
+            entry.log_due_scheduled = true;
+            return Effects::task(Task::perform(
+                async move { tokio::time::sleep(wait).await },
+                move |()| Message::LogDue { tab },
+            ));
+        }
         let mut bell = false;
         let mut fed = false;
         let mut title = None;
@@ -422,21 +457,19 @@ impl Entry {
         if let Some(logger) = &self.logger {
             logger.log_raw(&bytes);
         }
+        self.check_log();
         if let Some(capture) = &mut self.capture {
             capture.feed(&bytes);
         }
         self.backlog.push(bytes, generation);
     }
 
-    /// Flushes the session log while the pump is idle, warning once it failed.
-    fn flush_log(&mut self) {
-        if let Some(logger) = &self.logger {
-            let _ = logger.flush();
-            if let Some(err) = logger.take_error() {
-                self.status.warn(Warning::SessionLog {
-                    error: err.to_string(),
-                });
-            }
+    /// Warns once when the session log stopped on a write error.
+    fn check_log(&mut self) {
+        if let Some(err) = self.logger.as_ref().and_then(SessionLogger::take_error) {
+            self.status.warn(Warning::SessionLog {
+                error: err.to_string(),
+            });
         }
     }
 

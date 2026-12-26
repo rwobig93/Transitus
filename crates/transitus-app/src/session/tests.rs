@@ -69,6 +69,7 @@ mod reconnect_properties;
 mod reconnect_unlock;
 mod saved_reread;
 mod scrollback_cap;
+mod session_log;
 mod ssh_options;
 mod tab_title;
 mod tag_credentials;
@@ -1432,11 +1433,13 @@ async fn a_reconnect_appends_to_the_same_log_behind_a_separator() {
 
     let found = log_files(&dir);
     assert_eq!(found.len(), 1, "{found:?}");
-    let text = std::fs::read_to_string(
-        dir.join(transitus_core::paths::SESSION_LOG_DIR_NAME)
-            .join(&found[0]),
-    )
-    .expect("log");
+    let path = dir
+        .join(transitus_core::paths::SESSION_LOG_DIR_NAME)
+        .join(&found[0]);
+    let read = || std::fs::read_to_string(&path).expect("log");
+    // The log of a closed tab is finished on its own thread.
+    wait_until(|| read().contains("second connection")).await;
+    let text = read();
     let lines: Vec<&str> = text.lines().collect();
     let separators = lines.iter().filter(|l| l.starts_with("--- ")).count();
     assert_eq!(separators, 2, "{text:?}");

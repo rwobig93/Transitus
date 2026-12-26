@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
 use transitus_term::gate::DenyAll;
@@ -384,10 +384,14 @@ fn drop_flushes_and_stops_writing_through_a_live_sink() {
     let path = logger.current_path();
     let mut sink = logger.text_sink().expect("sink");
     sink.text("buffered\n");
-    assert_eq!(fs::read(&path).expect("read"), b"", "still in the buffer");
 
     drop(logger);
-    assert_eq!(fs::read(&path).expect("read"), b"buffered\n");
+    // The writer finishes on its own thread.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while fs::read(&path).expect("read") != b"buffered\n" {
+        assert!(Instant::now() < deadline, "the rest was not written");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 
     // The sink outlives the logger (as it would inside a parser) but writes nothing.
     sink.text("late\n");

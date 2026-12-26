@@ -72,7 +72,7 @@ impl fmt::Debug for Chunk {
 pub enum PumpEvent {
     /// Feed this to the terminal, then call [`Pump::consumed`].
     Output(Chunk),
-    /// The output burst ended: a good moment to flush the session log.
+    /// The output burst ended.
     Idle,
     /// A lifecycle state change or health event.
     Transport(TransportEvent),

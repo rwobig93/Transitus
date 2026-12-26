@@ -4035,6 +4035,7 @@ dependencies = [
  "thiserror",
  "time",
  "toml",
+ "tracing",
  "transitus-core",
  "unicode-segmentation",
  "unicode-width",

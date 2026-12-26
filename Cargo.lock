@@ -7999,6 +7999,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "toml",
+ "tracing",
  "transitus-core",
  "unicode-segmentation",
  "unicode-width",

@@ -523,7 +523,7 @@ enum Ended {
     Lost(ErrorKind),
 }
 
-/// Runs one step of the I/O loop (a write, a resize, a hand-off of read data) unless the
+/// Runs one step of the I/O loop (a write or a resize) unless the
 /// lifecycle is cancelled or the keepalive gives up on the peer first, so a peer that stopped
 /// reading cannot hold the connection past either.
 async fn interruptible<F: Future>(
@@ -672,6 +672,7 @@ impl<T: Transport> Supervisor<T> {
                 mut writer,
             } = self.transport.split();
             let mut buf = vec![0u8; READ_BUFFER_SIZE];
+            let data_tx = &self.data_tx;
 
             let ended = 'io: loop {
                 tokio::select! {
@@ -705,20 +706,16 @@ impl<T: Transport> Supervisor<T> {
                         }
                         Some(Command::Close) | None => break 'io Ended::Closed,
                     },
-                    read = reader.read(&mut buf) => match read {
-                        Ok(0) | Err(_) => break 'io Ended::Lost(ErrorKind::Io),
-                        Ok(n) => {
+                    // Waits for room before it reads, so input, a resize and a close still go
+                    // out while the receiver is behind.
+                    (room, read) = async {
+                        let room = data_tx.reserve().await;
+                        (room, reader.read(&mut buf).await)
+                    } => match (room, read) {
+                        (_, Ok(0) | Err(_)) | (Err(_), _) => break 'io Ended::Lost(ErrorKind::Io),
+                        (Ok(room), Ok(n)) => {
                             activity.mark();
-                            let delivered = interruptible(
-                                &self.cancel,
-                                &keepalive_tripped,
-                                self.data_tx.send(buf[..n].to_vec()),
-                            );
-                            match delivered.await {
-                                Ok(Ok(())) => {}
-                                Ok(Err(_)) => break 'io Ended::Lost(ErrorKind::Io),
-                                Err(ended) => break 'io ended,
-                            }
+                            room.send(buf[..n].to_vec());
                         }
                     },
                 }
@@ -1598,6 +1595,68 @@ mod tests {
         );
         let probe = lifecycle.task_probe();
         (lifecycle, probe, closes)
+    }
+
+    /// Connects to a peer that sends without end; what is written to it comes out of `far`.
+    struct Flooding {
+        near: Option<tokio::io::DuplexStream>,
+        events: broadcast::Sender<TransportEvent>,
+    }
+
+    impl Transport for Flooding {
+        async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn split(&mut self) -> TransportHalves {
+            TransportHalves {
+                reader: Box::new(tokio::io::repeat(b'x')),
+                writer: Box::new(self.near.take().expect("split once")),
+            }
+        }
+
+        async fn resize(&mut self, _cols: u16, _rows: u16) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        async fn close(&mut self) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn state(&self) -> TransportState {
+            TransportState::Connected
+        }
+
+        fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+            self.events.subscribe()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn input_goes_out_while_the_receiver_takes_no_output() {
+        let (near, mut far) = tokio::io::duplex(64);
+        let lifecycle = ConnectionLifecycle::spawn(
+            Flooding {
+                near: Some(near),
+                events: broadcast::channel(4).0,
+            },
+            ConnectTarget::new("flooding"),
+            ReconnectPolicy::default(),
+            None,
+        );
+        let output = lifecycle.take_data_rx().expect("the receiver");
+        settle().await;
+        assert_eq!(output.len(), DATA_CAPACITY, "the receiver is behind");
+
+        lifecycle.write(vec![3]).await.unwrap();
+
+        let mut typed = [0];
+        let read = tokio::io::AsyncReadExt::read_exact(&mut far, &mut typed);
+        tokio::time::timeout(Duration::from_secs(1), read)
+            .await
+            .expect("the input is stuck behind the output")
+            .unwrap();
+        assert_eq!(typed, [3]);
     }
 
     #[tokio::test(start_paused = true)]

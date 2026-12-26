@@ -3,6 +3,7 @@
 //! the windows report.
 
 use transitus_core::profiles::protocol::MigrationOutcome;
+use transitus_term::session_log::SessionLogger;
 
 use super::*;
 
@@ -45,10 +46,23 @@ pub fn run(
     // Screenshot runs scale the layout so the PNGs come out at the asked scale (dev_screenshots).
     #[cfg(feature = "screenshots")]
     let daemon = daemon.scale_factor(App::screenshot_scale);
-    let result = daemon.run();
+    let result = {
+        let _logs = SessionLogsAtExit;
+        daemon.run()
+    };
     // The loop is over; stop the update service and start the new version when asked.
     updates::finish_exit();
     result
+}
+
+/// Lets the session logs finish when the loop is over, however it ended: the windows are gone by
+/// then, and the loop may end without closing its tabs.
+struct SessionLogsAtExit;
+
+impl Drop for SessionLogsAtExit {
+    fn drop(&mut self) {
+        SessionLogger::finish_all();
+    }
 }
 
 impl App {

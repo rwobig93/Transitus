@@ -618,6 +618,13 @@ impl Sessions {
         let mut status = SessionStatus::new(spec.protocol(), spec.endpoint());
         status.set_route(spec.route());
         let logger = self.start_log(&spec, &mut status);
+        let log_changes = logger.as_ref().map(|logger| {
+            let (changed, changes) = mpsc::unbounded_channel();
+            logger.on_change(move || {
+                let _ = changed.send(());
+            });
+            changes
+        });
         if let (Some(logger), Some(terminal)) = (&logger, windows.terminal_mut(tab)) {
             terminal.parser_mut().set_text_sink(logger.text_sink());
         }
@@ -632,6 +639,7 @@ impl Sessions {
             serial: None,
             backlog: OutputBacklog::default(),
             drain_scheduled: false,
+            log_due_scheduled: false,
             zoom_stamp: 0,
             capture: None,
             _guard: self.tracker.as_ref().map(LiveTracker::guard),
@@ -639,7 +647,24 @@ impl Sessions {
         // A tab reused for a new spec drops its old session first.
         self.entries.insert(tab, entry);
         self.apply_title_rule(tab, windows);
-        self.start(tab, windows)
+        let started = self.start(tab, windows);
+        match log_changes {
+            Some(changes) => started.and(self.deliver_log(tab, changes)),
+            None => started,
+        }
+    }
+
+    /// The task that brings what happens to `tab`'s session log back as messages, until the log
+    /// is closed.
+    fn deliver_log(&mut self, tab: TabId, changes: mpsc::UnboundedReceiver<()>) -> Effects {
+        #[cfg(test)]
+        if self.collected.is_some() {
+            self.collected_logs.push((tab, changes));
+            return Effects::none();
+        }
+        Effects::task(Task::run(receiver_stream(changes), move |()| {
+            Message::LogChanged { tab }
+        }))
     }
 
     /// Gives the tab the text its session and profiles choose, as of this connect.
@@ -685,7 +710,14 @@ impl Sessions {
                 }
             }
         }
-        match SessionLogger::start(&config, &meta, self.log.policy) {
+        #[cfg(not(test))]
+        let started = SessionLogger::start(&config, &meta, self.log.policy);
+        #[cfg(test)]
+        let started = match &self.log_disk {
+            Some(disk) => disk.start(&config, &meta, self.log.policy),
+            None => SessionLogger::start(&config, &meta, self.log.policy),
+        };
+        match started {
             Ok(logger) => Some(logger),
             Err(err) => {
                 status.warn(Warning::SessionLog {
@@ -826,6 +858,15 @@ impl Sessions {
                 }
             }
         });
+        self.collected_logs.retain_mut(|(tab, rx)| {
+            loop {
+                match rx.try_recv() {
+                    Ok(()) => messages.push(Message::LogChanged { tab: *tab }),
+                    Err(mpsc::error::TryRecvError::Empty) => break true,
+                    Err(mpsc::error::TryRecvError::Disconnected) => break false,
+                }
+            }
+        });
         // Stands in for the `Message::Drain` tasks, which the test harness does not run.
         messages.extend(
             self.entries
@@ -886,6 +927,7 @@ impl Sessions {
     /// connection that is not parsed yet, so it is not added after the clear.
     pub(super) fn clear_scrollback(&mut self, tab: TabId, windows: &mut WindowModes) {
         if let Some(entry) = self.entries.get_mut(&tab) {
+            entry.note_unlogged();
             for generation in entry.backlog.clear() {
                 if generation == entry.generation
                     && let Some(live) = &entry.live

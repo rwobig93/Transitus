@@ -129,6 +129,10 @@ pub enum Message {
     },
     /// Parse the next piece of `tab`'s output backlog (one bounded parser call per message).
     Drain { tab: TabId },
+    /// The session log of `tab` stopped on an error, or has room again after it held output back.
+    LogChanged { tab: TabId },
+    /// The time the disk of `tab`'s session log had to make room is over.
+    LogDue { tab: TabId },
     /// The zoom of `tab` stopped changing; `stamp` is the zoom count it was scheduled at.
     ZoomSettled { tab: TabId, stamp: u64 },
     /// What the port forwards of `tab`'s connection number `generation` did.
@@ -199,6 +203,8 @@ struct Entry {
     backlog: OutputBacklog,
     /// A [`Message::Drain`] for this tab is on its way.
     drain_scheduled: bool,
+    /// A [`Message::LogDue`] for this tab is on its way.
+    log_due_scheduled: bool,
     /// Counts the zooms of the tab; a [`Message::ZoomSettled`] acts only when it carries the latest.
     zoom_stamp: u64,
     /// The shell-mode command a script runs on the tab, fed with its raw output.
@@ -213,6 +219,18 @@ impl Entry {
         self.live = None;
         self.input.detach();
         self.status.set_forwards(Vec::new());
+    }
+
+    /// Notes in the application log that the output still waiting to be parsed is dropped while
+    /// the session log held it back, so the transcript lacks it.
+    fn note_unlogged(&self) {
+        if !self.backlog.is_empty() && self.logger.as_ref().is_some_and(|log| log.hold().is_some())
+        {
+            tracing::warn!(
+                bytes = self.backlog.len(),
+                "output dropped before the slow session log could take it"
+            );
+        }
     }
 
     /// Whether this connected tab holds what `tightened` now forbids; `effective` is the
@@ -352,6 +370,12 @@ pub struct Sessions {
     /// Tests: port forward receivers kept instead of iced tasks.
     #[cfg(test)]
     collected_forwards: Vec<(TabId, u64, mpsc::Receiver<ForwardEvent>)>,
+    /// Tests: session log receivers kept instead of iced tasks.
+    #[cfg(test)]
+    collected_logs: Vec<(TabId, mpsc::UnboundedReceiver<()>)>,
+    /// Tests: the disk session logs are written to instead of the real one.
+    #[cfg(test)]
+    log_disk: Option<transitus_term::session_log::fake::FakeDisk>,
 }
 
 impl std::fmt::Debug for Sessions {
@@ -397,6 +421,10 @@ impl Sessions {
             collected: None,
             #[cfg(test)]
             collected_forwards: Vec::new(),
+            #[cfg(test)]
+            collected_logs: Vec::new(),
+            #[cfg(test)]
+            log_disk: None,
         }
     }
 
@@ -916,16 +944,14 @@ impl Sessions {
         }
     }
 
-    /// Forgets the tab's session: the pump, the transport and the log close now.
+    /// Forgets the tab's session: the pump and the transport close now. The log writes what it
+    /// has on its own thread, which reports a failure in the application log
+    /// (`SessionLogger::finish_all` waits for it when the app ends).
     pub fn close(&mut self, tab: TabId) {
         if let Some(mut entry) = self.entries.remove(&tab) {
             entry.connection.disconnect_by_user();
             entry.stop();
-            if let Some(logger) = entry.logger.take()
-                && let Err(err) = logger.close()
-            {
-                tracing::warn!(error = %err, "session log could not be closed cleanly");
-            }
+            entry.note_unlogged();
         }
     }
 

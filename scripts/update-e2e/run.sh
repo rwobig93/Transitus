@@ -15,7 +15,10 @@
 #   msi       only built and published here; run.ps1 -Msi installs and updates it
 # plus the cases on the portable archive (tampered asset, rogue key, older release, the GitHub
 # release unavailable so the GitLab fallback answers, a download cut half way and resumed, a new
-# version that never starts and `--rollback-update`).
+# version that never starts and `--rollback-update`), two running copies installing at once and a
+# portable swap cut off halfway. The NEW release carries Markdown notes, which only the NEW build
+# embeds. The two-copies and swap cases are skipped when --old-dist holds 1.7.0 or older, which
+# has neither feature. --window runs none of this: it hands the install to a tester.
 #
 # The hooks builds only talk to the loopback server and trust only the key it generated for this
 # run (see crates/transitus-update/src/e2e.rs); nothing here touches packaging/keys or a real
@@ -25,6 +28,14 @@
 # Usage: scripts/update-e2e/run.sh [options]
 #   --kinds LIST        comma separated subset of tarball,appimage,deb,zip,msi (default on Linux:
 #                       tarball,appimage,deb; in Git Bash: zip)
+#   --window            manual check of the windows instead of all cases, on the tarball (Linux)
+#                       or zip (Git Bash) only: starts the installed app with a window and waits
+#                       for Enter, twice. Needs a desktop
+#   --markdown-notes-file FILE
+#                       Markdown notes of the NEW release, embedded in the NEW build; its last
+#                       line has to be unique, the NEW program is searched for it. Default: a
+#                       sample with a marker. Required with --new-dist: the file those packages
+#                       were built with
 #   --old VERSION       default 0.90.0
 #   --new VERSION       default 0.91.0
 #   --deb-mode MODE     docker (default: a throwaway container), local (install with apt on THIS
@@ -82,6 +93,13 @@ LOG_DIR=""
 WITH_TESTS=0
 KEEP=0
 INNER_DEB=0
+WINDOW=0
+KINDS_GIVEN=0
+NOTES_FILE=""
+# The last line of the notes, which only a build that embeds them holds.
+NOTES_MARKER=""
+# The newest release without the two-copies lock and the swap recovery.
+LAST_WITHOUT_RECOVERY="1.7.0"
 
 # Set up by main (or passed into the deb container by path).
 WORK=""
@@ -154,9 +172,9 @@ json_raw() { # json key -> raw value up to the next , or }
 
 # Runs `$@` (an installed Transitus) with a private home, the loopback release server and its test
 # key, no display (so a rollback question has no dialog), a time limit. Sets OUT (stdout), RC and
-# keeps stderr in $WORK/last.err; everything goes to the command log.
+# keeps stderr in $WORK/last.err (or ERR_FILE); everything goes to the command log.
 run_app() {
-    local err="${WORK}/last.err"
+    local err="${ERR_FILE:-${WORK}/last.err}"
     set +e
     OUT="$(timeout 600 env -u DISPLAY -u WAYLAND_DISPLAY \
         HOME="${WORK}/home" XDG_DATA_HOME="${WORK}/home/data" XDG_CONFIG_HOME="${WORK}/home/config" \
@@ -271,6 +289,40 @@ version_of() { # -> the version `--version` prints, e.g. 0.91.0
     [ "${RC}" -eq 0 ] && printf '%s' "${OUT#transitus }"
 }
 
+# ---- release notes ------------------------------------------------------------------------------
+
+# A path as a native program reads it.
+native_path() {
+    if [ "${WINDOWS}" -eq 1 ]; then cygpath -w "$1"; else printf '%s' "$1"; fi
+}
+
+# NOTES_FILE (absolute, a sample without --markdown-notes-file) and NOTES_MARKER.
+prepare_notes() {
+    if [ -z "${NOTES_FILE}" ]; then
+        NOTES_FILE="${WORK}/release-notes.app.md"
+        cat >"${NOTES_FILE}" <<NOTES
+## New features
+
+- **update:** The first start after an update draws these notes
+- **update:** The [release page](https://github.com/rwobig93/Transitus/releases/tag/v${NEW_VERSION}) is a link
+
+## Fixes
+
+- **build:** Marker of this run: transitus-e2e-notes-$(date +%s)-$$
+NOTES
+    fi
+    NOTES_MARKER="$(tr -d '\r' <"${NOTES_FILE}" | grep -v '^[[:space:]]*$' | tail -n 1)"
+    [ -n "${NOTES_MARKER}" ] || fail "no text in ${NOTES_FILE}"
+}
+
+has_notes() { grep -aqF -- "${NOTES_MARKER}" "$1"; } # program
+
+# Whether the old packages predate the two-copies lock and the swap recovery.
+old_without_recovery() {
+    [ -n "${OLD_DIST}" ] &&
+        [ "$(printf '%s\n' "${OLD_VERSION}" "${LAST_WITHOUT_RECOVERY}" | sort -V | tail -n 1)" = "${LAST_WITHOUT_RECOVERY}" ]
+}
+
 # ---- cases --------------------------------------------------------------------------------------
 
 # check-only command: --check-for-updates --json
@@ -291,6 +343,9 @@ case_update() {
     assert_eq "$(version_of)" "${OLD_VERSION}" "installed version before"
     assert_check 10 available
     assert_eq "$(json_str "${OUT}" latest_version)" "${NEW_VERSION}" "latest version offered"
+    if [ "${kind}" != appimage ] && has_notes "${EXE}"; then
+        fail "the old program already holds the notes of the new release"
+    fi
 
     run_app "${EXE}" --e2e-update install
     assert_eq "${RC}" 0 "--e2e-update install exit code"
@@ -310,6 +365,7 @@ case_update() {
         assert_file "${rollback}/${EXE##*/}" "portable rollback copy"
         assert_eq "$("${rollback}/${EXE##*/}" --version | sed 's/^transitus //')" "${OLD_VERSION}" "the rolled-back-to copy"
         assert_eq "$(cat "${INSTALL_DIR}/data/sentinel.txt")" "keep me" "data/ untouched"
+        has_notes "${EXE}" || fail "the new program does not hold the release notes"
     fi
 
     run_app "${EXE}" --e2e-update status
@@ -447,6 +503,121 @@ case_failed_start() {
     assert_contains "${OUT}" '"pending_update":null' "the marker is gone after the rollback"
 }
 
+# Two processes of one install update at once: one installs, the other leaves the files alone.
+case_two_copies() {
+    fresh_portable two-copies
+    trap stop_server EXIT
+    start_server
+    # Verified beforehand, so the two do not write one .part file together.
+    mkdir -p "${INSTALL_DIR}/data/updates"
+    local extension=tar.gz os=linux n pids=() installed=0 outcome
+    [ "${PORTABLE_KIND}" = zip ] && extension=zip && os=windows
+    cp "${RELEASE_DIST}"/transitus-"${NEW_VERSION}"-"${os}"-*."${extension}" "${INSTALL_DIR}/data/updates/"
+
+    for n in 1 2; do
+        (
+            ERR_FILE="${WORK}/two-copies-${n}.err"
+            run_app "${EXE}" --e2e-update install
+            printf '%s' "${OUT}" >"${WORK}/two-copies-${n}.out"
+        ) &
+        pids+=("$!")
+    done
+    # Only these: the release server is a background job of this shell too.
+    wait "${pids[@]}"
+
+    for n in 1 2; do
+        outcome="$(json_str "$(cat "${WORK}/two-copies-${n}.out")" outcome)"
+        note "copy ${n}: ${outcome}"
+        case "${outcome}" in
+            restart_required) installed=$((installed + 1)) ;;
+            failed | up_to_date) ;;
+            *) fail "copy ${n}: outcome '${outcome}'" ;;
+        esac
+    done
+    assert_eq "${installed}" 1 "copies that installed"
+    local rollback="${INSTALL_DIR}/.transitus-update/rollback-${OLD_VERSION}/${EXE##*/}"
+    assert_file "${rollback}" "portable rollback copy"
+    assert_eq "$("${rollback}" --version | sed 's/^transitus //')" "${OLD_VERSION}" "the rolled-back-to copy"
+    assert_eq "$(version_of)" "${NEW_VERSION}" "installed version"
+    assert_eq "$(cat "${INSTALL_DIR}/data/sentinel.txt")" "keep me" "data/ untouched"
+}
+
+# A swap a crash cut off, laid out by hand as the updater leaves it: the next start puts the old
+# files back, and the update then works.
+case_interrupted_swap() {
+    fresh_portable interrupted-swap
+    trap stop_server EXIT
+    start_server
+    local work="${INSTALL_DIR}/.transitus-update" exe="${EXE##*/}" rollback
+    rollback="${work}/rollback-${OLD_VERSION}"
+    mkdir -p "${rollback}"
+    mv "${INSTALL_DIR}/LICENSE" "${INSTALL_DIR}/python-client" "${rollback}/"
+    printf 'of the new version\n' >"${INSTALL_DIR}/LICENSE"
+    mkdir -p "${INSTALL_DIR}/python-client"
+    printf 'of the new version\n' >"${INSTALL_DIR}/python-client/new.txt"
+    printf 'added by the new version\n' >"${INSTALL_DIR}/e2e-added.txt"
+    # The saved executable, cut off while it was copied.
+    head -c 4096 "${EXE}" >"${rollback}/${exe}"
+    printf '{"from":"%s","to":"%s","entries":[{"name":"LICENSE","existed":true},{"name":"python-client","existed":true},{"name":"e2e-added.txt","existed":false},{"name":"%s","existed":true}]}' \
+        "${OLD_VERSION}" "${NEW_VERSION}" "${exe}" >"${work}/applying.json"
+
+    # A start of the app; `--e2e-update` returns before the recovery.
+    run_app "${EXE}" --e2e-crash-on-start
+    assert_eq "${RC}" 3 "exit code (crash on start)"
+    assert_eq "$(tree_hash portable)" "${PORTABLE_TREE}" "install files after the recovery"
+    assert_no_file "${work}/applying.json" "the swap record"
+    assert_no_file "${rollback}/${exe}" "the cut-off copy"
+    assert_eq "$(version_of)" "${OLD_VERSION}" "installed version after the recovery"
+
+    run_app "${EXE}" --e2e-update install
+    assert_eq "${RC}" 0 "install exit code"
+    assert_eq "$(json_str "${OUT}" outcome)" restart_required "install outcome"
+    assert_eq "$(version_of)" "${NEW_VERSION}" "installed version after the update"
+    assert_eq "$(cat "${INSTALL_DIR}/data/sentinel.txt")" "keep me" "data/ untouched"
+}
+
+# ---- the windows, checked by hand ---------------------------------------------------------------
+
+# Starts the installed app with its window, on this desktop and against the release server.
+launch_window() {
+    env HOME="${WORK}/home" XDG_DATA_HOME="${WORK}/home/data" XDG_CONFIG_HOME="${WORK}/home/config" \
+        XAUTHORITY="${XAUTHORITY:-${HOME}/.Xauthority}" \
+        TRANSITUS_E2E_UPDATE_URL="${E2E_URL}" TRANSITUS_E2E_UPDATE_FALLBACK_URL="${E2E_FALLBACK_URL}" \
+        TRANSITUS_E2E_UPDATE_PUBKEY="${E2E_PUBKEY}" \
+        "${EXE}" >>"${LOG_DIR}/window.log" 2>&1 &
+}
+
+wait_for_enter() {
+    note "press Enter when Transitus is closed"
+    read -r _ || fail "no terminal to read Enter from"
+}
+
+# No --e2e-update command runs here: the first one to start the new version's update service would
+# use up the notice the tester is to see.
+case_window() {
+    fresh_portable window
+    trap stop_server EXIT
+    start_server
+    assert_eq "$(version_of)" "${OLD_VERSION}" "installed version before"
+    launch_window
+    note "look at, and close the app at the end (every window title says TEST BUILD):"
+    note "1. the status bar offers ${NEW_VERSION}; its window shows the notes, formatted (1.7.0: plain, without markup)"
+    note "2. install from that window and let the app restart; the restarted title still says TEST BUILD"
+    note "3. the pill reads 'Update ${NEW_VERSION} installed'; its window names ${OLD_VERSION} and ${NEW_VERSION}"
+    note "   and draws the notes, down to: ${NOTES_MARKER}"
+    wait_for_enter
+    assert_eq "$(version_of)" "${NEW_VERSION}" "installed version after the update"
+    assert_eq "$(cat "${INSTALL_DIR}/data/sentinel.txt")" "keep me" "data/ untouched"
+
+    launch_window
+    note "look at: no second 'installed' pill; then close the app"
+    wait_for_enter
+    assert_eq "$(version_of)" "${NEW_VERSION}" "installed version at the end"
+    assert_eq "$(cat "${INSTALL_DIR}/data/sentinel.txt")" "keep me" "data/ untouched"
+    stop_server
+    rm -rf "${INSTALL_DIR}"
+}
+
 # ---- deb ----------------------------------------------------------------------------------------
 
 # Installs the OLD deb with apt, updates it (a verified download), installs that with apt. Runs as
@@ -552,12 +723,19 @@ build_packages() {
         if [ "${version}" = "${NEW_VERSION}" ] && [ -n "${NEW_DIST}" ]; then
             continue
         fi
+        if [ "${version}" = "${NEW_VERSION}" ]; then
+            TRANSITUS_RELEASE_NOTES_FILE="$(native_path "${NOTES_FILE}")"
+            export TRANSITUS_RELEASE_NOTES_FILE
+        else
+            unset TRANSITUS_RELEASE_NOTES_FILE
+        fi
         for kind in ${KINDS//,/ }; do
             log "package ${kind} ${version} (e2e hooks)"
             xtask package "${kind}" --version "${version}" --e2e-update-hooks
         done
         collect_dist "${version}" "${dest}"
     done
+    unset TRANSITUS_RELEASE_NOTES_FILE
     if [ "${had_sums}" -eq 0 ]; then
         rm -f "${sums}"
     fi
@@ -580,10 +758,12 @@ make_release() {
             (cd "${RELEASE_DIST}" && sha256sum "${name}" >"SHA256SUMS.${kind}")
         fi
     done
-    printf 'End-to-end update test release %s\n' "${NEW_VERSION}" >"${WORK}/notes.md"
+    printf 'End-to-end update test release %s\nPlain notes, the second line\n' "${NEW_VERSION}" >"${WORK}/notes.txt"
     xtask release-manifest --dist "${RELEASE_DIST}" --version "${NEW_VERSION}" \
-        --output-dir "${WORK}/release" --notes-file "${WORK}/notes.md"
+        --output-dir "${WORK}/release" --notes-file "${WORK}/notes.txt" \
+        --markdown-notes-file "$(native_path "${NOTES_FILE}")"
     RELEASE_MANIFEST="${WORK}/release/release-manifest.json"
+    grep -q '"release_notes_markdown"' "${RELEASE_MANIFEST}" || fail "the manifest has no Markdown notes"
 }
 
 build_server() {
@@ -608,7 +788,9 @@ summary() {
 parse_args() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --kinds) KINDS="$2"; shift 2 ;;
+            --kinds) KINDS="$2"; KINDS_GIVEN=1; shift 2 ;;
+            --window) WINDOW=1; shift ;;
+            --markdown-notes-file) NOTES_FILE="$2"; shift 2 ;;
             --old) OLD_VERSION="$2"; shift 2 ;;
             --new) NEW_VERSION="$2"; shift 2 ;;
             --deb-mode) DEB_MODE="$2"; shift 2 ;;
@@ -629,6 +811,18 @@ parse_args() {
     for kind in ${KINDS//,/ }; do
         case "${kind}" in tarball | appimage | deb | zip | msi) ;; *) echo "bad kind: ${kind}" >&2; exit 2 ;; esac
     done
+    if [ "${WINDOW}" -eq 1 ]; then
+        [ "${KINDS_GIVEN}" -eq 1 ] || KINDS="${PORTABLE_KIND}"
+        [ "${KINDS}" = "${PORTABLE_KIND}" ] || { echo "--window takes --kinds ${PORTABLE_KIND} only" >&2; exit 2; }
+    fi
+    if [ -n "${NOTES_FILE}" ]; then
+        [ -f "${NOTES_FILE}" ] || { echo "no such file: ${NOTES_FILE}" >&2; exit 2; }
+        # Absolute: the build and xtask run from other folders.
+        NOTES_FILE="$(cd "$(dirname "${NOTES_FILE}")" && pwd)/$(basename "${NOTES_FILE}")"
+    elif [ -n "${NEW_DIST}" ]; then
+        echo "--new-dist needs --markdown-notes-file, the notes those packages were built with" >&2
+        exit 2
+    fi
 }
 
 main() {
@@ -666,11 +860,18 @@ main() {
         cargo test --locked -p transitus-app --features e2e-update-hooks --test update_hooks_release_guard
     fi
 
+    prepare_notes
     build_server
     build_packages
     OLD_DIST_DIR="${OLD_DIST:-${WORK}/dist-${OLD_VERSION}}"
     NEW_DIST_DIR="${NEW_DIST:-${WORK}/dist-${NEW_VERSION}}"
     make_release
+
+    if [ "${WINDOW}" -eq 1 ]; then
+        run_case "window (by hand)" case_window
+        summary
+        return
+    fi
 
     local kind
     for kind in ${KINDS//,/ }; do
@@ -694,6 +895,12 @@ main() {
         run_case "negative: download dropped, resumed" case_dropped_download dropped-download
         run_case "negative: download dropped, no Range support" case_dropped_download dropped-no-range --fault no-range
         run_case "negative: new version fails to start, rollback" case_failed_start
+        if old_without_recovery; then
+            note "two running copies and interrupted swap skipped: ${OLD_VERSION} has neither feature" 
+        else
+            run_case "two running copies" case_two_copies
+            run_case "interrupted portable swap" case_interrupted_swap
+        fi
     else
         note "negative cases skipped (they run on the ${PORTABLE_KIND} package)"
     fi

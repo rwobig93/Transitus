@@ -34,6 +34,15 @@ Negative cases run on the portable archive (tarball on Linux, zip on Windows), e
 - `github-unavailable`: the GitHub-shaped release answers 500 and the client, with `TRANSITUS_E2E_UPDATE_FALLBACK_URL`, still finds and installs the update through the GitLab-shaped one; the server prints both URLs (`url=` and `gitlab_url=`) on its ready line
 - failed start: `--e2e-crash-on-start` after an update; the new files stay in place (nothing is reverted without an answer), the third start prints `transitus --rollback-update` when no dialog is possible, and `--rollback-update` restores the old version
 
+Two more cases run on the portable archive:
+
+- two running copies: the new package is placed in the app's download folder, then two `--e2e-update install` start at once. Exactly one installs (`restart_required`), the other ends `failed` or `up_to_date`, the rollback copy is the old version and `data/` is unchanged
+- interrupted portable swap: the script lays out a swap cut off halfway (moved entries, a cut-off copy of the program and `applying.json`). The next start (`--e2e-crash-on-start`) puts the old files back, and the update then installs
+
+Both are skipped when `--old-dist` holds 1.7.0 or older, which has neither feature
+
+The new release carries Markdown notes, embedded in the new build only; the tarball and zip update case checks that the installed program holds their last line. `--markdown-notes-file <file>` uses your own notes, and `--new-dist` needs the file those packages were built with
+
 Every run also checks `transitus --check-for-updates --json`: `available` (exit 10) before the update and `up_to_date` (exit 0) after
 
 ## Running it
@@ -51,9 +60,29 @@ scripts\update-e2e\run.ps1 -Msi                   # also installs and uninstalls
 scripts\update-e2e\run.ps1 -Msi -MsiInstallDir $env:TEMP\tr-e2e   # the same MSI case into a custom folder
 ```
 
-Options of both scripts: `--old/--new` (`-OldVersion/-NewVersion`), `--log-dir` (`-LogDir`), `--keep` (`-Keep`); `run.sh` also has `--old-dist`/`--new-dist` to reuse built packages, `--with-tests` (the hooks unit tests and the release guard test of `transitus-app`) and `--deb-image`. The first full run builds two release versions and takes a long time; the packages land in `target/package/dist` and the copies of this run are removed from there again
+Options of both scripts: `--old/--new` (`-OldVersion/-NewVersion`), `--log-dir` (`-LogDir`), `--keep` (`-Keep`), `--old-dist` (`-OldDist`) to reuse built old packages, `--markdown-notes-file` (`-MarkdownNotesFile`), `--window` (`-Window`); `run.sh` also has `--new-dist`, `--with-tests` (the hooks unit tests and the release guard test of `transitus-app`) and `--deb-image`. The first full run builds two release versions and takes a long time; the packages land in `target/package/dist` and the copies of this run are removed from there again
 
 The logs are the command log (`commands.log`: every app run with exit code, stdout and stderr) and one request log per server (`server-N.log`, one line per request with the `Range` header, the status and any fault)
+
+## Checking the windows by hand
+
+`--window` (`-Window`) replaces all cases, on the tarball or zip only and on a desktop. It installs the old package, starts the release server and the app with its window, and prints what to look at: the offered update and its notes, the install from the window, the restart, and the pill and window after the update. Close the app and press Enter; it starts once more to show that the notice does not come back. It runs no `--e2e-update` command, which would use up the notice, and asserts only `--version` and `data/`
+
+## Updating from v1.7.0
+
+Build the v1.7.0 packages once from its tag, with `CI_COMMIT_TAG` unset
+
+```bash
+git worktree add temp/update-e2e/v1.7.0 v1.7.0
+(cd temp/update-e2e/v1.7.0 && scripts/xtask.sh package tarball --version 1.7.0 --e2e-update-hooks)   # zip on Windows
+mkdir -p temp/update-e2e/dist-1.7.0
+cp temp/update-e2e/v1.7.0/target/package/dist/transitus-1.7.0-* temp/update-e2e/dist-1.7.0/
+git worktree remove --force temp/update-e2e/v1.7.0
+scripts/update-e2e/run.sh --kinds tarball --old 1.7.0 --new 1.8.0 --old-dist temp/update-e2e/dist-1.7.0
+scripts/update-e2e/run.sh --kinds tarball --old 1.7.0 --new 1.8.0 --old-dist temp/update-e2e/dist-1.7.0 --window
+```
+
+`--new` has to be above 1.7.0. In the window run v1.7.0 must show the plain notes without markup; after its update the first start names both versions and draws the changelog once
 
 ## Safety
 

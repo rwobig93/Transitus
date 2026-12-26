@@ -138,7 +138,7 @@ Criterion benchmarks for the terminal engine are in [`crates/transitus-term/benc
 
 ### Update end-to-end test
 
-`scripts/update-e2e/run.sh` (Linux, and the Windows zip in Git Bash) and `run.ps1` (Windows, adds the per-user MSI with `-Msi`) build an old and a new version, publish the new one as a locally signed release on a loopback server and update the old install through the real updater, per install type, plus the failure cases. The [README](../../scripts/update-e2e/README.md) lists the cases, options and logs
+`scripts/update-e2e/run.sh` (Linux, and the Windows zip in Git Bash) and `run.ps1` (Windows, adds the per-user MSI with `-Msi`) build an old and a new version, publish the new one as a locally signed release on a loopback server and update the old install through the real updater, per install type, plus the failure cases, two copies updating at once and an interrupted portable swap. The new release carries Markdown notes that the new build embeds. `--window` hands the install to a tester to check the update windows by hand. The [README](../../scripts/update-e2e/README.md) lists the cases, options and logs
 
 ```bash
 scripts/update-e2e/run.sh --kinds tarball

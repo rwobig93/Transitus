@@ -9,7 +9,8 @@ The portable zip flow is the Linux one in scripts/update-e2e/run.sh run through 
 NEW one on a loopback mock release server (GitHub shape, GitLab shape as fallback) signed with a key generated for the run, installs the OLD
 one in a temp folder, updates it through the real updater, checks the restart, the rollback copy
 and data\, then runs the negative and fallback cases (tampered package, untrusted signing key, older release, GitHub unavailable with the GitLab fallback answering,
-a download cut half way and resumed, a new version that never starts and `--rollback-update`).
+a download cut half way and resumed, a new version that never starts and `--rollback-update`),
+two running copies installing at once and a portable swap cut off halfway.
 
 With -Msi it also builds both versions as MSI, installs the OLD one PER USER
 (`msiexec /i old.msi /qn ALLUSERS=2 MSIINSTALLPERUSER=1`) into the profile of the account running
@@ -36,6 +37,17 @@ Version of the installed (old) build, default 0.90.0.
 .PARAMETER NewVersion
 Version of the published (new) build, default 0.91.0.
 
+.PARAMETER OldDist
+Folder with the OLD packages already built (`--old-dist` of run.sh), instead of building them.
+
+.PARAMETER MarkdownNotesFile
+Markdown notes of the NEW release, embedded in the NEW build (`--markdown-notes-file` of
+run.sh). Default: a sample.
+
+.PARAMETER Window
+Manual check of the windows instead of all cases: the portable zip only, started with a window,
+waiting for Enter. Not with -Msi.
+
 .PARAMETER Msi
 Also run the per-user MSI case (installs and uninstalls a product in this account's profile).
 
@@ -60,6 +72,9 @@ interactive, "0" otherwise.
 
 .EXAMPLE
 scripts/update-e2e/run.ps1
+
+.EXAMPLE
+scripts/update-e2e/run.ps1 -OldVersion 1.7.0 -NewVersion 1.8.0 -OldDist temp/update-e2e/dist-1.7.0 -Window
 
 .EXAMPLE
 scripts/update-e2e/run.ps1 -Msi -LogDir update-e2e-logs
@@ -95,7 +110,16 @@ param(
 
 	[Parameter(Mandatory = $false)]
 	[ValidateSet("", "0", "1")]
-	[string]$ThirdStart = ""
+	[string]$ThirdStart = "",
+
+	[Parameter(Mandatory = $false)]
+	[string]$OldDist = "",
+
+	[Parameter(Mandatory = $false)]
+	[string]$MarkdownNotesFile = "",
+
+	[Parameter(Mandatory = $false)]
+	[switch]$Window
 )
 
 #region Script Execution
@@ -105,6 +129,16 @@ $ErrorActionPreference = "Stop"
 try {
 	if ($MsiInstallDir -and -not $Msi) {
 		throw "-MsiInstallDir needs -Msi"
+	}
+	if ($Window -and $Msi) {
+		throw "-Window checks the portable zip only; leave out -Msi"
+	}
+	# Before the location changes, and with the slashes Git Bash reads.
+	if ($OldDist) {
+		$OldDist = (Resolve-Path $OldDist).Path -replace "\\", "/"
+	}
+	if ($MarkdownNotesFile) {
+		$MarkdownNotesFile = (Resolve-Path $MarkdownNotesFile).Path -replace "\\", "/"
 	}
 	$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 	Set-Location $repoRoot
@@ -120,6 +154,9 @@ try {
 	$failed = $false
 	try {
 		$portable = [PortableFlow]::new($repoRoot, $work, $LogDir, $OldVersion, $NewVersion, $Msi.IsPresent, $ThirdStart)
+		$portable.OldDist = $OldDist
+		$portable.MarkdownNotesFile = $MarkdownNotesFile
+		$portable.Window = $Window.IsPresent
 		if (-not $portable.Run()) {
 			$failed = $true
 		}
@@ -239,6 +276,9 @@ class PortableFlow {
 	[string]$NewVersion
 	[bool]$WithMsi
 	[string]$ThirdStart
+	[string]$OldDist
+	[string]$MarkdownNotesFile
+	[bool]$Window
 
 	PortableFlow([string]$repoRoot, [string]$work, [string]$logDir, [string]$oldVersion, [string]$newVersion, [bool]$withMsi, [string]$thirdStart) {
 		$this.RepoRoot = $repoRoot
@@ -286,7 +326,17 @@ class PortableFlow {
 		# those lines into errors (a method-local preference, the script sets Stop).
 		$ErrorActionPreference = "Continue"
 		# A class method drops unreturned output, so stream run.sh to the job log.
-		& $bash "scripts/update-e2e/run.sh" --kinds $kinds --old $this.OldVersion --new $this.NewVersion --work-dir $this.Work --log-dir $this.LogDir 2>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message } else { Write-Host "$_" } }
+		$options = @()
+		if ($this.OldDist) {
+			$options += @("--old-dist", $this.OldDist)
+		}
+		if ($this.MarkdownNotesFile) {
+			$options += @("--markdown-notes-file", $this.MarkdownNotesFile)
+		}
+		if ($this.Window) {
+			$options += "--window"
+		}
+		& $bash "scripts/update-e2e/run.sh" --kinds $kinds --old $this.OldVersion --new $this.NewVersion --work-dir $this.Work --log-dir $this.LogDir $options 2>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message } else { Write-Host "$_" } }
 		$exitCode = $LASTEXITCODE
 		return ($exitCode -eq 0)
 	}

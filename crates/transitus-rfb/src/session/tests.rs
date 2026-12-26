@@ -1590,6 +1590,35 @@ async fn a_copy_sent_mid_update_stays_ahead_of_the_keys_after_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_newer_copy_replaces_one_that_waits_for_the_update() {
+    for newer in ["new".to_owned(), "n".repeat(INPUT_LIMIT)] {
+        let (connection, mut server, rest) = half_updated(false).await;
+        let handle = &connection.handle;
+        // Too long to go out ahead of the update's end.
+        let older = handle.send_clipboard("x".repeat(INPUT_LIMIT));
+        settle().await;
+        let copied = handle.send_clipboard(newer.clone());
+        settle().await;
+        server.io.write_all(&rest).await.unwrap();
+        settle().await;
+        assert!(handle.key(true, 0x76, None));
+
+        let mut texts = Vec::new();
+        loop {
+            let message = sent(&mut server).await;
+            match message[0] {
+                4 => break,
+                6 => texts.push(String::from_utf8(message[8..].to_vec()).unwrap()),
+                _ => {}
+            }
+        }
+        assert!(texts == [newer], "{} copies arrived", texts.len());
+        assert!(older.await.is_err());
+        copied.await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn input_beyond_the_cap_is_dropped_while_the_server_stalls() {
     const MOVES: usize = 40_000;
     let (connection, mut server, _rest) = half_updated(false).await;

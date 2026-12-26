@@ -241,6 +241,7 @@ where
                     return Ok(Err(Ended::Closed));
                 }
                 Command::SendClipboard(text, reply) => {
+                    replace_copies(deferred);
                     // Ahead of the keys typed after it, so that they paste this text.
                     let offer = clipboard_offer(self.features, &text).await?;
                     if self.input.push(&offer, INPUT_LIMIT) {
@@ -343,7 +344,7 @@ where
                     cursor,
                     resized,
                     layouts,
-                } = self.draw_ops(&rectangles)?;
+                } = self.draw_ops(rectangles)?;
                 if !ops.is_empty() {
                     sink.apply(&ops).map_err(RfbError::Protocol)?;
                     alive &= events.redraw();
@@ -443,7 +444,7 @@ where
 
     /// The drawing steps of one update, the newest cursor shape, whether it resized and the
     /// screen layouts it carried.
-    fn draw_ops(&mut self, rectangles: &[DecodedRectangle]) -> Result<Steps, RfbError> {
+    fn draw_ops(&mut self, rectangles: Vec<DecodedRectangle>) -> Result<Steps, RfbError> {
         let mut ops = Vec::with_capacity(rectangles.len());
         let mut cursor = None;
         let mut resized = false;
@@ -468,9 +469,9 @@ where
                     width: header.width,
                     height: header.height,
                     encoding,
-                    rgba: self.rgba(&rectangle.data)?,
+                    rgba: self.rgba(rectangle.data)?,
                 }),
-                _ => match PseudoRectangle::from_rectangle(rectangle)? {
+                _ => match PseudoRectangle::from_rectangle(&rectangle)? {
                     Some(PseudoRectangle::Cursor(image)) => cursor = Some(image),
                     Some(PseudoRectangle::DesktopSize(size)) => {
                         self.width = size.width;
@@ -507,14 +508,14 @@ where
         })
     }
 
-    /// Converts decoded pixels in the negotiated format to opaque RGBA8.
-    fn rgba(&self, data: &[u8]) -> Result<Vec<u8>, RfbError> {
+    /// Converts decoded pixels in the negotiated format to opaque RGBA8, in place for the
+    /// preferred format.
+    fn rgba(&self, mut data: Vec<u8>) -> Result<Vec<u8>, RfbError> {
         if self.format == PREFERRED_PIXEL_FORMAT {
-            let mut rgba = data.to_vec();
-            for pixel in rgba.as_chunks_mut::<4>().0 {
+            for pixel in data.as_chunks_mut::<4>().0 {
                 pixel[3] = 255;
             }
-            return Ok(rgba);
+            return Ok(data);
         }
         let bytes = self.codec.bytes_per_pixel();
         let mut rgba = Vec::with_capacity(data.len() / bytes * 4);
@@ -559,6 +560,19 @@ fn admit(command: Command, view_only: bool) -> Option<Command> {
         }
         command => Some(command),
     }
+}
+
+/// Drops the copies that wait in `deferred` because a newer one is here: sent after it, an older
+/// text would be the one the server keeps.
+fn replace_copies(deferred: &mut VecDeque<Command>) {
+    let waiting = std::mem::take(deferred);
+    deferred.extend(waiting.into_iter().filter_map(|command| match command {
+        Command::SendClipboard(_, reply) => {
+            let _ = reply.send(Err("a newer copy replaced this one".to_owned()));
+            None
+        }
+        command => Some(command),
+    }));
 }
 
 /// Keeps `command` for later; false when too many wait already.

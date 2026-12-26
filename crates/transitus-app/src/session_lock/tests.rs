@@ -14,7 +14,8 @@ use transitus_ssh::credentials::{CredentialError, CredentialProvider};
 use transitus_ssh::jump::{JumpHop, ProxyChain};
 use transitus_ssh::prompt::AuthPause;
 use transitus_vault::{
-    EntryKind, KeyringStore, MasterPasswordKek, Result as VaultResult, VaultEntry, VaultError,
+    EntryKind, KeyringStore, MasterPasswordKek, Result as VaultResult, UnattendedKeyringKek,
+    VaultEntry, VaultError,
 };
 
 use super::*;
@@ -1937,7 +1938,15 @@ fn a_lock_during_a_rotation_locks_when_the_rotation_ends() {
 
 #[test]
 fn a_lock_during_a_password_change_locks_when_the_change_ends() {
-    let (mut lock, _start, _dir) = manager_with_typed_text();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let keyring = MemoryKeyring::default();
+    let mut vault = keyring_vault(dir.path(), &keyring);
+    let vault_id = vault.id();
+    let unattended = UnattendedKeyringKek::with_store(Box::new(keyring.clone()), vault_id);
+    unattended.provision().expect("provision");
+    vault.enroll(&unattended).expect("enroll");
+    let mut lock = SessionLock::new(Some(vault));
+    let _ = lock.open_manager();
     let retired = Arc::new(Mutex::new(Vec::new()));
     let seen = retired.clone();
     lock.manager = VaultManager::with_retire(move |id| {
@@ -1945,19 +1954,20 @@ fn a_lock_during_a_password_change_locks_when_the_change_ends() {
         Ok(())
     });
     let vault = lock.vault().expect("vault");
-    let held = HeldVault::of(&vault);
-    let vault_id = held.id();
-    lock.lock();
-    assert_eq!(lock.state(), VaultState::Locked);
-    drop(held);
+    // Reading the old key asks for the lock, so it comes in the middle of the change.
+    let old = KeyringKek::with_store(
+        Box::new(LockingKeyring(keyring, lock.lock_request.clone())),
+        vault_id,
+    );
+    let new = password_kek(PASSWORD);
+
+    let result = vault_manager::Change::switch(&vault, &old, &new);
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!lock.lock_request.pending(), "locked before the UI knows");
+    lock.refresh_state();
     assert_locked(&lock);
 
-    let _ = lock.manager_update(vault_manager::Message::PasswordChanged(Ok(
-        vault_manager::Changed {
-            vault_id,
-            unattended_dropped: true,
-        },
-    )));
+    let _ = lock.manager_update(vault_manager::Message::PasswordChanged(result));
 
     assert_eq!(
         lock.take_notice().as_deref(),
@@ -1968,6 +1978,8 @@ fn a_lock_during_a_password_change_locks_when_the_change_ends() {
         [vault_id],
         "the keyring entry of the dropped slot is still deleted"
     );
+    let mut vault = vault.lock_recover();
+    vault.unlock(&new).expect("the new password opens it");
 }
 
 #[test]

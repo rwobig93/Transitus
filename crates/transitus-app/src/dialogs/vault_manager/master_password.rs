@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use iced::widget::{column, text};
 use iced::{Element, Task};
 use transitus_core::logging::Secret;
-use transitus_vault::{Slot, Vault, VaultError};
+use transitus_vault::{KekProvider, Slot, Vault, VaultError};
 use uuid::Uuid;
 
 use super::Message;
@@ -110,10 +110,19 @@ impl Change {
         let new = keks
             .password(self.new)
             .map_err(|err| KeyFailure::of(&err))?;
+        Self::switch(vault, &old, &new)
+    }
+
+    /// The change itself; holds the vault until it is done.
+    pub(crate) fn switch(
+        vault: &Mutex<Vault>,
+        old: &dyn KekProvider,
+        new: &dyn KekProvider,
+    ) -> Result<Changed, KeyFailure> {
         let mut vault = HeldVault::of(vault);
         let had_unattended = Self::has_unattended(&vault);
         vault
-            .switch_kek(&old, &new)
+            .switch_kek(old, new)
             .map_err(|err| KeyFailure::of(&err))?;
         tracing::info!(vault_id = %vault.id(), "master password changed in the credential manager");
         Ok(Changed {

@@ -27,7 +27,7 @@ The options sit in a card at the right of the panel, in this order: **Add sent c
 1. Connect to the three sessions
 2. Open the **Send to sessions** panel by clicking the **Send to sessions** tab at the bottom of the window (the tab is part of the Extensibility drawer: the panel floats over the sessions without shrinking them; Esc, clicking outside it or clicking the tab again closes it). If you set **Extensibility opens on** to **Hover** in [Settings](settings.md), pointing at the tab opens it too. Switch on **Close on action** in the panel header to close the panel after every send, whether it reached every session or not
 3. In the target list pick **All tabs in window**. Each tab row shows `»` when the next send reaches it
-4. Type `show version` and press Enter, or choose **Send** (the text box in the bar next to the tabs does the same, with the panel closed). Shift+Enter adds a line to the text box instead of sending
+4. Type `show version` and press Enter, or choose **Send** (the text box in the bar next to the tabs does the same, with the panel closed). Shift+Enter adds a line to the text box instead of sending. The strip under the text box makes it taller or shorter: drag it, or Tab to it and press Up or Down
 5. The notice reads `Sent to 3 sessions`. Each session receives the text and a line ending, as if you had typed it and pressed Enter
 
 ## Choose who receives it

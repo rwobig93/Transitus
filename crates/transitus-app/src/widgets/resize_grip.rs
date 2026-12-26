@@ -9,15 +9,21 @@
 //! The pointer is tracked from the events' window positions, which a scrolling parent does not
 //! shift, so the distance stays right inside a scrollable.
 //!
+//! The strip also takes keyboard focus: while focused, Up and Down publish one step of a drag
+//! and its end.
+//!
 //! [`drag_handle`] is the same drag drawn as a narrow handle at the side of a list row, for
 //! moving the row up or down; it fills the height of its row.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
-use iced::advanced::widget::{Tree, Widget, tree};
+use iced::advanced::widget::{Operation, Tree, Widget, operation, tree};
 use iced::advanced::{Clipboard, Shell};
-use iced::{Element, Event, Length, Rectangle, Size, Theme, mouse, window};
+use iced::keyboard::key::Named;
+use iced::{Element, Event, Length, Rectangle, Size, Theme, keyboard, mouse, window};
 
+use super::key_button::{draw_focus_ring, is_plain};
+use super::split::STEP;
 use crate::style;
 use crate::theme::Derived;
 
@@ -117,12 +123,28 @@ struct Drag {
     pointer: Option<f32>,
     pressed: bool,
     origin: Option<f32>,
+    focused: bool,
+}
+
+impl operation::Focusable for Drag {
+    fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    fn focus(&mut self) {
+        self.focused = true;
+    }
+
+    fn unfocus(&mut self) {
+        self.focused = false;
+    }
 }
 
 impl<Message: Clone> ResizeGrip<'_, Message> {
     fn end(&self, drag: &mut Drag, shell: &mut Shell<'_, Message>) {
         *drag = Drag {
             pointer: drag.pointer,
+            focused: drag.focused,
             ..Drag::default()
         };
         shell.publish(self.on_end.clone());
@@ -152,6 +174,19 @@ where
         layout::atomic(limits, size.width, size.height)
     }
 
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        _: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        // A row handle stays pointer only: its list has Up and Down buttons.
+        if self.look == Look::Strip {
+            operation.focusable(None, layout.bounds(), tree.state.downcast_mut::<Drag>());
+        }
+    }
+
     fn update(
         &mut self,
         tree: &mut Tree,
@@ -173,11 +208,24 @@ where
                     shell.request_redraw();
                 }
             }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-                if cursor.is_over(layout.bounds()) =>
-            {
-                drag.pressed = true;
-                drag.origin = drag.pointer;
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let over = cursor.is_over(layout.bounds());
+                drag.focused = over && self.look == Look::Strip;
+                if over {
+                    drag.pressed = true;
+                    drag.origin = drag.pointer;
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(key @ (Named::ArrowUp | Named::ArrowDown)),
+                modifiers,
+                ..
+            }) if drag.focused && !drag.pressed && is_plain(*modifiers) => {
+                let step = if *key == Named::ArrowUp { -STEP } else { STEP };
+                shell.publish((self.on_change)(step));
+                shell.publish(self.on_end.clone());
                 shell.capture_event();
                 shell.request_redraw();
             }
@@ -215,7 +263,7 @@ where
         _: &renderer::Style,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
         let active = tree.state.downcast_ref::<Drag>().pressed || cursor.is_over(bounds);
@@ -232,6 +280,9 @@ where
                 },
                 color,
             );
+        }
+        if tree.state.downcast_ref::<Drag>().focused {
+            draw_focus_ring(renderer, bounds, viewport, theme);
         }
     }
 }
@@ -313,6 +364,51 @@ mod tests {
         assert!(
             probe.send_at(&[moved(ON_GRIP)], ON_GRIP).is_empty(),
             "moving after the drag reports nothing"
+        );
+    }
+
+    fn arrow(key: Named) -> Event {
+        crate::dialogs::keys::harness::press(key, false)
+    }
+
+    #[test]
+    fn a_focused_strip_resizes_with_up_and_down() {
+        let mut probe = grip();
+        probe.apply(iced::widget::operation::focus_next::<()>());
+
+        assert_eq!(
+            probe.send(&[arrow(Named::ArrowDown)]),
+            [Seen::Moved(16.0), Seen::Ended]
+        );
+        assert_eq!(
+            probe.send(&[arrow(Named::ArrowUp)]),
+            [Seen::Moved(-16.0), Seen::Ended]
+        );
+    }
+
+    #[test]
+    fn an_unfocused_strip_ignores_arrows() {
+        let mut probe = grip();
+        assert!(probe.send(&[arrow(Named::ArrowDown)]).is_empty());
+
+        let _ = probe.send_at(&[moved(ON_GRIP), press(), release()], ON_GRIP);
+        assert!(
+            !probe.send(&[arrow(Named::ArrowDown)]).is_empty(),
+            "a press focuses"
+        );
+
+        let off = Point::new(100.0, 30.0);
+        let _ = probe.send_at(&[moved(off), press(), release()], off);
+        assert!(probe.send(&[arrow(Named::ArrowDown)]).is_empty());
+    }
+
+    #[test]
+    fn tab_reaches_the_strip_but_not_the_row_handle() {
+        assert_eq!(grip().focusable_count(), 1);
+        let handle: Element<'_, Seen> = drag_handle(Seen::Moved, Seen::Ended).into();
+        assert_eq!(
+            Probe::sized(handle, Size::new(200.0, 40.0)).focusable_count(),
+            0
         );
     }
 

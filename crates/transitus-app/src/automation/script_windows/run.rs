@@ -30,6 +30,7 @@ use crate::style::{self, PillKind};
 use crate::widgets::key_value_rows::KeyValueRows;
 use crate::widgets::readonly_text::ReadonlyText;
 use crate::widgets::resizable_text::{ResizableHeight, resizable_text};
+use crate::widgets::reveal_focused;
 use crate::widgets::ui::{ButtonKind, ButtonRow, Collapsible, Pill, SectionHeader, WindowHeader};
 
 /// The Copy summary button.
@@ -324,7 +325,8 @@ impl RunWindow {
             }
             Message::OutputResized => {
                 self.output_height.end();
-                Update::none()
+                // A keyboard resize can push the focused grip out of view.
+                Update::task(reveal_focused::task())
             }
             Message::ResizeSection(position, delta) => {
                 if let (Some(height), Some(section)) = (
@@ -339,7 +341,7 @@ impl RunWindow {
                 if let Some(height) = self.section_heights.get_mut(position) {
                     height.end();
                 }
-                Update::none()
+                Update::task(reveal_focused::task())
             }
             Message::Toggle(key) => {
                 self.chosen = true;
@@ -958,6 +960,15 @@ mod tests {
             .output_height
             .shown(RunWindow::default_height(&reopened.output));
         assert_eq!(fresh, start);
+    }
+
+    #[test]
+    fn the_end_of_a_resize_scrolls_the_focused_grip_into_view() {
+        let (_panel, _clock, mut window) = started();
+
+        for message in [Message::OutputResized, Message::SectionResized(0)] {
+            assert_eq!(window.update(message).task.units(), 1);
+        }
     }
 
     #[test]

@@ -291,7 +291,7 @@ fn typed_answers_never_show_up_in_debug_output() {
 /// The typed answers are held in wiping types.
 #[test]
 fn typed_answers_are_held_in_zeroizing_buffers() {
-    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &[T]) {}
+    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
     let (reply, _answer) = oneshot::channel();
     let mut queue = PromptQueue::default();
     queue.on_hub(HubEvent::Auth {
@@ -304,8 +304,60 @@ fn typed_answers_are_held_in_zeroizing_buffers() {
     let Some((_, Pending::Auth { answers, .. })) = queue.items.front() else {
         panic!("the auth dialog is first");
     };
-    assert_zeroize_on_drop(answers);
+    assert_zeroize_on_drop(answers[0].zeroizing());
     assert_eq!(answers[0].as_str(), "hunter2");
+}
+
+/// What the input focused `tabs` steps after the first control holds, one typed "x" included.
+fn text_in_input(queue: &PromptQueue, tabs: usize) -> String {
+    let mut ui = Ui::new(queue.view().expect("dialog shown"));
+    ui.focus(PROMPT_INPUT_ID);
+    (0..tabs).for_each(|_| ui.tab());
+    match ui.type_text("x").into_iter().next() {
+        Some(
+            Message::Input(_, text)
+            | Message::Entry(EntryMessage::Password(text) | EntryMessage::Passphrase(text)),
+        ) => text,
+        other => panic!("not an edit of a text field: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_text_given_to_the_input_is_never_the_password() {
+    let masked = format!("{}x", "\u{2022}".repeat(7));
+
+    let mut queue = PromptQueue::default();
+    let (_asking, _) = ask_sign_in(&mut queue, password_request()).await;
+    queue.update(Message::Input(0, "hunter2".into()));
+    assert_eq!(text_in_input(&queue, 0), masked, "an authentication answer");
+
+    let mut queue = PromptQueue::default();
+    let (_asking, _) = ask_sign_in(&mut queue, sign_in_request(true, true)).await;
+    queue.update(Message::Entry(EntryMessage::Password("hunter2".into())));
+    assert_eq!(text_in_input(&queue, 0), masked, "a sign-in password");
+
+    queue.update(Message::Entry(EntryMessage::Method(EntryMethod::KeyFile)));
+    queue.update(Message::Entry(EntryMessage::Passphrase("hunter2".into())));
+    assert_eq!(text_in_input(&queue, 2), masked, "a key passphrase");
+}
+
+#[tokio::test]
+async fn an_answer_the_server_asks_to_echo_is_shown() {
+    let mut request = password_request();
+    request.fields[0].echo = true;
+    let mut queue = PromptQueue::default();
+    let (asking, _) = ask_sign_in(&mut queue, request).await;
+    queue.update(Message::Input(0, "alice".into()));
+
+    let edited = text_in_input(&queue, 0);
+    assert_eq!(edited, "alicex");
+    queue.update(Message::Input(0, edited));
+    queue.update(Message::Submit);
+
+    let PromptResponse::Answers(answers) = bounded(asking).await.expect("task") else {
+        panic!("expected the answer");
+    };
+    assert_eq!(answers[0].expose_secret(), "alicex");
 }
 
 use iced::keyboard::key::Named;

@@ -106,6 +106,32 @@ fn a_key_file_needs_a_path_and_the_username_is_trimmed() {
 }
 
 #[test]
+fn the_sign_in_answer_holds_the_typed_password_and_passphrase() {
+    let mut entry = entry(&[EntryMethod::Password, EntryMethod::KeyFile]).with_username("alice");
+    entry.update(EntryMessage::Password("hunter2".into()));
+    entry.update(EntryMessage::KeyPath("/keys/id".into()));
+    entry.update(EntryMessage::Passphrase("open sesame".into()));
+
+    assert_eq!(
+        entry.take(),
+        Some(EnteredCredential::Password {
+            username: "alice".into(),
+            password: Zeroizing::new("hunter2".into()),
+        })
+    );
+    entry.update(EntryMessage::Method(EntryMethod::KeyFile));
+    assert_eq!(
+        entry.take(),
+        Some(EnteredCredential::KeyFile {
+            username: "alice".into(),
+            path: "/keys/id".into(),
+            passphrase: Zeroizing::new("open sesame".into()),
+        })
+    );
+    assert!(entry.password.is_empty() && entry.passphrase.is_empty());
+}
+
+#[test]
 fn a_saved_credential_needs_a_choice() {
     let id = CredentialRef::random();
     let mut entry = entry(&[EntryMethod::Saved]).with_saved(SavedCredentials::Available(vec![

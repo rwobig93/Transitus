@@ -3,9 +3,9 @@
 //! give it the methods their protocol takes ([`EntryMethod::for_protocol`]); it owns the typed
 //! fields, validates them and hands them over as an [`EnteredCredential`].
 //!
-//! Typed secrets live in `Zeroizing` strings, `Debug` never prints them, and the component never
-//! records anything: a key file path typed here reaches [`KeyFileHistory`] only when the caller
-//! records it, so a caller that must remember nothing simply does not.
+//! Typed secrets live in [`SecretField`]s and are always drawn masked, `Debug` never prints them,
+//! and the component never records anything: a key file path typed here reaches [`KeyFileHistory`]
+//! only when the caller records it, so a caller that must remember nothing simply does not.
 //!
 //! [`KeyFileHistory`]: super::KeyFileHistory
 
@@ -20,6 +20,7 @@ use transitus_core::sync::MutexExt;
 use transitus_vault::Vault;
 use zeroize::Zeroizing;
 
+use crate::dialogs::secret_field::SecretField;
 use crate::import_export::picker::{FileRequest, PickKind};
 use crate::session_lock::CredentialName;
 use crate::strings;
@@ -190,12 +191,12 @@ pub struct CredentialEntry {
     method: EntryMethod,
     /// `None` when the username is fixed elsewhere and the entry has no field for it.
     username: Option<String>,
-    password: Zeroizing<String>,
+    password: SecretField,
     allow_empty_password: bool,
     /// The username field may stay empty (a server that takes a password only ignores it).
     optional_username: bool,
     key_path: String,
-    passphrase: Zeroizing<String>,
+    passphrase: SecretField,
     /// The key files used before that still exist.
     history: Vec<String>,
     saved: SavedCredentials,
@@ -218,11 +219,11 @@ impl CredentialEntry {
             methods: methods.to_vec(),
             method,
             username: None,
-            password: Zeroizing::default(),
+            password: SecretField::default(),
             allow_empty_password: false,
             optional_username: false,
             key_path: String::new(),
-            passphrase: Zeroizing::default(),
+            passphrase: SecretField::default(),
             history: Vec::new(),
             saved: SavedCredentials::default(),
             chosen: None,
@@ -287,10 +288,9 @@ impl CredentialEntry {
                     self.username = Some(name);
                 }
             }
-            // The old text is wiped as it is replaced.
-            EntryMessage::Password(password) => self.password = Zeroizing::new(password),
+            EntryMessage::Password(password) => self.password.set(password),
             EntryMessage::KeyPath(path) => self.key_path = path,
-            EntryMessage::Passphrase(passphrase) => self.passphrase = Zeroizing::new(passphrase),
+            EntryMessage::Passphrase(passphrase) => self.passphrase.set(passphrase),
             EntryMessage::Saved(id) => self.chosen = Some(id),
         }
     }
@@ -336,12 +336,12 @@ impl CredentialEntry {
             EntryMethod::Saved => EnteredCredential::Saved(self.chosen?),
             EntryMethod::Password => EnteredCredential::Password {
                 username,
-                password: std::mem::take(&mut self.password),
+                password: take_typed(&mut self.password),
             },
             EntryMethod::KeyFile => EnteredCredential::KeyFile {
                 username,
                 path: PathBuf::from(self.key_path.trim()),
-                passphrase: std::mem::take(&mut self.passphrase),
+                passphrase: take_typed(&mut self.passphrase),
             },
         })
     }
@@ -429,11 +429,11 @@ impl CredentialEntry {
                 content = content.push(self.saved_view(wrap, &commands));
             }
             EntryMethod::Password => {
-                let mut field =
-                    style::text_field(strings::PROMPT_ANSWER_PLACEHOLDER, &self.password)
-                        .secure(true)
-                        .on_input(move |value| wrap(EntryMessage::Password(value)))
-                        .on_submit(commands.submit.clone());
+                let mut field = self
+                    .password
+                    .masked(strings::PROMPT_ANSWER_PLACEHOLDER)
+                    .on_input(move |value| wrap(EntryMessage::Password(value)))
+                    .on_submit(commands.submit.clone());
                 if let Some(id) = focus_id() {
                     field = field.id(id);
                 }
@@ -472,8 +472,8 @@ impl CredentialEntry {
                     .push(
                         column![
                             text(strings::PROMPT_KEY_PASSPHRASE_LABEL),
-                            style::text_field(strings::PROMPT_ANSWER_PLACEHOLDER, &self.passphrase)
-                                .secure(true)
+                            self.passphrase
+                                .masked(strings::PROMPT_ANSWER_PLACEHOLDER)
                                 .on_input(move |value| wrap(EntryMessage::Passphrase(value)))
                                 .on_submit(commands.submit.clone()),
                         ]
@@ -528,6 +528,11 @@ impl CredentialEntry {
         }
         content.into()
     }
+}
+
+/// Moves the typed text out of `field`, leaving it empty; the original is wiped.
+fn take_typed(field: &mut SecretField) -> Zeroizing<String> {
+    Zeroizing::new(field.take().expose_secret().clone())
 }
 
 #[cfg(test)]

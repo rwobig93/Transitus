@@ -139,6 +139,88 @@ fn the_gateway_account_is_asked_apart_from_the_servers_and_needs_its_own_user_na
     assert!(!format!("{gateway:?}").contains("gateway-secret"));
 }
 
+/// An account dialog that asks only for the RD Gateway account.
+fn gateway_queue() -> PromptQueue {
+    let mut queue = PromptQueue::default();
+    queue.ask_account(
+        AccountRequest {
+            target: target(),
+            tab: None,
+            needs_password: false,
+            card_sign_in: false,
+            gateway: Some(GatewayAsk {
+                endpoint: "gw.example.com:443".into(),
+                username: "gw-alice".into(),
+            }),
+            passwords: VaultPasswords::default(),
+        },
+        "alice".into(),
+        MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
+        None,
+    );
+    queue
+}
+
+/// A security key PIN question and the answer it waits for.
+fn pin_queue() -> (PromptQueue, oneshot::Receiver<Option<Secret<String>>>) {
+    let (tx, rx) = oneshot::channel();
+    let mut queue = PromptQueue::default();
+    queue.ask_webauthn_pin(PinAsk {
+        tab: TabId::test(1),
+        session: "win".into(),
+        rp_id: "login.example.com".into(),
+        retries: 7,
+        purpose: PinPurpose::Ceremony,
+        reply: Reply::new(tx),
+    });
+    (queue, rx)
+}
+
+#[test]
+fn the_text_given_to_the_input_is_never_the_password() {
+    let masked = format!("{}x", "\u{2022}".repeat(6));
+
+    let mut queue = gateway_queue();
+    queue.update(Message::GatewayPassword("secret".into()));
+    let mut ui = Ui::new(queue.view().expect("dialog"));
+    ui.focus(INPUT_ID);
+    ui.tab();
+    ui.tab();
+    let [Message::GatewayPassword(text)] = &ui.type_text("x")[..] else {
+        panic!("an edit of the gateway password");
+    };
+    assert_eq!(*text, masked);
+
+    let (mut queue, _answer) = pin_queue();
+    queue.update(Message::Pin("246810".into()));
+    let mut ui = Ui::new(queue.view().expect("dialog"));
+    ui.focus(INPUT_ID);
+    let [Message::Pin(text)] = &ui.type_text("x")[..] else {
+        panic!("an edit of the PIN");
+    };
+    assert_eq!(*text, masked);
+}
+
+#[test]
+fn the_answer_holds_the_typed_gateway_password_and_pin() {
+    let mut queue = gateway_queue();
+    queue.update(Message::GatewayPassword("gateway-secret".into()));
+    let Outcome::Connect {
+        gateway: Some(gateway),
+        ..
+    } = queue.update(Message::Submit)
+    else {
+        panic!("a complete account connects");
+    };
+    assert_eq!(gateway.password(), "gateway-secret");
+
+    let (mut queue, mut answer) = pin_queue();
+    queue.update(Message::Pin("246810".into()));
+    queue.update(Message::Submit);
+    let pin = answer.try_recv().expect("answered").expect("a PIN");
+    assert_eq!(pin.expose_secret(), "246810");
+}
+
 #[test]
 fn a_gateway_certificate_question_says_it_is_the_gateways() {
     let mut unknown = certificate(TrustProblem::Unknown {

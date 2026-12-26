@@ -18,8 +18,9 @@
 //!
 //! Server-supplied prompt text is shown verbatim as plain text (control characters removed),
 //! never through the terminal emulator, and nothing is answered on the user's behalf. Typed
-//! secrets go into `Secret` when submitted and the draft is zeroized when the prompt ends;
-//! copies iced makes while typing are outside our control. Nothing here logs answers.
+//! answers live in [`SecretField`]s, go into `Secret` when submitted and are zeroized when the
+//! prompt ends; iced is given only bullets unless the server asks for an answer to be echoed.
+//! Nothing here logs answers.
 //! Host key decisions are the verifier's: a changed key is only a notice here, and the
 //! override needs the new fingerprint typed in after checking it out of band.
 //!
@@ -66,7 +67,6 @@ use transitus_ssh::prompt::{
     AuthPrompter, KeyFileAnswer, PromptKind, PromptRequest, PromptResponse, TrustedX11Request,
 };
 use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
-use zeroize::Zeroizing;
 
 pub use self::certificate::CertificateRequest;
 pub use self::credential_entry::{
@@ -80,6 +80,7 @@ use self::sign_in::SignInNote;
 use super::spec::ConnectSpec;
 use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
+use crate::dialogs::secret_field::SecretField;
 use crate::import_export::picker::FileRequest;
 use crate::remote_prompt::Reply;
 use crate::session_lock::VaultSlot;
@@ -292,7 +293,7 @@ enum Pending {
         request: Box<PromptRequest>,
         tab: Option<TabId>,
         /// Typed answers (passwords, PINs); wiped when the prompt ends.
-        answers: Vec<Zeroizing<String>>,
+        answers: Vec<SecretField>,
         /// The method choice and key file of a sign-in prompt.
         sign_in: Option<Box<CredentialEntry>>,
         reply: Reply<PromptResponse>,
@@ -600,7 +601,7 @@ impl PromptQueue {
                 let answers = request
                     .fields
                     .iter()
-                    .map(|_| Zeroizing::new(String::new()))
+                    .map(|_| SecretField::default())
                     .collect();
                 let sign_in = sign_in_method::entry_of(
                     &request,
@@ -815,16 +816,12 @@ impl PromptQueue {
             },
             (Pending::Auth { answers, .. }, Message::Input(index, value)) => {
                 if let Some(answer) = answers.get_mut(index) {
-                    // The old text is wiped as it is replaced; the new text moves in unchanged.
-                    *answer = Zeroizing::new(value);
+                    answer.set(value);
                 }
                 (false, Outcome::Nothing)
             }
             (Pending::Auth { answers, reply, .. }, Message::Submit) => {
-                let secrets = answers
-                    .iter_mut()
-                    .map(|answer| Secret::new(std::mem::take(&mut **answer)))
-                    .collect();
+                let secrets = answers.iter_mut().map(SecretField::take).collect();
                 reply.send(PromptResponse::Answers(secrets));
                 (true, Outcome::Nothing)
             }
@@ -1041,10 +1038,7 @@ fn plain(input: &str) -> String {
     lines.join("\n")
 }
 
-fn auth_view<'a>(
-    request: &'a PromptRequest,
-    answers: &'a [Zeroizing<String>],
-) -> Element<'a, Message> {
+fn auth_view<'a>(request: &'a PromptRequest, answers: &'a [SecretField]) -> Element<'a, Message> {
     let mut content = column![
         WindowHeader::new(strings::prompt_auth_title(&request.kind)),
         text(strings::prompt_for(
@@ -1064,10 +1058,13 @@ fn auth_view<'a>(
         content = content.push(text(strings::prompt_attempt(request.attempt)).style(text::danger));
     }
     for (index, (field, answer)) in request.fields.iter().zip(answers).enumerate() {
-        let mut input = style::text_field(strings::PROMPT_ANSWER_PLACEHOLDER, answer)
-            .secure(!field.echo)
-            .on_input(move |value| Message::Input(index, value))
-            .on_submit(Message::Submit);
+        let mut input = if field.echo {
+            answer.plain(strings::PROMPT_ANSWER_PLACEHOLDER)
+        } else {
+            answer.masked(strings::PROMPT_ANSWER_PLACEHOLDER)
+        }
+        .on_input(move |value| Message::Input(index, value))
+        .on_submit(Message::Submit);
         if index == 0 {
             input = input.id(PROMPT_INPUT_ID);
         }

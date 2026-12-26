@@ -9,8 +9,9 @@
 //! is closed), and a *changed* certificate gets its own prompt with the previous and the
 //! presented fingerprint side by side, "Close" first and "Update and connect" never the default,
 //! and no trust-once. A typed password (the server's or the gateway's) becomes a `Secret` on
-//! submit and the draft is zeroized whenever the dialog ends. Certificate names come from the
-//! server and are shown as plain text, control characters removed.
+//! submit; until then it lives, like a security key PIN, in a [`SecretField`] that is drawn from
+//! bullets only and wiped whenever the dialog ends. Certificate names come from the server and are
+//! shown as plain text, control characters removed.
 //!
 //! # Keyboard
 //!
@@ -31,7 +32,6 @@ use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_rdp::channels::webauthn::{OperationKind, PinPurpose};
 use transitus_rdp::{CertificateRole, TrustDecision, TrustProblem, UntrustedCertificate};
-use zeroize::Zeroizing;
 
 use super::RdpTarget;
 use super::gateway::GatewayAccount;
@@ -40,6 +40,7 @@ use super::vault_read::VaultPasswords;
 use super::webauthn::{AllowAsk, PinAsk, TouchAsk, timeout_seconds};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::home::DialogOwner;
+use crate::dialogs::secret_field::SecretField;
 use crate::remote_prompt::{
     self, ChangedIdentity, IdentityQuestion, Labels, Presented, Reply, UnknownIdentity,
 };
@@ -113,7 +114,7 @@ pub struct GatewayAsk {
 /// The typed RD Gateway account; the password draft is wiped when the dialog ends.
 struct GatewayDraft {
     username: String,
-    password: Zeroizing<String>,
+    password: SecretField,
 }
 
 enum Pending {
@@ -137,7 +138,7 @@ enum Pending {
     /// The security key asks for its PIN; the draft is wiped when the dialog ends.
     WebAuthnPin {
         ask: PinAsk,
-        pin: Zeroizing<String>,
+        pin: SecretField,
     },
     /// The security key waits for a touch; Cancel stops the ceremony.
     WebAuthnTouch {
@@ -249,7 +250,7 @@ impl PromptQueue {
     ) {
         let gateway = request.gateway.as_ref().map(|gateway| GatewayDraft {
             username: gateway.username.clone(),
-            password: Zeroizing::new(String::new()),
+            password: SecretField::default(),
         });
         let entry = request.needs_password.then(|| {
             let mut methods = vec![EntryMethod::Password];
@@ -319,7 +320,7 @@ impl PromptQueue {
         self.end_webauthn_touch(ask.tab);
         self.items.push_back(Pending::WebAuthnPin {
             ask,
-            pin: Zeroizing::new(String::new()),
+            pin: SecretField::default(),
         });
     }
 
@@ -471,7 +472,7 @@ impl PromptQueue {
                     ..
                 },
                 Message::GatewayPassword(value),
-            ) => gateway.password = Zeroizing::new(value),
+            ) => gateway.password.set(value),
             (
                 Pending::Account {
                     request,
@@ -511,10 +512,9 @@ impl PromptQueue {
                     },
                     None => (username.trim().to_owned(), None, None),
                 };
-                let gateway = gateway.as_mut().map(|gateway| {
-                    let password = Secret::new(std::mem::take(&mut *gateway.password));
-                    GatewayAccount::new(&gateway.username, password)
-                });
+                let gateway = gateway
+                    .as_mut()
+                    .map(|gateway| GatewayAccount::new(&gateway.username, gateway.password.take()));
                 let monitors = Box::new(monitors.clone());
                 // Dropping the prompt zeroizes what is left of the drafts.
                 self.items.pop_front();
@@ -565,11 +565,10 @@ impl PromptQueue {
                 self.items.pop_front();
             }
             (Pending::WebAuthnPin { pin, .. }, Message::Pin(value)) => {
-                *pin = Zeroizing::new(value);
+                pin.set(value);
             }
             (Pending::WebAuthnPin { ask, pin }, Message::Submit) if !pin.is_empty() => {
-                ask.reply
-                    .send(Some(Secret::new(std::mem::take(&mut **pin))));
+                ask.reply.send(Some(pin.take()));
                 self.items.pop_front();
             }
             (Pending::WebAuthnPin { ask, .. }, Message::Cancel | Message::Dismiss) => {
@@ -742,16 +741,15 @@ pub(super) fn pin_texts(ask: &PinAsk, rp_id: &str) -> (&'static str, String) {
 }
 
 /// The security key PIN question.
-fn pin_view<'a>(ask: &PinAsk, pin: &str) -> Element<'a, Message> {
+fn pin_view<'a>(ask: &PinAsk, pin: &'a SecretField) -> Element<'a, Message> {
     let rp_id = clean_remote_text(&ask.rp_id, MAX_RP_ID);
     let (title, intro) = pin_texts(ask, &rp_id);
     let submit = ButtonKind::Primary.button(strings::RDP_WEBAUTHN_PIN_SUBMIT);
     column![
         WindowHeader::new(title),
         text(intro).size(13),
-        style::text_field(strings::RDP_WEBAUTHN_PIN_PLACEHOLDER, pin)
+        pin.masked(strings::RDP_WEBAUTHN_PIN_PLACEHOLDER)
             .id(INPUT_ID)
-            .secure(true)
             .on_input(Message::Pin)
             .on_submit(Message::Submit),
         ButtonRow::new()
@@ -835,8 +833,9 @@ fn account_view<'a>(
                     .on_submit(Message::Submit),
             )
             .push(
-                style::text_field(strings::RDP_GATEWAY_ACCOUNT_PASSWORD, &draft.password)
-                    .secure(true)
+                draft
+                    .password
+                    .masked(strings::RDP_GATEWAY_ACCOUNT_PASSWORD)
                     .on_input(Message::GatewayPassword)
                     .on_submit(Message::Submit),
             );

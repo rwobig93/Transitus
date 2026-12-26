@@ -131,11 +131,16 @@ impl SecretField {
         reveal: &Reveal,
     ) -> TextInput<'a, M> {
         if reveal.is_shown() {
-            self.shown.set(true);
-            style::text_field(placeholder, &self.value).id(id)
+            self.plain(placeholder).id(id)
         } else {
             self.masked(placeholder).id(id)
         }
+    }
+
+    /// The text field in clear: for an answer whose server asks for it to be echoed.
+    pub fn plain<'a, M: Clone + 'a>(&'a self, placeholder: &'a str) -> TextInput<'a, M> {
+        self.shown.set(true);
+        style::text_field(placeholder, &self.value)
     }
 
     /// The text field, always masked: for a secret that may never be shown.

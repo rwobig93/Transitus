@@ -15,12 +15,12 @@
 //!
 //! # Security
 //!
-//! The typed password lives in a `Zeroizing` draft, wiped as each keystroke replaces it and when
-//! the dialog closes; Unlock moves it into a `Secret` that the attempt wipes when it ends. Copies
-//! iced makes while drawing the field are outside our control. `Message::Input` and the dialog
-//! never print it, and a failure only says whether the password was wrong. From the fourth
-//! attempt after a wrong password on, every attempt takes at least a second (on top of the key
-//! derivation), also across closing and reopening the dialog.
+//! The typed password lives in a [`SecretField`], wiped as each keystroke replaces it and when
+//! the dialog closes, and drawn from bullets only; Unlock moves it into a `Secret` that the
+//! attempt wipes when it ends. `Message::Input` and the dialog never print it, and a failure only
+//! says whether the password was wrong. From the fourth attempt after a wrong password on, every
+//! attempt takes at least a second (on top of the key derivation), also across closing and
+//! reopening the dialog.
 
 use std::fmt;
 use std::time::Duration;
@@ -32,6 +32,7 @@ use transitus_core::logging::Secret;
 use transitus_vault::{Slot, Vault, VaultError};
 use zeroize::Zeroizing;
 
+use super::secret_field::SecretField;
 use super::{FocusRestore, ModalKeys};
 use crate::strings;
 use crate::style;
@@ -178,7 +179,7 @@ pub enum Request {
 struct Open {
     method: UnlockMethod,
     opened: Opened,
-    draft: Zeroizing<String>,
+    draft: SecretField,
     busy: bool,
     error: Option<Failure>,
 }
@@ -226,7 +227,7 @@ impl VaultUnlock {
         self.open = Some(Open {
             method,
             opened,
-            draft: Zeroizing::new(String::new()),
+            draft: SecretField::default(),
             busy: false,
             error: None,
         });
@@ -266,13 +267,12 @@ impl VaultUnlock {
             }
             Message::Input(value) => {
                 // Wiped when dropped, also when it is ignored.
-                let value = Zeroizing::new(value);
+                let mut value = Zeroizing::new(value);
                 if let Some(open) = self.open.as_mut()
                     && open.method == UnlockMethod::Password
                     && !open.busy
                 {
-                    // The old text is wiped as it is replaced.
-                    open.draft = value;
+                    open.draft.set(std::mem::take(&mut *value));
                 }
             }
             Message::Unlock => {
@@ -282,8 +282,8 @@ impl VaultUnlock {
                 {
                     open.busy = true;
                     open.error = None;
-                    let password = (open.method == UnlockMethod::Password)
-                        .then(|| Secret::new(std::mem::take(&mut *open.draft)));
+                    let password =
+                        (open.method == UnlockMethod::Password).then(|| open.draft.take());
                     let request = Request::Attempt { password, min_time };
                     return (Task::none(), Some(request));
                 }
@@ -351,9 +351,10 @@ impl VaultUnlock {
         let mut content =
             column![WindowHeader::new(strings::VAULT_UNLOCK_TITLE), text(intro)].spacing(10);
         if open.method == UnlockMethod::Password {
-            let field = style::text_field(strings::VAULT_UNLOCK_PLACEHOLDER, &open.draft)
+            let field = open
+                .draft
+                .masked(strings::VAULT_UNLOCK_PLACEHOLDER)
                 .id(PASSWORD_ID)
-                .secure(true)
                 .on_input_maybe(ready.then_some(Message::Input))
                 .on_submit_maybe(can_unlock.then_some(Message::Unlock));
             content = content.push(field);
@@ -460,7 +461,10 @@ mod tests {
     }
 
     fn draft(dialog: &VaultUnlock) -> &str {
-        dialog.open.as_ref().map_or("", |open| open.draft.as_str())
+        dialog
+            .open
+            .as_ref()
+            .map_or("", |open| open.draft.expose_secret())
     }
 
     #[test]
@@ -469,7 +473,31 @@ mod tests {
         // intermediate password in memory after it was replaced or dropped.
         fn wiped_when_replaced_or_dropped(_: &Zeroizing<String>) {}
         let dialog = opened(UnlockMethod::Password);
-        wiped_when_replaced_or_dropped(&dialog.open.as_ref().expect("open").draft);
+        wiped_when_replaced_or_dropped(dialog.open.as_ref().expect("open").draft.zeroizing());
+    }
+
+    #[test]
+    fn the_text_given_to_the_input_is_never_the_password() {
+        let dialog = typed("hunter2");
+        let mut ui = Ui::new(dialog.view().expect("dialog"));
+        ui.focus(PASSWORD_ID);
+        let [Message::Input(text)] = &ui.type_text("x")[..] else {
+            panic!("one edit");
+        };
+        assert_eq!(*text, format!("{}x", "\u{2022}".repeat(7)));
+    }
+
+    #[test]
+    fn the_field_is_empty_after_a_failed_attempt_and_after_skip() {
+        let mut dialog = typed("wrong");
+        attempt(&mut dialog);
+        let _ = dialog.update(Message::Finished(Err(Failure::WrongPassword)));
+        assert_eq!(draft(&dialog), "");
+
+        let _ = dialog.update(Message::Input("half typed".into()));
+        let _ = dialog.update(Message::Skip);
+        let _ = dialog.open(UnlockMethod::Password, Opened::ByUser);
+        assert_eq!(draft(&dialog), "");
     }
 
     #[test]
@@ -484,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn unlock_hands_the_password_over_and_keeps_no_copy() {
+    fn the_field_is_empty_after_an_attempt_starts() {
         let mut dialog = typed("correct horse");
 
         let (password, min_time) = attempt(&mut dialog);
@@ -500,6 +528,14 @@ mod tests {
     }
 
     #[test]
+    fn typing_during_an_attempt_changes_nothing() {
+        let mut dialog = typed("pw");
+        attempt(&mut dialog);
+        let _ = dialog.update(Message::Input("typed while busy".into()));
+        assert_eq!(draft(&dialog), "");
+    }
+
+    #[test]
     fn nothing_is_tried_without_a_password_or_while_an_attempt_runs() {
         let mut dialog = opened(UnlockMethod::Password);
         assert!(dialog.update(Message::Unlock).1.is_none(), "empty field");
@@ -511,8 +547,6 @@ mod tests {
             dialog.update(Message::Skip).1.is_none(),
             "Skip waits for the attempt"
         );
-        let _ = dialog.update(Message::Input("typed while busy".into()));
-        assert_eq!(draft(&dialog), "");
     }
 
     #[test]
@@ -553,15 +587,13 @@ mod tests {
     }
 
     #[test]
-    fn skip_closes_wipes_the_draft_and_reports_still_locked() {
+    fn skip_closes_and_reports_still_locked() {
         let mut dialog = typed("half typed");
 
         let (_, request) = dialog.update(Message::Skip);
 
         assert!(matches!(request, Some(Request::Closed)));
         assert!(!dialog.is_open());
-        let _ = dialog.open(UnlockMethod::Password, Opened::ByUser);
-        assert_eq!(draft(&dialog), "", "a reopened dialog starts empty");
     }
 
     #[test]

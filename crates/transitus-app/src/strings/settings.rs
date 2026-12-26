@@ -101,6 +101,12 @@ pub const NOTE_PKCS11_NETWORK: &str =
     "A module on a network share can only be set by an administrator policy";
 pub const BUTTON_APPLY: &str = "Apply";
 pub const BUTTON_BROWSE: &str = "Browse...";
+pub const BUTTON_RESET: &str = "Reset";
+
+/// The accessible name of a row's Reset button.
+pub fn reset_setting_name(label: &str) -> String {
+    format!("Reset {label} to the default")
+}
 pub const NOTE_FIXED: &str = "Fixed, not configurable";
 
 // Settings screen: row descriptions, shown by the info icon after a label

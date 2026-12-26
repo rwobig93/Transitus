@@ -698,9 +698,10 @@ fn enable_all_is_a_tab_stop_once_a_window_switch_is_off() {
     let (mut model, _dir) = first_options();
     model.update(Message::WindowMemoryToggled(ChildKind::Profiles, false));
 
+    // Enable all, and the Reset the changed row now offers.
     assert_eq!(
         stops(&mut model, SettingsSection::Appearance),
-        count(SettingsSection::Appearance) + 1
+        count(SettingsSection::Appearance) + 2
     );
 }
 

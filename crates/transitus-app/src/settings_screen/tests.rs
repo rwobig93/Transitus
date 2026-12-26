@@ -134,6 +134,7 @@ mod links;
 mod network;
 mod panels_and_updates;
 mod policy_and_themes;
+mod reset;
 mod row_edits;
 mod sections_and_search;
 

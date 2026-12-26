@@ -1,3 +1,5 @@
+use super::dialogs_in_one_window::session_windows;
+use super::tab_context_menu::app_with_links;
 use super::*;
 
 pub(super) fn pick_mode(app: &mut App, mode: WindowMode) {
@@ -294,4 +296,23 @@ fn typing_in_a_strip_field_or_the_drawer_editor_never_reaches_the_session() {
             "{field}: the field no longer takes keys: {published:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resetting_the_window_mode_switches_like_choosing_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_links(&dir);
+    session_windows(&mut app, ["alpha", "bravo"]);
+    assert_eq!(app.windows.mode(), WindowMode::SessionList);
+
+    let _ = app.update(Message::Settings(settings_screen::Message::ResetRow(
+        settings_screen::RowId::WindowMode,
+    )));
+
+    assert_eq!(app.windows.mode(), WindowMode::Central);
+    assert_eq!(
+        app.settings.effective().window_mode,
+        WindowMode::Central,
+        "saved"
+    );
 }

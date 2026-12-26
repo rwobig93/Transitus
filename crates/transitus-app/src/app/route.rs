@@ -190,11 +190,14 @@ impl App {
     /// Hands a message to the settings window, then gives every part that keeps a copy of a
     /// setting the values in effect now and carries out what the window asked for.
     fn route_settings(&mut self, message: settings_screen::Message) -> Task<Message> {
-        let local_api = matches!(
-            message,
-            settings_screen::Message::LocalApiToggled(_)
-                | settings_screen::Message::LocalApiScriptIdentitiesToggled(_)
-        );
+        let local_api = |settings: &settings_screen::SettingsModel| {
+            let effective = settings.effective();
+            (
+                effective.local_api_enabled,
+                effective.local_api_script_identities,
+            )
+        };
+        let local_api_before = local_api(&self.settings);
         let stepped = matches!(message, settings_screen::Message::SectionStepped(_));
         let find = matches!(message, settings_screen::Message::FocusSearch);
         let was_asking = self.settings.is_asking_theme_delete();
@@ -219,7 +222,7 @@ impl App {
             focus,
             builtin_scripts,
         ]);
-        if local_api {
+        if local_api(&self.settings) != local_api_before {
             self.sync_local_api();
         }
         self.automation

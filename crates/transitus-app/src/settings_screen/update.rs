@@ -33,6 +33,19 @@ impl SettingsModel {
     }
 
     pub fn update(&mut self, message: Message) {
+        let message = match message {
+            // Switching the window mode may ask first, so its reset is the same request.
+            Message::ResetRow(RowId::WindowMode) => {
+                Message::WindowModeSelected(UserSettings::default().window_mode)
+            }
+            Message::ResetRow(row) => {
+                for edit in Edit::defaults_for(row).unwrap_or_default() {
+                    self.apply(edit);
+                }
+                return;
+            }
+            message => message,
+        };
         let result = self
             .update_navigation(message)
             .or_else(|message| self.update_display(message))
@@ -630,6 +643,31 @@ impl SettingsModel {
         self.reload()
     }
 
+    /// Keeps what the user's file holds, to tell which rows differ from the default. A file
+    /// that cannot be read leaves every row read-only, so the defaults stand in for it.
+    pub(super) fn read_user_file(&mut self) {
+        self.user = settings::open_store(&self.config_dir)
+            .ok()
+            .and_then(|store| store.load().ok())
+            .map(Loaded::into_value)
+            .unwrap_or_default();
+    }
+
+    /// Whether `row` offers Reset: it can be edited and the user's file holds something else
+    /// than its default.
+    pub(super) fn offers_reset(&self, row: RowId) -> bool {
+        if !self.is_editable(row) {
+            return false;
+        }
+        Edit::defaults_for(row).is_some_and(|edits| {
+            let mut reset = self.user.clone();
+            for edit in &edits {
+                edit.apply_to(&mut reset);
+            }
+            reset != self.user
+        })
+    }
+
     /// Remembers the gates `new` makes stricter than the settings shown now.
     pub(super) fn note_tightened(&mut self, new: &EffectiveSettings) {
         for gate in PolicyTightening::between(&self.effective, new) {
@@ -666,6 +704,7 @@ impl SettingsModel {
             self.proxy.follow(&effective.proxy);
         }
         self.note_tightened(&effective);
+        self.read_user_file();
         self.effective = effective;
         self.locked = locked;
         self.policy_issues = issues;

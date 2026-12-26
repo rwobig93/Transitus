@@ -164,3 +164,25 @@ fn a_local_api_that_cannot_start_shows_a_notice_and_the_app_carries_on() {
     assert!(app.sessions.has_prompt());
     drop(app.view(app.windows.main_window()));
 }
+
+#[test]
+fn resetting_local_api_starts_the_server() {
+    let (rt, dir, fixture) = (
+        runtime(),
+        tempfile::tempdir().expect("tempdir"),
+        TestEndpoint::new(),
+    );
+    let _guard = rt.enter();
+    let mut app = app_serving(&dir, true, false, fixture.local_api());
+    toggle_local_api(&mut app, false);
+    assert!(!app.automation.local_api_running());
+
+    // The default is on, so putting it back starts the server again.
+    let _ = app.update(Message::Settings(settings_screen::Message::ResetRow(
+        settings_screen::RowId::LocalApi,
+    )));
+
+    assert!(app.settings.effective().local_api_enabled);
+    assert!(app.automation.local_api_running());
+    assert!(serves(&rt, &fixture));
+}

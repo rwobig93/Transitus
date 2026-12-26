@@ -36,11 +36,19 @@ impl SettingsModel {
             .or_else(|| self.network_control(row, editable))
             .unwrap_or_else(|| text(row.value.clone()).into());
 
+        // Reset sits under the name, so it never takes width from the control.
+        let label = if self.offers_reset(row.id) {
+            column![label_view(row), reset_button(row)]
+                .spacing(2)
+                .into()
+        } else {
+            label_view(row)
+        };
         let mut cell = if row.id == RowId::WindowMemory {
             // Three switches do not fit beside the label, so the block sits under it.
-            column![label_view(row), control].spacing(style::SPACE_SM)
+            column![label, control].spacing(style::SPACE_SM)
         } else {
-            let mut line = row![label_view(row), control].spacing(12);
+            let mut line = row![label, control].spacing(12);
             if row.state == RowState::AdminLocked {
                 line = line.push(text(strings::LOCKED_BADGE).style(text::warning));
             }
@@ -655,6 +663,25 @@ pub(super) const LABEL_WIDTH: f32 = 260.0;
 
 /// The label of `row`, followed by the info icon whose tip is the row's description. The icon
 /// is a keyboard-focusable button, so the description is reachable without a pointer.
+/// The Reset button of a row, named after the setting it resets.
+fn reset_button<'a>(row: &Row) -> Element<'a, Message> {
+    let name = strings::reset_setting_name(row.label);
+    let button = ButtonKind::Ghost
+        .button(strings::BUTTON_RESET)
+        .on_press(Message::ResetRow(row.id));
+    let hover = tip_element(&name);
+    let control = ControlName {
+        glyph: strings::BUTTON_RESET.to_owned(),
+        name,
+        labelled: false,
+    };
+    tip(
+        focus_tip(button, control, Position::Bottom),
+        hover,
+        Position::Bottom,
+    )
+}
+
 pub(super) fn label_view<'a>(row: &Row) -> Element<'a, Message> {
     let mut label = row![text(row.label)]
         .spacing(style::SPACE_XS)

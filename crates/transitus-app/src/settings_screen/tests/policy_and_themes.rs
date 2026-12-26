@@ -751,8 +751,8 @@ fn use_is_unavailable_for_the_theme_in_use_and_while_the_theme_is_locked() {
     model.update(Message::CustomThemeSelected("sunset".to_owned()));
     assert_eq!(
         Probe::new(model.view(&catalog)).focusable_count(),
-        all_enabled - 1,
-        "the theme in use has no Use button to press"
+        all_enabled,
+        "the theme in use has no Use button to press; the Theme row gained its Reset"
     );
 
     let (mut locked, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields {

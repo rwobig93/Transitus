@@ -93,7 +93,9 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_hook::{ArrowKey, key_hook};
 use crate::widgets::key_select::key_select;
-use crate::widgets::named_button::{named_icon, with_reason};
+use crate::widgets::named_button::{
+    ControlName, focus_tip, named_icon, tip, tip_element, with_reason,
+};
 use crate::widgets::section_card::SectionCard;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 use crate::widgets::tab_strip::{TAB_GAP, TAB_PADDING};
@@ -155,6 +157,8 @@ pub enum SettingsRequest {
 /// Messages of the settings screen.
 #[derive(Clone, Debug)]
 pub enum Message {
+    /// The Reset button of a row whose setting is not at its default.
+    ResetRow(RowId),
     /// An entry of the section list was chosen.
     SectionSelected(SettingsSection),
     /// Up or Down in the section list moved the selection one entry.
@@ -391,6 +395,8 @@ enum PendingThemeDelete {
 pub struct SettingsModel {
     config_dir: PathBuf,
     effective: EffectiveSettings,
+    /// What the user's file holds, without policy.
+    user: UserSettings,
     /// The loaded custom themes as (id, name), offered in the Theme list.
     custom_themes: Vec<(String, String)>,
     locked: LockedFields,
@@ -497,6 +503,7 @@ impl SettingsModel {
             tracing::error!(error = %err, "settings could not be loaded");
             model.load_error = Some(err.to_string());
         }
+        model.read_user_file();
         model
     }
 
@@ -534,6 +541,7 @@ impl SettingsModel {
         Self {
             config_dir,
             effective,
+            user: UserSettings::default(),
             custom_themes: Vec::new(),
             locked,
             policy_issues,

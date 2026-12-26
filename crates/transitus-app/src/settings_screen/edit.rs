@@ -115,6 +115,125 @@ impl Edit {
         }
     }
 
+    /// The edits that put `row` back to the default; `None` for a row that offers no reset.
+    /// The window mode row resets through its own request, because switching may ask first.
+    pub(super) fn defaults_for(row: RowId) -> Option<Vec<Self>> {
+        let default = UserSettings::default();
+        let typography = &default.typography;
+        let number = |field: NumberField, value: f32| Edit::Number(field, value);
+        let edit = match row {
+            RowId::Theme => Edit::Theme(default.theme),
+            RowId::WindowMode => Edit::WindowMode(default.window_mode),
+            RowId::TitleBar => Edit::TitleBar(default.title_bar),
+            RowId::TooltipDelay => Edit::TooltipDelay(default.tooltip_delay_ms),
+            RowId::ConnectConfirm => Edit::ConnectConfirm(default.connect_confirm_above),
+            RowId::KeepaliveMissLimit => Edit::KeepaliveMissLimit(default.keepalive_miss_limit),
+            RowId::ConnectBarChord => Edit::ConnectBarChord(default.connect_bar_chord),
+            RowId::WindowMemory => Edit::WindowMemoryAll(true),
+            RowId::Osc52Write => Edit::Osc52(default.osc52_policy),
+            RowId::Pkcs11Module => Edit::Pkcs11(default.pkcs11_module_path),
+            RowId::LocalApi => Edit::LocalApi(default.local_api_enabled),
+            RowId::LocalApiScriptIdentities => {
+                Edit::LocalApiScriptIdentities(default.local_api_script_identities)
+            }
+            RowId::ScriptLibraryDir => Edit::ScriptLibraryDir(default.script_library_dir),
+            RowId::UpdateChecks => Edit::UpdateChecks(default.update_checks),
+            RowId::UpdateMode => Edit::UpdateMode(default.update_mode),
+            RowId::VaultIdleLock => Edit::VaultIdleLock(default.vault_idle_lock_minutes),
+            RowId::VaultScreenLock => Edit::VaultScreenLock(default.lock_vault_on_screen_lock),
+            RowId::CollapseSessionListOnOpen => {
+                Edit::CollapseSessionListOnOpen(default.collapse_session_list_on_open)
+            }
+            RowId::EditorCollapseSections => {
+                Edit::EditorCollapseSections(default.editor_collapse_sections)
+            }
+            RowId::EditorExpandOnSearch => {
+                Edit::EditorExpandOnSearch(default.editor_expand_on_search)
+            }
+            RowId::CloseTabOnDisconnect => {
+                Edit::CloseTabOnDisconnect(default.close_tab_on_disconnect)
+            }
+            RowId::ClearScrollbackOnReconnect => {
+                Edit::ClearScrollbackOnReconnect(default.clear_scrollback_on_reconnect)
+            }
+            RowId::HistoryMax => Edit::HistoryMax(default.history_max),
+            RowId::HistoryClearOnExit => Edit::HistoryClearOnExit(default.history_clear_on_exit),
+            RowId::MarkDownloads => Edit::MarkDownloads(default.mark_downloads),
+            RowId::UseX11 => Edit::UseX11(default.use_x11),
+            RowId::SessionLogRetention => {
+                Edit::SessionLogRetention(default.session_log_retention_days)
+            }
+            RowId::AppLogRetention => Edit::AppLogRetention(Some(default.app_log_retention_days)),
+            RowId::ResultWindow => Edit::ResultWindow(default.script_result_window),
+            RowId::BuiltinScripts => Edit::BuiltinScripts(default.enable_builtin_scripts),
+            RowId::SessionLogNameFormat => {
+                Edit::SessionLogNameFormat(default.session_log_name_format)
+            }
+            RowId::BuiltinScriptRuns => Edit::BuiltinScriptRuns(default.allow_builtin_script_runs),
+            RowId::GraphicsBackend => Edit::GraphicsBackend(default.graphics_backend),
+            RowId::LogLevel => Edit::LogLevel(default.log_level),
+            RowId::PauseScriptTriggers => Edit::PauseScriptTriggers(default.pause_script_triggers),
+            RowId::UiFontFamily => Edit::UiFontFamily(typography.ui_font_family.clone()),
+            RowId::UiFontSize => number(NumberField::UiFontSize, typography.ui_font_size),
+            RowId::TerminalFontFamily => {
+                Edit::TerminalFontFamily(typography.terminal_font_family.clone())
+            }
+            RowId::TerminalFontSize => {
+                number(NumberField::TerminalFontSize, typography.terminal_font_size)
+            }
+            RowId::LineHeight => number(NumberField::LineHeight, typography.terminal_line_height),
+            RowId::LetterSpacing => number(
+                NumberField::LetterSpacing,
+                typography.terminal_letter_spacing,
+            ),
+            RowId::BoldIsBright => Edit::BoldIsBright(typography.bold_is_bright),
+            RowId::BoldWeight => Edit::BoldWeight(typography.bold_uses_bold_weight),
+            RowId::ZoomResetShortcut => Edit::ZoomResetShortcut(default.mouse.zoom_reset_shortcut),
+            RowId::ZoomMinPx => number(NumberField::ZoomMinPx, default.mouse.zoom_min_px),
+            RowId::ZoomMaxPx => number(NumberField::ZoomMaxPx, default.mouse.zoom_max_px),
+            RowId::ZoomPercentPerNotch => number(
+                NumberField::ZoomPercentPerNotch,
+                default.mouse.zoom_percent_per_notch,
+            ),
+            // Information rows and buttons, settings kept outside `settings.toml`, the install
+            // window (part of the mode), the proxy form and the host key lists, which offer
+            // "Default" themselves.
+            RowId::Osc52Read
+            | RowId::TitleReport
+            | RowId::TerminalReplies
+            | RowId::EscapeStrict
+            | RowId::Hyperlinks
+            | RowId::UpdatesOff
+            | RowId::UpdateVersion
+            | RowId::UpdateInstallType
+            | RowId::UpdateWindowStart
+            | RowId::UpdateWindowEnd
+            | RowId::UpdateWindowDays
+            | RowId::UpdateInterval
+            | RowId::UpdateLastCheck
+            | RowId::UpdateCheckNow
+            | RowId::UpdateNow
+            | RowId::UpdateReleases
+            | RowId::SendLineEnding
+            | RowId::SendConfirmThreshold
+            | RowId::SessionListOpenOn
+            | RowId::DrawerOpenOn
+            | RowId::FolderState
+            | RowId::HostKeyTofu
+            | RowId::HostKeyStrictKex
+            | RowId::HostKeyLegacy
+            | RowId::ProxyMode
+            | RowId::ProxyKind
+            | RowId::ProxyVersion
+            | RowId::ProxyHost
+            | RowId::ProxyPort
+            | RowId::ProxyUser
+            | RowId::ProxyCredential
+            | RowId::ProxyApply => return None,
+        };
+        Some(vec![edit])
+    }
+
     pub(super) fn apply_to(&self, user: &mut UserSettings) {
         match self {
             Edit::Theme(theme) => {

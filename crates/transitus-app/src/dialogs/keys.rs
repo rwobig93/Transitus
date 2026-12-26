@@ -798,6 +798,17 @@ pub(crate) mod harness {
         }
 
         /// Builds `view` in a window of `size`.
+        pub fn sized(view: Element<'a, M, Theme, iced::Renderer>, size: Size) -> Self {
+            Self::build(view, Cache::default(), size)
+        }
+
+        /// Runs an operation that reports through a borrow, once, over the widgets.
+        pub fn operate(&mut self, operation: &mut dyn Operation) {
+            let ui = self.ui.as_mut().expect("built");
+            ui.operate(&self.renderer, operation);
+        }
+
+        /// Builds `view` in a window of `size`.
         fn build(view: Element<'a, M, Theme, iced::Renderer>, cache: Cache, size: Size) -> Self {
             let mut renderer = renderer();
             let ui = UserInterface::build(view, size, cache, &mut renderer);

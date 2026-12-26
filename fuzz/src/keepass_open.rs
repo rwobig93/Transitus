@@ -7,7 +7,8 @@
 //! abort, stack overflow, hang or memory blow-up is a finding.
 //!
 //! Seeds in `fuzz/corpus/keepass_open/` are KDBX4 databases written with that password and a
-//! cheap Argon2d configuration, so mutations reach past the key check.
+//! cheap Argon2d configuration, so mutations reach past the key check, and a KDBX3 header with two
+//! rounds fields.
 
 /// Runs one fuzz input.
 pub fn run(data: &[u8]) {

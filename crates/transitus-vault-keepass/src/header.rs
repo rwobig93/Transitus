@@ -55,7 +55,12 @@ impl KdfLimits {
         self.check(data).unwrap_or(true)
     }
 
-    /// `None` when the header ends before the KDF parameters could be read.
+    /// Looks at every field up to the end of the header: the parser uses the last KDF parameters
+    /// it finds, not the first.
+    ///
+    /// `None` when the header ends early or holds a number that is too short. The parser reads the
+    /// whole header before it derives a key, and a missing byte ends it with an error (a short
+    /// number with a panic, which `OpenDatabase::parse` turns into one).
     fn check(&self, data: &[u8]) -> Option<bool> {
         if data.get(..8)? == KDB_SIGNATURE {
             let rounds = u32::from_le_bytes(
@@ -88,10 +93,15 @@ impl KdfLimits {
             let value = body.get(..len)?;
             match (id, wide) {
                 (KDBX3_TRANSFORM_ROUNDS, false) => {
-                    let rounds = u64::from_le_bytes(value.try_into().ok()?);
-                    return Some(rounds <= self.aes_rounds);
+                    if Self::leading_u64(value)? > self.aes_rounds {
+                        return Some(false);
+                    }
                 }
-                (KDBX4_KDF_PARAMETERS, true) => return self.dictionary_within_bounds(value),
+                (KDBX4_KDF_PARAMETERS, true) => {
+                    if !self.dictionary_within_bounds(value)? {
+                        return Some(false);
+                    }
+                }
                 (END_OF_HEADER, _) => return Some(true),
                 _ => {}
             }
@@ -113,9 +123,9 @@ impl KdfLimits {
             let after_key = rest.get(5 + key_len..)?;
             let value_len = Self::length(after_key.get(..4)?)?;
             let value = after_key.get(4..)?.get(..value_len)?;
-            let number = match (kind, value.len()) {
-                (TYPE_UINT32, 4) => Some(u64::from(u32::from_le_bytes(value.try_into().ok()?))),
-                (TYPE_UINT64, 8) => Some(u64::from_le_bytes(value.try_into().ok()?)),
+            let number = match kind {
+                TYPE_UINT32 => Some(Self::leading_u32(value)?),
+                TYPE_UINT64 => Some(Self::leading_u64(value)?),
                 _ => None,
             };
             if let Some(number) = number {
@@ -134,6 +144,18 @@ impl KdfLimits {
         }
     }
 
+    /// The number the parser reads from `value`: its first four bytes, however many follow.
+    fn leading_u32(value: &[u8]) -> Option<u64> {
+        value
+            .first_chunk()
+            .map(|bytes| u64::from(u32::from_le_bytes(*bytes)))
+    }
+
+    /// The number the parser reads from `value`: its first eight bytes, however many follow.
+    fn leading_u64(value: &[u8]) -> Option<u64> {
+        value.first_chunk().map(|bytes| u64::from_le_bytes(*bytes))
+    }
+
     fn length(bytes: &[u8]) -> Option<usize> {
         usize::try_from(i32::from_le_bytes(bytes.try_into().ok()?)).ok()
     }
@@ -141,7 +163,11 @@ impl KdfLimits {
 
 #[cfg(test)]
 mod tests {
+    use keepass::DatabaseKey;
+    use zeroize::Zeroizing;
+
     use super::*;
+    use crate::database::OpenDatabase;
 
     fn entry(kind: u8, key: &str, value: &[u8]) -> Vec<u8> {
         let mut out = vec![kind];
@@ -152,15 +178,27 @@ mod tests {
         out
     }
 
-    fn kdbx4(entries: &[Vec<u8>]) -> Vec<u8> {
+    /// The value of a KDBX 4 key derivation field.
+    fn dictionary(entries: &[Vec<u8>]) -> Vec<u8> {
         let mut dictionary = vec![0x00, 0x01];
         entries.iter().for_each(|e| dictionary.extend(e));
         dictionary.push(0);
+        dictionary
+    }
+
+    fn kdbx4(entries: &[Vec<u8>]) -> Vec<u8> {
+        kdbx4_fields(&[dictionary(entries)])
+    }
+
+    /// A KDBX 4 header with one key derivation field per value.
+    fn kdbx4_fields(values: &[Vec<u8>]) -> Vec<u8> {
         let mut data = SIGNATURE.to_vec();
         data.extend([0, 0, 4, 0]);
-        data.push(KDBX4_KDF_PARAMETERS);
-        data.extend((dictionary.len() as u32).to_le_bytes());
-        data.extend(dictionary);
+        for value in values {
+            data.push(KDBX4_KDF_PARAMETERS);
+            data.extend((value.len() as u32).to_le_bytes());
+            data.extend(value);
+        }
         data.extend([END_OF_HEADER, 0, 0, 0, 0]);
         data
     }
@@ -174,12 +212,20 @@ mod tests {
     }
 
     fn kdbx3(rounds: u64) -> Vec<u8> {
+        kdbx3_fields(&[&rounds.to_le_bytes()])
+    }
+
+    /// A KDBX 3 header with one rounds field per value.
+    fn kdbx3_fields(values: &[&[u8]]) -> Vec<u8> {
         let mut data = SIGNATURE.to_vec();
         data.extend([1, 0, 3, 0]);
         data.extend([2, 16, 0]);
         data.extend([0; 16]);
-        data.extend([KDBX3_TRANSFORM_ROUNDS, 8, 0]);
-        data.extend(rounds.to_le_bytes());
+        for value in values {
+            data.push(KDBX3_TRANSFORM_ROUNDS);
+            data.extend((value.len() as u16).to_le_bytes());
+            data.extend(*value);
+        }
         data.extend([END_OF_HEADER, 0, 0]);
         data
     }
@@ -226,5 +272,72 @@ mod tests {
     fn unreadable_headers_are_left_to_the_parser() {
         assert!(KdfLimits::allows(b"not a database"));
         assert!(KdfLimits::allows(&argon2(1 << 40, 10, 2)[..20]));
+    }
+
+    const SMALL: u64 = 1;
+    const HUGE: u64 = 1 << 40;
+
+    fn memory(bytes: u64) -> Vec<u8> {
+        dictionary(&[entry(TYPE_UINT64, "M", &bytes.to_le_bytes())])
+    }
+
+    #[test]
+    fn a_second_kdf_field_over_the_limit_is_refused() {
+        assert!(!KdfLimits::allows(&kdbx3_fields(&[
+            &SMALL.to_le_bytes(),
+            &HUGE.to_le_bytes(),
+        ])));
+        assert!(!KdfLimits::allows(&kdbx4_fields(&[
+            memory(SMALL),
+            memory(HUGE)
+        ])));
+        assert!(KdfLimits::allows(&kdbx4_fields(&[
+            memory(SMALL),
+            memory(SMALL)
+        ])));
+    }
+
+    #[test]
+    fn a_first_kdf_field_over_the_limit_is_refused_even_when_the_last_is_small() {
+        assert!(!KdfLimits::allows(&kdbx3_fields(&[
+            &HUGE.to_le_bytes(),
+            &SMALL.to_le_bytes(),
+        ])));
+        assert!(!KdfLimits::allows(&kdbx4_fields(&[
+            memory(HUGE),
+            memory(SMALL)
+        ])));
+    }
+
+    #[test]
+    fn an_over_long_number_is_read_like_the_parser_reads_it() {
+        let long = |number: &[u8]| [number, &[0; 3]].concat();
+        for key in ["M", "I", "R"] {
+            for (number, allowed) in [(SMALL, true), (HUGE, false)] {
+                let header = kdbx4(&[entry(TYPE_UINT64, key, &long(&number.to_le_bytes()))]);
+                assert_eq!(KdfLimits::allows(&header), allowed, "{key} {number}");
+            }
+        }
+        for (number, allowed) in [(1u32, true), (255, false)] {
+            let header = kdbx4(&[entry(TYPE_UINT32, "P", &long(&number.to_le_bytes()))]);
+            assert_eq!(KdfLimits::allows(&header), allowed, "P {number}");
+        }
+        for (number, allowed) in [(SMALL, true), (HUGE, false)] {
+            let header = kdbx3_fields(&[&long(&number.to_le_bytes())]);
+            assert_eq!(KdfLimits::allows(&header), allowed, "rounds {number}");
+        }
+    }
+
+    #[test]
+    fn a_short_number_is_left_to_the_parser_which_refuses_it() {
+        for header in [
+            kdbx3_fields(&[&[0xFF; 7]]),
+            kdbx4(&[entry(TYPE_UINT64, "M", &[0xFF; 7])]),
+            kdbx4(&[entry(TYPE_UINT32, "P", &[0xFF; 3])]),
+        ] {
+            assert!(KdfLimits::allows(&header));
+            let key = DatabaseKey::new().with_password("x");
+            assert!(OpenDatabase::parse(Zeroizing::new(header), key).is_err());
+        }
     }
 }

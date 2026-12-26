@@ -118,6 +118,15 @@ fn write_keepass_seeds() {
     let mut out = Vec::new();
     database.save(&mut out, key()).unwrap();
     write_seed(target, "entries_kdbx4", &out);
+
+    // A second rounds field over the bounds after one within them.
+    let mut header = vec![0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 1, 0, 3, 0];
+    for rounds in [1u64, 1 << 40] {
+        header.extend([6, 8, 0]);
+        header.extend(rounds.to_le_bytes());
+    }
+    header.extend([0, 0, 0]);
+    write_seed(target, "two_rounds_kdbx3", &header);
 }
 
 fn write_bitwarden_seeds() {

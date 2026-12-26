@@ -77,10 +77,7 @@ use console::{ConsoleFlags, GpuLossGuard, PanicReport, ParentConsole, StartupFai
 use transitus_core::build_info::VersionFlag;
 use transitus_core::logging::{self, AppLogRetention, GraphicsSignals};
 use transitus_core::paths::AppPaths;
-use transitus_core::settings::{
-    self, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel, PolicyIssue, SettingsError,
-    TypographySettings, UserSettings,
-};
+use transitus_core::settings::{GraphicsBackend, LoadedSettings, TypographySettings};
 use transitus_gpu_recovery::backend::{BackendChoice, BackendPlan};
 #[cfg(target_os = "linux")]
 use transitus_gpu_recovery::display::{DisplayBackend, DisplayEnv};
@@ -103,59 +100,29 @@ fn prepare_paths() -> Result<AppPaths, String> {
     Ok(paths)
 }
 
-/// The log level to start with: the effective one (admin policy over user over default), or the
-/// default when the settings cannot be loaded.
-fn startup_log_level(
-    loaded: Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
-) -> tracing::Level {
-    loaded
-        .map_or_else(
-            |_| LogLevel::default(),
-            |(effective, _locked, _issues)| effective.log_level,
-        )
-        .to_tracing_level()
+/// The log level to start with: the effective one (admin policy over user over default).
+fn startup_log_level(loaded: &LoadedSettings) -> tracing::Level {
+    loaded.effective.log_level.to_tracing_level()
 }
 
-/// The app log retention to start with: the effective one, or the default when the settings cannot
-/// be loaded.
-fn startup_app_log_retention(
-    loaded: &Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
-) -> AppLogRetention {
-    AppLogRetention::new(loaded.as_ref().map_or(
-        UserSettings::DEFAULT_APP_LOG_RETENTION_DAYS,
-        |(effective, _locked, _issues)| effective.app_log_retention_days.unwrap_or(0),
-    ))
+/// The app log retention to start with: the effective one.
+fn startup_app_log_retention(loaded: &LoadedSettings) -> AppLogRetention {
+    AppLogRetention::new(loaded.effective.app_log_retention_days.unwrap_or(0))
 }
 
-/// The graphics backend to start with: the effective one (admin policy over user over default),
-/// or automatic when the settings cannot be loaded.
-fn startup_graphics_backend(
-    loaded: &Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
-) -> GraphicsBackend {
-    loaded.as_ref().map_or_else(
-        |_| GraphicsBackend::default(),
-        |(effective, _locked, _issues)| effective.graphics_backend,
-    )
+/// The graphics backend to start with: the effective one (admin policy over user over default).
+fn startup_graphics_backend(loaded: &LoadedSettings) -> GraphicsBackend {
+    loaded.effective.graphics_backend
 }
 
-/// Whether the user asked for an X11 connection on Linux; off when the settings cannot be loaded.
-fn startup_use_x11(
-    loaded: &Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
-) -> bool {
-    loaded
-        .as_ref()
-        .is_ok_and(|(effective, _locked, _issues)| effective.use_x11)
+/// Whether the user asked for an X11 connection on Linux.
+fn startup_use_x11(loaded: &LoadedSettings) -> bool {
+    loaded.effective.use_x11
 }
 
-/// The typography to start with: the effective one, or the defaults when the settings cannot be
-/// loaded.
-fn startup_typography(
-    loaded: &Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
-) -> TypographySettings {
-    loaded.as_ref().map_or_else(
-        |_| TypographySettings::default(),
-        |(effective, _locked, _issues)| effective.typography.clone(),
-    )
+/// The typography to start with: the effective one.
+fn startup_typography(loaded: &LoadedSettings) -> TypographySettings {
+    loaded.effective.typography.clone()
 }
 
 fn main() -> ExitCode {
@@ -197,12 +164,12 @@ fn run() -> ExitCode {
     };
 
     // Keep the guard alive: it flushes buffered log lines when dropped.
-    let loaded = settings::load_effective(paths.config_dir());
+    let loaded = LoadedSettings::load(paths.config_dir());
     let startup_backend = startup_graphics_backend(&loaded);
     let use_x11 = startup_use_x11(&loaded);
     let startup_typography = startup_typography(&loaded);
     let app_log_retention = startup_app_log_retention(&loaded);
-    let startup_level = startup_log_level(loaded);
+    let startup_level = startup_log_level(&loaded);
     let (_log_guard, graphics, log) = match logging::init(paths.log_dir(), startup_level) {
         Ok((guard, handle)) => (Some(guard), handle.graphics(), Some(handle)),
         Err(err) => {
@@ -292,7 +259,7 @@ fn run() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
+    use transitus_core::settings::{self, AdminPolicy, LogLevel, UserSettings, resolve_settings};
 
     use super::*;
 
@@ -309,23 +276,41 @@ mod tests {
         }
     }
 
-    fn resolved(
-        policy: &AdminPolicy,
-        user_level: LogLevel,
-    ) -> Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError> {
-        let user = UserSettings {
-            log_level: user_level,
+    fn resolved(policy: &AdminPolicy, user: &UserSettings) -> LoadedSettings {
+        let (effective, locked) = resolve_settings(policy, Some(user), &UserSettings::default());
+        LoadedSettings {
+            effective,
+            locked,
+            issues: Vec::new(),
+            unreadable: None,
+        }
+    }
+
+    /// What start-up reads when the user file is damaged.
+    fn damaged(policy: AdminPolicy) -> LoadedSettings {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(settings::SETTINGS_FILE_NAME),
+            "not toml = = =",
+        )
+        .expect("write");
+        let loaded = LoadedSettings::load_with(dir.path(), || (policy, Vec::new()));
+        assert!(loaded.unreadable.is_some());
+        loaded
+    }
+
+    fn logging_at(log_level: LogLevel) -> UserSettings {
+        UserSettings {
+            log_level,
             ..UserSettings::default()
-        };
-        let (effective, locked) = resolve_settings(policy, Some(&user), &UserSettings::default());
-        Ok((effective, locked, Vec::new()))
+        }
     }
 
     #[test]
     fn startup_log_level_follows_the_user_setting() {
-        let loaded = resolved(&AdminPolicy::default(), LogLevel::Debug);
+        let loaded = resolved(&AdminPolicy::default(), &logging_at(LogLevel::Debug));
 
-        assert_eq!(startup_log_level(loaded), tracing::Level::DEBUG);
+        assert_eq!(startup_log_level(&loaded), tracing::Level::DEBUG);
     }
 
     #[test]
@@ -334,25 +319,29 @@ mod tests {
             log_level: Some(LogLevel::Error),
             ..AdminPolicy::default()
         };
-        let loaded = resolved(&policy, LogLevel::Trace);
+        let loaded = resolved(&policy, &logging_at(LogLevel::Trace));
 
-        assert_eq!(startup_log_level(loaded), tracing::Level::ERROR);
+        assert_eq!(startup_log_level(&loaded), tracing::Level::ERROR);
     }
 
     #[test]
-    fn startup_use_x11_follows_the_user_setting_and_is_off_on_a_settings_error() {
+    fn a_policy_log_level_applies_when_the_user_file_is_damaged() {
+        let loaded = damaged(AdminPolicy {
+            log_level: Some(LogLevel::Error),
+            ..AdminPolicy::default()
+        });
+
+        assert_eq!(startup_log_level(&loaded), tracing::Level::ERROR);
+    }
+
+    #[test]
+    fn startup_use_x11_follows_the_user_setting() {
         let user = UserSettings {
             use_x11: true,
             ..UserSettings::default()
         };
-        let (effective, locked) = resolve_settings(
-            &AdminPolicy::default(),
-            Some(&user),
-            &UserSettings::default(),
-        );
-        assert!(startup_use_x11(&Ok((effective, locked, Vec::new()))));
-        let failed = Err(SettingsError::Io(std::io::Error::other("unreadable")));
-        assert!(!startup_use_x11(&failed));
+
+        assert!(startup_use_x11(&resolved(&AdminPolicy::default(), &user)));
     }
 
     #[test]
@@ -365,23 +354,25 @@ mod tests {
             graphics_backend: GraphicsBackend::Vulkan,
             ..UserSettings::default()
         };
-        let (effective, locked) = resolve_settings(&policy, Some(&user), &UserSettings::default());
 
         assert_eq!(
-            startup_graphics_backend(&Ok((effective, locked, Vec::new()))),
+            startup_graphics_backend(&resolved(&policy, &user)),
             GraphicsBackend::Software
         );
     }
 
     #[test]
-    fn startup_graphics_backend_falls_back_to_automatic_on_a_settings_error() {
-        let loaded = Err(SettingsError::Io(std::io::Error::other("unreadable")));
+    fn a_policy_graphics_backend_applies_when_the_user_file_is_damaged() {
+        let loaded = damaged(AdminPolicy {
+            graphics_backend: Some(GraphicsBackend::Software),
+            ..AdminPolicy::default()
+        });
 
-        assert_eq!(startup_graphics_backend(&loaded), GraphicsBackend::Auto);
+        assert_eq!(startup_graphics_backend(&loaded), GraphicsBackend::Software);
     }
 
     #[test]
-    fn startup_typography_is_the_effective_one_or_the_defaults_on_a_settings_error() {
+    fn startup_typography_is_the_effective_one() {
         let user = UserSettings {
             typography: TypographySettings {
                 ui_font_size: 500.0,
@@ -389,30 +380,29 @@ mod tests {
             },
             ..UserSettings::default()
         };
-        let (effective, locked) = resolve_settings(
-            &AdminPolicy::default(),
-            Some(&user),
-            &UserSettings::default(),
-        );
+        let loaded = resolved(&AdminPolicy::default(), &user);
 
         assert_eq!(
-            startup_typography(&Ok((effective, locked, Vec::new()))).ui_font_size,
+            startup_typography(&loaded).ui_font_size,
             transitus_core::settings::MAX_FONT_SIZE,
             "clamped"
-        );
-        assert_eq!(
-            startup_typography(&Err(SettingsError::Io(std::io::Error::other("unreadable")))),
-            TypographySettings::default()
         );
     }
 
     #[test]
-    fn startup_log_level_falls_back_to_the_default_on_a_settings_error() {
-        let loaded = Err(SettingsError::Io(std::io::Error::other("unreadable")));
+    fn a_damaged_user_file_without_a_policy_starts_with_the_defaults() {
+        let loaded = damaged(AdminPolicy::default());
 
         assert_eq!(
-            startup_log_level(loaded),
+            startup_log_level(&loaded),
             LogLevel::default().to_tracing_level()
         );
+        assert_eq!(
+            startup_app_log_retention(&loaded),
+            AppLogRetention::new(UserSettings::DEFAULT_APP_LOG_RETENTION_DAYS)
+        );
+        assert_eq!(startup_graphics_backend(&loaded), GraphicsBackend::Auto);
+        assert!(!startup_use_x11(&loaded));
+        assert_eq!(startup_typography(&loaded), TypographySettings::default());
     }
 }

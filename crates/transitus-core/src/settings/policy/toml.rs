@@ -626,7 +626,7 @@ pub(super) fn merge_policy_files_checked(
 ) -> (AdminPolicy, Vec<PolicyIssue>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(_) => return (AdminPolicy::default(), Vec::new()),
+        Err(err) => return (AdminPolicy::default(), directory_issues(dir, &err)),
     };
 
     let mut paths: Vec<PathBuf> = entries
@@ -674,6 +674,21 @@ pub(super) fn merge_policy_files_checked(
     (policy, issues)
 }
 
+/// The issue for a policy directory that cannot be looked into; none when there is no
+/// directory, which means no policy.
+fn directory_issues(dir: &Path, err: &std::io::Error) -> Vec<PolicyIssue> {
+    let mut issues = Vec::new();
+    if err.kind() != std::io::ErrorKind::NotFound {
+        PolicyIssue::record_unusable(
+            &mut issues,
+            dir.display().to_string(),
+            "policy directory",
+            format!("cannot be read: {err}"),
+        );
+    }
+    issues
+}
+
 /// Mode bits that let someone other than the owner change a path: group
 /// write and world write. Any of them set makes a policy path untrusted.
 #[cfg(unix)]
@@ -712,16 +727,13 @@ fn untrusted_reason(meta: &std::fs::Metadata, type_ok: bool, expected: &str) -> 
 /// silently treated as "no policy".
 #[cfg(unix)]
 pub fn load_from_directory(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
-    if !dir.exists() {
-        return (AdminPolicy::default(), Vec::new());
-    }
     // `metadata` follows symlinks, so this checks the directory that is
     // actually read, not a link to it.
-    let dir_reason = match std::fs::metadata(dir) {
-        Ok(meta) => untrusted_reason(&meta, meta.is_dir(), "a directory"),
-        Err(err) => Some(format!("cannot read directory metadata: {err}")),
+    let meta = match std::fs::metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) => return (AdminPolicy::default(), directory_issues(dir, &err)),
     };
-    if let Some(reason) = dir_reason {
+    if let Some(reason) = untrusted_reason(&meta, meta.is_dir(), "a directory") {
         let mut issues = Vec::new();
         PolicyIssue::record_untrusted(
             &mut issues,

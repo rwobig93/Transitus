@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use iced::Task;
 use transitus_core::model::ScriptIdentity;
-use transitus_core::settings;
+use transitus_core::settings::LoadedSettings;
 use transitus_core::storage::{AtomicWriteError, AtomicWriter};
 use transitus_core::sync::MutexExt;
 use transitus_import::{
@@ -465,13 +465,11 @@ impl ImportExport {
     }
 
     /// Whether the admin policy lets local shell sessions open, read when an import is checked
-    /// so the preview notes local shell sessions that will not. The note is only advice: when
-    /// the settings cannot be read, local shells count as allowed.
+    /// so the preview notes local shell sessions that will not.
     fn local_shells_allowed(&self) -> bool {
-        self.config_dir.as_deref().is_none_or(|dir| {
-            settings::load_effective(dir)
-                .map_or(true, |(effective, ..)| effective.local_shells_allowed)
-        })
+        self.config_dir
+            .as_deref()
+            .is_none_or(|dir| LoadedSettings::load(dir).effective.local_shells_allowed)
     }
 
     /// The scripts installed here: the user library and the built-in scripts.

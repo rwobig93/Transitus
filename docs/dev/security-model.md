@@ -143,6 +143,8 @@ Implemented in `crates/transitus-app/src/credential_origin.rs` and the connect p
 ## Admin policy and enterprise
 
 - Policy comes from Windows `HKLM\Software\Policies\Transitus` and Linux `/etc/transitus/policy.d/*.toml` (a root-owned directory). Policy overrides user config and locks the UI; any field present in policy is authoritative. On Unix the directory and each file must be root-owned and not group- or world-writable, otherwise they are ignored and reported
+- The policy applies without a readable user settings file: a damaged `settings.toml`, or one a newer version wrote, leaves the user's choices at their defaults and every policy value and lock in force. A command line run that needs the user's settings fails or takes the narrower rights instead
+- A policy source that cannot be read (a file, the registry key, or a policy directory that cannot be looked into or listed, for example one with mode `0700`) is ignored and reported under "Administrator policy problems", not treated as "everything forbidden": only an administrator can cause it, and one wrong file mode would otherwise lock every user out. Only a missing directory means no policy
 - Proxy resolution: the system proxy is the default, a user setting overrides it, and an admin policy overrides both. Proxy credentials live in the vault
 - Logging: typed secret fields never serialize and redaction is by construction
 - FIPS is future work: crypto sits behind a trait so a validated backend can be swapped in without a vault format change

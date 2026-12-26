@@ -21,6 +21,14 @@ pub fn settings_window_title() -> String {
     format!("{SETTINGS_TITLE} - {APP_NAME}")
 }
 
+// Settings file
+pub fn settings_unreadable_at_start(reason: &str) -> String {
+    format!(
+        "Your settings could not be read, so defaults are in use. Administrator settings still \
+         apply: {reason}"
+    )
+}
+
 // Remembered window sizes
 pub const WINDOW_SIZES_FROM_BACKUP: &str =
     "The saved window sizes were damaged; an earlier copy was restored";

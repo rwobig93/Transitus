@@ -17,6 +17,20 @@ fn merge_policy_files_returns_empty_policy_when_directory_is_missing() {
 }
 
 #[test]
+fn a_policy_directory_that_cannot_be_listed_is_reported() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Listing a file fails for every user, root included.
+    let unlistable = dir.path().join("policy.d");
+    std::fs::write(&unlistable, "").expect("write");
+
+    let (policy, issues) = merge_policy_files(&unlistable);
+
+    assert_eq!(policy, AdminPolicy::default());
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(!issues[0].is_user_setting());
+}
+
+#[test]
 fn merge_policy_files_merges_files_in_lexicographic_order_later_wins() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(

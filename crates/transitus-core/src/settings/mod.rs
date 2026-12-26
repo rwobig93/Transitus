@@ -91,34 +91,74 @@ pub fn open_store(data_root: &Path) -> io::Result<SingletonStore<UserSettings>> 
     SingletonStore::open(data_root, SETTINGS_FILE_NAME, MAX_SETTINGS_BACKUPS)
 }
 
-/// Loads [`UserSettings`] from `data_root` and the platform [`AdminPolicy`],
-/// then resolves them into an [`EffectiveSettings`]/[`LockedFields`] pair
-/// via [`resolve_settings`]. A missing user settings file is not an error -
-/// it resolves as if the user settings equaled [`UserSettings::default`].
-/// The returned [`PolicyIssue`]s are every present-but-invalid admin policy
-/// value [`AdminPolicy::load`] rejected, plus a custom user proxy that is not used because it
-/// breaks [`ProxyConfig::validate`], for a caller (the UI, eventually) to surface.
+/// The settings as resolved from the user file and the admin policy. The policy applies
+/// whether or not the user file can be read.
+#[derive(Debug)]
+pub struct LoadedSettings {
+    pub effective: EffectiveSettings,
+    pub locked: LockedFields,
+    /// Every present-but-invalid admin policy value [`AdminPolicy::load`] rejected, plus a user
+    /// setting that is not used, such as a custom proxy that breaks [`ProxyConfig::validate`].
+    pub issues: Vec<PolicyIssue>,
+    /// Why the user file could not be opened or read; the defaults stand in for it.
+    pub unreadable: Option<SettingsError>,
+}
+
+impl LoadedSettings {
+    /// Loads [`UserSettings`] from `data_root` and the platform [`AdminPolicy`], then resolves
+    /// them via [`resolve_settings`]. A missing user settings file is not an error - it
+    /// resolves as if the user settings equaled [`UserSettings::default`].
+    pub fn load(data_root: &Path) -> Self {
+        Self::load_with(data_root, AdminPolicy::load)
+    }
+
+    /// [`load`](Self::load) with `policy` instead of the platform's admin policy.
+    pub fn load_with(
+        data_root: &Path,
+        policy: impl FnOnce() -> (AdminPolicy, Vec<PolicyIssue>),
+    ) -> Self {
+        let (user, unreadable) = match Self::read_user(data_root) {
+            Ok(user) => (user, None),
+            Err(err) => (None, Some(err)),
+        };
+        let (policy, mut issues) = policy();
+        if let Err(err) = user.as_ref().map_or(Ok(()), |user| user.proxy.validate()) {
+            issues.push(PolicyIssue::user_setting("proxy", err.to_string()));
+        }
+        if let Some(user) = &user {
+            issues.extend(ScriptLibrarySetting::new(user.script_library_dir.as_deref()).issues());
+            issues.extend(Pkcs11ModuleSetting::new(user.pkcs11_module_path.as_deref()).issue());
+        }
+        let default = UserSettings::default();
+
+        let (effective, locked) = resolve_settings(&policy, user.as_ref(), &default);
+        Self {
+            effective,
+            locked,
+            issues,
+            unreadable,
+        }
+    }
+
+    fn read_user(data_root: &Path) -> Result<Option<UserSettings>, SettingsError> {
+        match open_store(data_root)?.load() {
+            Ok(loaded) => Ok(Some(loaded.into_value())),
+            Err(LoadError::NotFound(_)) => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+}
+
+/// [`LoadedSettings::load`] for callers that must not go on without the user file: an error
+/// when it cannot be read.
 pub fn load_effective(
     data_root: &Path,
 ) -> Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError> {
-    let store = open_store(data_root)?;
-    let user = match store.load() {
-        Ok(loaded) => Some(loaded.into_value()),
-        Err(LoadError::NotFound(_)) => None,
-        Err(err) => return Err(err.into()),
-    };
-    let (policy, mut issues) = AdminPolicy::load();
-    if let Err(err) = user.as_ref().map_or(Ok(()), |user| user.proxy.validate()) {
-        issues.push(PolicyIssue::user_setting("proxy", err.to_string()));
+    let loaded = LoadedSettings::load(data_root);
+    match loaded.unreadable {
+        Some(err) => Err(err),
+        None => Ok((loaded.effective, loaded.locked, loaded.issues)),
     }
-    if let Some(user) = &user {
-        issues.extend(ScriptLibrarySetting::new(user.script_library_dir.as_deref()).issues());
-        issues.extend(Pkcs11ModuleSetting::new(user.pkcs11_module_path.as_deref()).issue());
-    }
-    let default = UserSettings::default();
-
-    let (effective, locked) = resolve_settings(&policy, user.as_ref(), &default);
-    Ok((effective, locked, issues))
 }
 
 #[cfg(test)]
@@ -127,6 +167,54 @@ mod tests {
 
     fn startup_backend(data_root: &Path) -> GraphicsBackend {
         load_effective(data_root).expect("load").0.graphics_backend
+    }
+
+    fn strict_policy() -> AdminPolicy {
+        AdminPolicy {
+            theme: Some(ThemeChoice::Light),
+            log_level: Some(LogLevel::Error),
+            local_api_enabled: Some(false),
+            rdp_clipboard: Some(false),
+            proxy: Some(ProxyMode::System),
+            ..AdminPolicy::default()
+        }
+    }
+
+    /// Loads a settings file holding `text` under [`strict_policy`] and checks that all of the
+    /// policy applies, as it does without a user file.
+    fn assert_the_policy_applies_over(text: &str) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(SETTINGS_FILE_NAME), text).expect("write");
+
+        let loaded = LoadedSettings::load_with(dir.path(), || (strict_policy(), Vec::new()));
+
+        let (effective, locked) =
+            resolve_settings(&strict_policy(), None, &UserSettings::default());
+        assert!(loaded.unreadable.is_some());
+        assert_eq!(loaded.effective, effective);
+        assert_eq!(loaded.locked, locked);
+        assert!(locked.theme);
+    }
+
+    #[test]
+    fn a_damaged_user_file_keeps_every_policy_value_and_lock() {
+        assert_the_policy_applies_over("not toml = = =");
+    }
+
+    #[test]
+    fn a_newer_user_file_keeps_the_policy() {
+        assert_the_policy_applies_over("schema_version = 99\n");
+    }
+
+    #[test]
+    fn load_effective_still_reports_a_damaged_user_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(SETTINGS_FILE_NAME), "not toml = = =").expect("write");
+
+        assert!(matches!(
+            load_effective(dir.path()),
+            Err(SettingsError::Load(_))
+        ));
     }
 
     #[test]

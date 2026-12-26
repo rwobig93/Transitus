@@ -12,6 +12,12 @@ const MODULE: &str = if cfg!(windows) {
     "/opt/module.so"
 };
 
+/// The schema defaults under no policy.
+fn resolve_defaults() -> EffectiveSettings {
+    let default = UserSettings::default();
+    settings::resolve_settings(&AdminPolicy::default(), None, &default).0
+}
+
 fn model_with(locked: LockedFields) -> (SettingsModel, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let model = SettingsModel::from_resolved(

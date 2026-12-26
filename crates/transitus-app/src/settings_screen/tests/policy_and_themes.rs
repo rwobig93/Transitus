@@ -283,12 +283,57 @@ fn an_unreadable_settings_file_disables_every_field_and_reports_why() {
     )
     .expect("write");
 
-    let model = SettingsModel::load(dir.path());
+    let model = SettingsModel::load_with(dir.path(), light_theme_policy);
 
     assert!(model.load_error.is_some());
-    for id in [RowId::Theme, RowId::Osc52Write, RowId::Pkcs11Module] {
+    for id in [RowId::Osc52Write, RowId::Pkcs11Module] {
         assert_eq!(find(&model, id).state, RowState::Fixed, "{id:?}");
     }
+    assert_eq!(find(&model, RowId::Theme).state, RowState::AdminLocked);
+    assert_eq!(model.effective().theme, ThemeChoice::Light);
+    assert!(model.locked().theme);
+}
+
+fn light_theme_policy() -> (AdminPolicy, Vec<PolicyIssue>) {
+    let policy = AdminPolicy {
+        theme: Some(ThemeChoice::Light),
+        ..AdminPolicy::default()
+    };
+    (policy, Vec::new())
+}
+
+fn break_settings_file(dir: &Path) -> &'static str {
+    let text = "not toml = = =";
+    std::fs::write(dir.join(settings::SETTINGS_FILE_NAME), text).expect("write");
+    text
+}
+
+#[test]
+fn a_reload_of_a_broken_file_keeps_policy_values() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut model = SettingsModel::load_with(dir.path(), light_theme_policy);
+    break_settings_file(dir.path());
+
+    model.update(Message::Reload);
+
+    assert!(model.load_error.is_some());
+    assert_eq!(model.effective().theme, ThemeChoice::Light);
+    assert!(model.locked().theme);
+}
+
+#[test]
+fn an_edit_while_the_file_is_broken_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text = break_settings_file(dir.path());
+    let mut model = SettingsModel::load_with(dir.path(), light_theme_policy);
+
+    model.update(Message::Pkcs11Edited(MODULE.to_owned()));
+    model.update(Message::Pkcs11Submitted);
+
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(settings::SETTINGS_FILE_NAME)).expect("read"),
+        text
+    );
 }
 
 #[test]
@@ -299,12 +344,8 @@ fn a_newer_settings_file_keeps_the_admin_policy() {
         "schema_version = 99\n",
     )
     .expect("write");
-    let policy = AdminPolicy {
-        theme: Some(ThemeChoice::Light),
-        ..AdminPolicy::default()
-    };
 
-    let model = SettingsModel::load_with(dir.path(), || (policy, Vec::new()));
+    let model = SettingsModel::load_with(dir.path(), light_theme_policy);
 
     assert!(model.load_error.is_some());
     assert_eq!(model.effective().theme, ThemeChoice::Light);

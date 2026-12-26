@@ -195,13 +195,17 @@ impl App {
         )
     }
 
-    /// Tells the user what went wrong opening the vault and moving an older install to
+    /// Tells the user what went wrong reading the settings, opening the vault and moving an older install to
     /// protocol profiles, or that the move happened and where its snapshot is.
     fn notify_start_problems(
         &mut self,
         vault_problem: Option<String>,
         migration: &MigrationOutcome,
     ) {
+        if let Some(reason) = self.settings.load_error() {
+            self.sessions
+                .notify(strings::settings_unreadable_at_start(reason));
+        }
         if let Some(problem) = vault_problem {
             self.sessions.notify(strings::vault_open_failed(&problem));
         }

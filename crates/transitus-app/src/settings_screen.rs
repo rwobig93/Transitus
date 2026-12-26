@@ -51,14 +51,14 @@ use transitus_core::broadcast::LineEnding;
 use transitus_core::model::{CredentialRef, ScriptIdentity, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
-    self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel,
-    MAX_CONNECT_CONFIRM_ABOVE, MAX_FONT_SIZE, MAX_HISTORY_MAX, MAX_KEEPALIVE_MISS_LIMIT,
-    MAX_LETTER_SPACING, MAX_LINE_HEIGHT, MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS,
-    MAX_ZOOM_PERCENT_PER_NOTCH, MAX_ZOOM_PX, MIN_FONT_SIZE, MIN_LETTER_SPACING, MIN_LINE_HEIGHT,
-    MIN_ZOOM_PERCENT_PER_NOTCH, MIN_ZOOM_PX, Osc52Policy, Pkcs11ModuleSetting, Pkcs11PathProblem,
-    PolicyIssue, PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting, SettingsError,
-    ThemeChoice, Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
-    WindowMode,
+    self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LoadedSettings,
+    LockedFields, LogLevel, MAX_CONNECT_CONFIRM_ABOVE, MAX_FONT_SIZE, MAX_HISTORY_MAX,
+    MAX_KEEPALIVE_MISS_LIMIT, MAX_LETTER_SPACING, MAX_LINE_HEIGHT, MAX_SESSION_LOG_RETENTION_DAYS,
+    MAX_TOOLTIP_DELAY_MS, MAX_ZOOM_PERCENT_PER_NOTCH, MAX_ZOOM_PX, MIN_FONT_SIZE,
+    MIN_LETTER_SPACING, MIN_LINE_HEIGHT, MIN_ZOOM_PERCENT_PER_NOTCH, MIN_ZOOM_PX, Osc52Policy,
+    Pkcs11ModuleSetting, Pkcs11PathProblem, PolicyIssue, PolicyTightening, ProxyKind, ProxyMode,
+    ResultWindowSetting, SettingsError, ThemeChoice, Tightened, TimeWindow, TitleBarStyle,
+    UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_proto::restriction::{RestrictedSetting, Restriction};
@@ -474,27 +474,28 @@ impl SettingsModel {
         Self::load_with(config_dir, AdminPolicy::load)
     }
 
-    /// [`load`](Self::load) with `policy` as what applies when the user's file cannot be read.
+    /// [`load`](Self::load) with `policy` instead of the platform's admin policy.
     fn load_with(
         config_dir: &Path,
         policy: impl FnOnce() -> (AdminPolicy, Vec<PolicyIssue>),
     ) -> Self {
-        match settings::load_effective(config_dir) {
-            Ok((effective, locked, issues)) => {
-                Self::from_resolved(config_dir.to_owned(), effective, locked, issues)
-            }
-            Err(err) => {
-                tracing::error!(error = %err, "settings could not be loaded");
-                // The administrator's policy applies without the user's file.
-                let (policy, issues) = policy();
-                let (effective, locked) =
-                    settings::resolve_settings(&policy, None, &UserSettings::default());
-                let mut model =
-                    Self::from_resolved(config_dir.to_owned(), effective, locked, issues);
-                model.load_error = Some(err.to_string());
-                model
-            }
+        let loaded = LoadedSettings::load_with(config_dir, policy);
+        let mut model = Self::from_resolved(
+            config_dir.to_owned(),
+            loaded.effective,
+            loaded.locked,
+            loaded.issues,
+        );
+        if let Some(err) = loaded.unreadable {
+            tracing::error!(error = %err, "settings could not be loaded");
+            model.load_error = Some(err.to_string());
         }
+        model
+    }
+
+    /// Why the user's settings file could not be read.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     /// Builds the model from already resolved settings.
@@ -905,13 +906,6 @@ pub(crate) const SCROLL_ID: Id = Id::new("settings-scroll");
 
 fn path_text(path: Option<&Path>) -> String {
     path.map(|p| p.display().to_string()).unwrap_or_default()
-}
-
-/// The schema defaults under no policy.
-#[cfg(test)]
-fn resolve_defaults() -> EffectiveSettings {
-    let default = UserSettings::default();
-    settings::resolve_settings(&AdminPolicy::default(), None, &default).0
 }
 
 #[cfg(test)]

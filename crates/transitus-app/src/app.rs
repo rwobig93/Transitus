@@ -973,8 +973,8 @@ impl App {
         };
         let vnc = found.chrome_as::<VncTab>();
         // Properties and One-time connect need the saved session behind the tab.
-        let saved = found.session().and_then(saved_session_id).is_some()
-            && !matches!(found.content(), workspace::Content::Placeholder { .. });
+        let placeholder = matches!(found.content(), workspace::Content::Placeholder { .. });
+        let saved = found.session().and_then(saved_session_id).is_some() && !placeholder;
         TabMenuState::default()
             .allowing(
                 TabAction::Disconnect,
@@ -990,7 +990,10 @@ impl App {
                         || vnc.is_some_and(VncTab::can_reconnect)
                         || self.files.can_reconnect(&self.windows, tab)),
             )
-            .allowing(TabAction::OneTimeConnect, saved)
+            .allowing(
+                TabAction::OneTimeConnect,
+                !placeholder && self.one_time_session(tab).is_some(),
+            )
             .allowing(TabAction::Properties, saved)
             .allowing(TabAction::ConvertToSaved, self.adhoc_session(tab).is_some())
             .allowing(
@@ -1029,6 +1032,20 @@ impl App {
             return self.rdp.adhoc_session(tab);
         }
         self.find_tab(tab)?.chrome_as::<VncTab>()?.adhoc_session()
+    }
+
+    /// The saved session One-time connect starts from on tab `tab`: the tab's own, else the one
+    /// its one-time connect came from.
+    fn one_time_session(&self, tab: TabId) -> Option<SessionId> {
+        let found = self.find_tab(tab)?;
+        found.session().and_then(saved_session_id).or_else(|| {
+            if let Some(spec) = self.sessions.spec(tab).or_else(|| self.files.spec(tab)) {
+                return spec.one_time.as_ref()?.source;
+            }
+            self.rdp
+                .one_time_source(tab)
+                .or_else(|| found.chrome_as::<VncTab>()?.one_time_source())
+        })
     }
 
     /// Makes the ad-hoc tab `tab` the tab of the session `id`, saved as `name`, without
@@ -1118,15 +1135,9 @@ impl App {
                     self.session_tree_action_from(session_tree::Action::Edit(id), Initiator::User)
                 })
             }
-            TabAction::OneTimeConnect => {
-                let saved = self
-                    .find_tab(tab)
-                    .and_then(workspace::Tab::session)
-                    .and_then(saved_session_id);
-                saved.map_or_else(Task::none, |id| {
-                    self.open_one_time_dialog(id, DialogOwner::Tab(tab))
-                })
-            }
+            TabAction::OneTimeConnect => self.one_time_session(tab).map_or_else(Task::none, |id| {
+                self.open_one_time_dialog(id, DialogOwner::Tab(tab))
+            }),
             TabAction::ConvertToSaved => match self.adhoc_session(tab) {
                 Some(session) => self.open_properties_window(
                     session_editor::Target::NewFrom(Box::new(session)),

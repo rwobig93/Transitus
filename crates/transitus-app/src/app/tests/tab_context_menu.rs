@@ -59,6 +59,10 @@ pub(super) fn app_linked_by(
 }
 
 pub(super) fn telnet_session(dir: &tempfile::TempDir) -> SessionId {
+    telnet_session_on(dir, "switch.lan")
+}
+
+fn telnet_session_on(dir: &tempfile::TempDir, host: &str) -> SessionId {
     use transitus_core::model::{
         FolderId, ProtocolConfig, Session, TelnetSessionConfig, TerminalSettings,
     };
@@ -72,7 +76,7 @@ pub(super) fn telnet_session(dir: &tempfile::TempDir) -> SessionId {
         protocol: ProtocolConfig::Telnet(TelnetSessionConfig {
             connect_timeout_secs: None,
             connect_attempts: None,
-            host: "switch.lan".into(),
+            host: host.into(),
             port: Some(23),
             terminal_type: Some("vt100".into()),
             credential: None,
@@ -561,6 +565,93 @@ async fn the_one_time_dialog_opens_from_a_saved_tab_and_connects_without_changin
             .enabled(TabAction::OneTimeConnect)
     );
     assert_eq!(file(&dir), before_file, "the saved session is untouched");
+}
+
+/// All the tabs of `app`'s windows.
+fn open_tabs(app: &App) -> Vec<TabId> {
+    app.windows
+        .workspaces()
+        .flat_map(|(_, workspace)| workspace.tabs())
+        .map(workspace::Tab::id)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cross_family_one_time_tab_offers_one_time_connect_again() {
+    use crate::rdp_session::prompt::Message as Rdp;
+    use crate::session::prompt::EntryMessage;
+    use transitus_core::model::ProfileProtocol;
+
+    for to in [
+        ProfileProtocol::Rdp,
+        ProfileProtocol::Vnc,
+        ProfileProtocol::Ftp,
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let saved = telnet_session_on(&dir, "switch.invalid");
+        let before = open_tabs(&app);
+        let _ = app.unlock_or_session_tree_action(session_tree::Action::OneTimeConnect {
+            session: saved,
+            protocol: to,
+            credential: None,
+        });
+        if app.rdp.has_prompt() {
+            for answer in [
+                Rdp::Entry(EntryMessage::Username("root".into())),
+                Rdp::Entry(EntryMessage::Password("pw".into())),
+                Rdp::Submit,
+            ] {
+                let _ = app.update(Message::Rdp(rdp_session::Message::Prompt(answer)));
+            }
+        }
+        let tab = open_tabs(&app)
+            .into_iter()
+            .find(|tab| !before.contains(tab))
+            .unwrap_or_else(|| panic!("a tab for {to:?}"));
+
+        let menu = app.tab_menu_state(tab);
+        assert!(menu.enabled(TabAction::OneTimeConnect), "{to:?}");
+        assert!(
+            !menu.enabled(TabAction::Properties),
+            "{to:?}: the tab is not the saved session's"
+        );
+        let _ = app.tab_action(tab, TabAction::OneTimeConnect);
+        let open = app.one_time_dialog.as_ref().expect("the dialog");
+        assert_eq!(open.session, saved, "{to:?}");
+        assert_eq!(open.owner, DialogOwner::Tab(tab), "{to:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_tab_still_does_not_offer_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_links(&dir);
+    let closed = crate::session::test_support::ClosedPort::reserve();
+    for protocol in [
+        session_tree::QuickProtocol::Telnet,
+        session_tree::QuickProtocol::Vnc,
+        session_tree::QuickProtocol::Ftp,
+    ] {
+        let before = open_tabs(&app);
+        let _ = app.unlock_or_session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol,
+                username: Some("root".into()),
+                host: "127.0.0.1".into(),
+                port: closed.port(),
+                port_typed: true,
+            },
+        ));
+        let tab = open_tabs(&app)
+            .into_iter()
+            .find(|tab| !before.contains(tab))
+            .unwrap_or_else(|| panic!("a tab for {protocol:?}"));
+        assert!(
+            !app.tab_menu_state(tab).enabled(TabAction::OneTimeConnect),
+            "{protocol:?}"
+        );
+    }
 }
 
 #[test]

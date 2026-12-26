@@ -94,6 +94,9 @@ pub struct OneTimeLogin {
     pub transient: bool,
     /// The session Save as new session starts from; `None` leaves it to the tab's key.
     pub unsaved: Option<Box<Session>>,
+    /// The saved session the connect started from, which the tab's key does not name when it
+    /// opened as another protocol family; `None` for a quick connect.
+    pub source: Option<SessionId>,
 }
 
 /// Whether `protocol` belongs to the SSH family, whose sessions share one configuration.
@@ -211,6 +214,10 @@ impl OneTimeConnect {
                 credential: self.with.credential.clone(),
                 transient: matches!(self.origin, OneTimeOrigin::Saved(_)),
                 unsaved: unsaved.map(Box::new),
+                source: match self.origin {
+                    OneTimeOrigin::Saved(id) => Some(id),
+                    OneTimeOrigin::Quick(_) => None,
+                },
             },
         })
     }

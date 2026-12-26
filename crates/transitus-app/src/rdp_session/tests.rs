@@ -3149,6 +3149,7 @@ fn refused_typed_tab(
             }),
             transient: false,
             unsaved: None,
+            source: None,
         };
         connect_with(rdp, windows, base.with_one_time(login), false);
         first_tab(windows)

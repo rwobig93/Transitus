@@ -303,6 +303,7 @@ fn login(credential: Option<EnteredCredential>) -> OneTimeLogin {
         credential,
         transient: true,
         unsaved: None,
+        source: None,
     }
 }
 

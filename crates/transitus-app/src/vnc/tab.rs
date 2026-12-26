@@ -451,6 +451,11 @@ impl VncTab {
             .or_else(|| self.key().to_saved_session())
     }
 
+    /// The saved session the tab's one-time connect started from.
+    pub fn one_time_source(&self) -> Option<transitus_core::model::SessionId> {
+        self.recipe.target.one_time.as_ref()?.source
+    }
+
     /// Follows the action bar flag and the tab title a profile change gave the session; tells
     /// what changed. Nothing about the connection changes.
     pub fn set_look(&mut self, look: RemoteLook) -> LookChange {

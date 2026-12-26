@@ -1048,6 +1048,7 @@ fn a_vault_that_cannot_be_opened_stops_a_tagged_session_unless_a_login_is_chosen
             credential,
             transient: true,
             unsaved: None,
+            source: None,
         };
         desk.rdp
             .profiles

@@ -558,6 +558,11 @@ impl RdpSessions {
             .or_else(|| target.key.to_saved_session())
     }
 
+    /// The saved session the one-time connect of RDP tab `tab` started from.
+    pub fn one_time_source(&self, tab: TabId) -> Option<SessionId> {
+        self.entries.get(&tab)?.target.one_time.as_ref()?.source
+    }
+
     /// The key of RDP tab `tab`.
     pub fn key(&self, tab: TabId) -> Option<&RdpKey> {
         self.entries.get(&tab).map(|entry| &entry.target.key)

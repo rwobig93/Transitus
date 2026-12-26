@@ -144,6 +144,16 @@ class InventoryServer:
 		next(row for row in self.__tables["devices"] if row["name"] == name)["name"] = None
 		return self
 
+	def renumber(self, name: str, identity: str) -> Self:
+		"""Gives the device called `name` this id."""
+		next(row for row in self.__tables["devices"] if row["name"] == name)["id"] = identity
+		return self
+
+	def rename(self, name: str, new: str) -> Self:
+		"""Renames the device called `name`."""
+		next(row for row in self.__tables["devices"] if row["name"] == name)["name"] = new
+		return self
+
 	def without_objects(self) -> Self:
 		"""Answers the device and virtual machine lists with no rows."""
 		for table in ("devices", "virtual-machines"):

@@ -97,6 +97,17 @@
 # description = "Key of the custom field that holds the vault credential label, as defined on the server (without the custom_fields prefix); a dotted path such as vault.entry reads a nested value"
 # default = "transitus_vault_entry"
 # [[parameter]]
+# name = "vault_labels"
+# type = "string"
+# label = "Allowed credential labels"
+# description = "Comma-separated labels of the vault entries the server may name, * stands for any text; empty allows every label"
+# [[parameter]]
+# name = "keep_existing_logins"
+# type = "boolean"
+# label = "Keep existing logins"
+# description = "Never replace the credential a session already has"
+# default = false
+# [[parameter]]
 # name = "insecure_http"
 # type = "boolean"
 # label = "Allow plain http"
@@ -135,6 +146,7 @@ or put in the result. Copy this file, edit the manifest, the defaults below and 
 # region Imports
 
 # Python native packages
+import http.client
 import ipaddress
 import json
 import re
@@ -304,6 +316,8 @@ class Settings:
 	insecure_http: bool = False
 	protocol_rules: ProtocolRules = ProtocolRules()
 	max_delete_percent: int = 100
+	vault_labels: tuple[str, ...] = ()
+	keep_existing_logins: bool = False
 	apply: bool = False
 
 	@classmethod
@@ -356,6 +370,8 @@ class Settings:
 			insecure_http=insecure_http,
 			protocol_rules=ProtocolRules.parse(values.get("protocol_rules", "")),
 			max_delete_percent=int(limit),
+			vault_labels=tuple(label.strip() for label in values.get("vault_labels", "").split(",") if label.strip()),
+			keep_existing_logins=flag("keep_existing_logins", cls.keep_existing_logins),
 			apply=flag("apply", cls.apply),
 		)
 		try:
@@ -365,6 +381,11 @@ class Settings:
 		if len(tag) + len(":device:") + ID_CHARS > TAG_CHARS:
 			raise UsageError("url is too long for the ownership tag of its sessions")
 		return settings
+
+	def allows_label(self, label: str) -> bool:
+		"""Whether the server may name the vault entry `label`; `*` in an allowed label stands for any text."""
+		patterns = (".*".join(map(re.escape, allowed.split("*"))) for allowed in self.vault_labels)
+		return not self.vault_labels or any(re.fullmatch(pattern, label, re.DOTALL) for pattern in patterns)
 
 	@staticmethod
 	def __is_loopback(host: str) -> bool:
@@ -491,8 +512,8 @@ class InventoryClient:
 				page = json.load(response)
 		except urllib.error.HTTPError as error:
 			raise InventoryError(f"{path} answered {error.code}") from None
-		except (OSError, ValueError) as error:
-			raise InventoryError(f"{path} could not be read: {error}") from None
+		except (OSError, ValueError, http.client.HTTPException) as error:
+			raise InventoryError(f"{path} could not be read: {shown(str(error), None)}") from None
 		if not isinstance(page, dict) or not isinstance(page.get("results"), list) or not isinstance(page.get("count"), int):
 			raise InventoryError(f"{path} did not answer a list")
 		return page
@@ -550,7 +571,7 @@ class DesiredTree:
 		tags = {value.lower() for tag in row.get("tags") or [] for value in (tag.get("name"), tag.get("slug")) if value}
 		filtered = bool((self.__settings.include_tags and not tags & self.__settings.include_tags) or tags & self.__settings.exclude_tags)
 		if not name:
-			self.skipped.append(f"{kind} {row['id']}: it has no name")
+			self.skipped.append(f"{kind} {shown(key[1])}: it has no name")
 			if not filtered:
 				self.unusable[key] = "it has no name"
 			return
@@ -558,7 +579,7 @@ class DesiredTree:
 			return
 		address = self.__address(row)
 		if address is None and self.__settings.require_ip:
-			self.skipped.append(f"{name}: it has no primary IP")
+			self.skipped.append(f"{shown(name)}: it has no primary IP")
 			self.unusable[key] = "it has no primary IP"
 			return
 		role = (row.get("role") or row.get("device_role") or {}).get("name")
@@ -663,12 +684,16 @@ class DesiredTree:
 class CredentialLookup:
 	"""Resolves vault credential labels with `vault.find`, which needs no unlocked vault and never returns a secret."""
 
-	def __init__(self, transitus: TransitusClient) -> None:
+	def __init__(self, transitus: TransitusClient, settings: Settings) -> None:
 		self.__transitus = transitus
+		self.__settings = settings
 
 	def assign(self, devices: Sequence[Device]) -> tuple[list[Device], Counter[str]]:
-		"""The devices with the credential their label found, and how many devices ended as found, missing, ambiguous or unavailable."""
-		labels = sorted({device.label for device in devices if device.label})
+		"""The devices with the credential their label found, and how many devices ended as found, missing, ambiguous, unavailable or not allowed.
+
+		A label the settings do not allow is not looked up.
+		"""
+		labels = sorted({device.label for device in devices if device.label and self.__settings.allows_label(device.label)})
 		askable = [label for label in labels if len(label) <= LABEL_CHARS and label.isprintable()]
 		found: dict[str, Row] = {}
 		for start in range(0, len(askable), LABELS_PER_LOOKUP):
@@ -679,7 +704,9 @@ class CredentialLookup:
 		for device in devices:
 			answer = found.get(device.label, {})
 			credential = answer.get("id")
-			if device.label:
+			if device.label and not self.__settings.allows_label(device.label):
+				outcomes["not allowed"] += 1
+			elif device.label:
 				outcomes["found" if credential else answer.get("reason") or "missing"] += 1
 			assigned.append(replace(device, credential=credential))
 		return assigned, outcomes
@@ -697,10 +724,15 @@ class Change:
 	folder: str | None = None
 	path: tuple[str, ...] = ()
 	without_login: bool = False
+	# What differs from the stored session, by field, with the old and the new value
+	fields: Mapping[str, str] = field(default_factory=dict)
+	# The host changes and the session keeps the credential saved on it
+	reuses_login: bool = False
 
 	def line(self, apply: bool) -> str:
 		prefix = "would " if not apply and self.action in ("create", "update", "move", "delete") else ""
-		return f"{prefix}{self.action} {self.subject}" + (f": {self.detail}" if self.detail else "")
+		detail = ", ".join(filter(None, (self.detail, "the saved credential will be used on the new host" if self.reuses_login else "")))
+		return f"{prefix}{self.action} {self.subject}" + (f": {detail}" if detail else "")
 
 
 class FolderIndex:
@@ -858,31 +890,41 @@ class Planner:
 		vacated: set[str] = set()
 		claimed: set[tuple[tuple[str, ...], str]] = set()
 		changes: list[Change] = []
+		labels = {device.credential: device.label for device in devices if device.credential}
 
 		for position, device in enumerate(devices, 1):
 			path = self.__settings.root_path + device.path
-			shown = "/".join((*path, device.name))
+			subject = shown_path((*path, device.name))
 			folder = self.__folders.find(path)
 			current = managed.get(device.key)
 			in_place = current is not None and (current.get("folder") or TOP) == folder and current["name"] == device.name
 			others = [session for session in by_place.get((folder, device.name), []) if current is None or session["id"] != current["id"]] if folder is not None else []
 			if (path, device.name) in claimed or (not in_place and any(self.__blocks(session, held) for session in others)):
-				changes.append(Change("conflict", shown, "another session already has this name in the folder"))
+				changes.append(Change("conflict", subject, "another session already has this name in the folder"))
 			else:
 				claimed.add((path, device.name))
 				needed.update(path[:depth] for depth in range(1, len(path) + 1))
 				if folder is not None:
 					occupancy[folder] += 0 if in_place else 1
 				if current is None:
-					changes.append(Change("create", shown, device=device, path=path))
-				elif not in_place:
-					old = self.__folders.path_of(current.get("folder") or TOP)
-					vacated.add(current.get("folder") or TOP)
-					occupancy[current.get("folder") or TOP] -= 1
-					changes.append(Change("move", f"{'/'.join((*old, current['name']))} -> {shown}", device=device, session=current, path=path))
-				elif differences := self.__differences(device, current):
-					changes.append(Change("update", shown, ", ".join(differences), device, current, path=path))
-			progress(position / len(devices), device.name)
+					named = f', credential "{shown(device.label)}"' if device.credential else ""
+					changes.append(Change("create", subject, f"host {shown(device.host)}{named}", device, path=path))
+				else:
+					saved = current["protocol"].get("credential")
+					if self.__settings.keep_existing_logins and saved and device.credential and saved != device.credential:
+						changes.append(Change("skip", subject, f'credential kept, the server names "{shown(device.label)}"'))
+						device = replace(device, credential=None)
+					fields = self.__differences(device, current, labels)
+					reuses = "host" in fields and "credential" not in fields and saved not in (None, "none")
+					if not in_place:
+						old = self.__folders.path_of(current.get("folder") or TOP)
+						vacated.add(current.get("folder") or TOP)
+						occupancy[current.get("folder") or TOP] -= 1
+						subject = f"{shown_path((*old, current['name']))} -> {subject}"
+					if fields or not in_place:
+						action = "update" if in_place else "move"
+						changes.append(Change(action, subject, ", ".join(fields.values()), device, current, path=path, fields=fields, reuses_login=reuses))
+			progress(position / len(devices), shown(device.name))
 
 		seen: set[str] = set()
 		for owner, session in managed.items():
@@ -891,7 +933,7 @@ class Planner:
 				continue
 			seen.add(session["id"])
 			place = session.get("folder") or TOP
-			subject = "/".join((*self.__folders.path_of(place), session["name"]))
+			subject = shown_path((*self.__folders.path_of(place), session["name"]))
 			if reason := next((unusable[other] for other in owners if other in unusable), None):
 				changes.append(Change("skip", subject, f"kept, {reason}"))
 				continue
@@ -899,7 +941,7 @@ class Planner:
 			occupancy[place] -= 1
 			changes.append(Change("delete", subject, session=session))
 		for session in unclaimed:
-			subject = "/".join((*self.__folders.path_of(session.get("folder") or TOP), session["name"]))
+			subject = shown_path((*self.__folders.path_of(session.get("folder") or TOP), session["name"]))
 			changes.append(Change("skip", subject, "tagged without port, not changed"))
 		changes.extend(self.__emptied(vacated, occupancy, needed))
 		return changes
@@ -909,20 +951,31 @@ class Planner:
 		owners = self.__owners(session)
 		return not owners or any(owner in held for owner in owners)
 
-	def __differences(self, device: Device, session: Row) -> list[str]:
-		differences = []
-		if session["protocol"].get("host") != device.host:
-			differences.append("host")
-		if device.protocol and session["protocol"].get("protocol") != device.protocol:
-			differences.append("protocol")
+	def __differences(self, device: Device, session: Row, labels: Mapping[str, str]) -> dict[str, str]:
+		"""What `device` changes of the stored session, each with the old and the new value; `labels` names the credentials this run found."""
+		protocol = session["protocol"]
+		differences: dict[str, str] = {}
+		if protocol.get("host") != device.host:
+			differences["host"] = f"host {shown(protocol.get('host') or '')} -> {shown(device.host)}"
+		if device.protocol and protocol.get("protocol") != device.protocol:
+			differences["protocol"] = f"protocol {protocol.get('protocol')} -> {device.protocol}"
 		if device.description is not None and session.get("description", "") != device.description:
-			differences.append("description")
-		if device.credential and session["protocol"].get("credential") != device.credential:
-			differences.append("credential")
+			differences["description"] = f'description "{shown(session.get("description", ""))}" -> "{shown(device.description)}"'
+		if device.credential and protocol.get("credential") != device.credential:
+			saved = protocol.get("credential")
+			if saved in (None, "none"):
+				old = "none"
+			else:
+				old = f'"{shown(labels[saved])}"' if saved in labels else f"entry {saved[:8]}"
+			differences["credential"] = f'credential {old} -> "{shown(device.label)}"'
+		tags = set(self.__settings.session_tags(device, session["tags"]))
+		added, removed = tags - set(session["tags"]), set(session["tags"]) - tags
 		if session["id"] in self.__claims:
-			differences.append("ownership tag")
-		elif set(self.__settings.session_tags(device, session["tags"])) != set(session["tags"]):
-			differences.append("tags")
+			differences["ownership tag"] = "ownership tag"
+			added -= {self.__settings.server_tag, self.__settings.owner_tag(device)}
+		if added or removed:
+			signed = [*(f"+{shown(tag)}" for tag in sorted(added)), *(f"-{shown(tag)}" for tag in sorted(removed))]
+			differences["tags"] = f"tags {' '.join(signed)}"
 		return differences
 
 	def __emptied(self, vacated: set[str], occupancy: Counter[str], needed: set[tuple[str, ...]]) -> list[Change]:
@@ -937,7 +990,7 @@ class Planner:
 			path = self.__folders.path_of(folder)
 			if folder == TOP or path[: len(root)] != root or len(path) <= len(root) or path in needed or occupancy[folder] > 0 or children[folder] > 0:
 				continue
-			changes.append(Change("delete", f"folder {'/'.join(path)}", folder=folder))
+			changes.append(Change("delete", f"folder {shown_path(path)}", folder=folder))
 			children[self.__folders.parent_of(folder)] -= 1
 			pending.add(self.__folders.parent_of(folder))
 		return changes
@@ -973,7 +1026,9 @@ class Applier:
 		created = len(self.__created)
 		reason = self.__refusal(change)
 		if reason is not None and change.device and self.__can_leave_out_login(change):
-			change = replace(change, device=replace(change.device, credential=None), detail=f"without its login: {reason}", without_login=True)
+			fields = {name: text for name, text in change.fields.items() if name != "credential"}
+			detail = ", ".join((*fields.values(), f"without its login: {shown(reason, None)}"))
+			change = replace(change, device=replace(change.device, credential=None), detail=detail, fields=fields, without_login=True)
 			reason = self.__refusal(change)
 		if reason is not None:
 			while len(self.__created) > created:
@@ -989,7 +1044,7 @@ class Applier:
 			return False
 		if change.session is None:
 			return True
-		return not change.session["protocol"].get("credential") and change.detail != "credential"
+		return not change.session["protocol"].get("credential") and (change.action != "update" or change.fields.keys() != {"credential"})
 
 	def __refusal(self, change: Change) -> str | None:
 		"""Carries out `change`; the reason when Transitus refuses the credential of its session, so the other sessions still sync."""
@@ -1070,6 +1125,10 @@ class Report:
 	def without_login(self) -> int:
 		return sum(1 for change in self.changes if change.without_login)
 
+	@property
+	def reused_logins(self) -> int:
+		return sum(1 for change in self.changes if change.reuses_login)
+
 	def rows(self) -> "list[ResultRow]":
 		rows = {
 			"Created": self.count("create"),
@@ -1082,12 +1141,14 @@ class Report:
 			rows["Without login"] = self.without_login
 		if self.refused:
 			rows["Refused"] = self.refused
+		if self.reused_logins:
+			rows["Credential sent to a new host"] = self.reused_logins
 		rows.update({f"Credentials {outcome}": number for outcome, number in sorted(self.credentials.items())})
 		return [{"label": label, "value": str(number)} for label, number in rows.items()]
 
 	def publish(self, transitus: TransitusClient, apply: bool, status: "ResultStatus | None" = None) -> None:
 		if status is None:
-			status = "warning" if self.count("conflict") or self.without_login or self.refused else "success"
+			status = "warning" if self.count("conflict") or self.without_login or self.refused or self.reused_logins else "success"
 		transitus.run.set_result(summary=self.done_line(apply), status=status, rows=self.rows())
 
 
@@ -1097,9 +1158,19 @@ class Report:
 # region Functions
 
 
+def shown(text: str, limit: int | None = 80) -> str:
+	"""`text` of the server or the store for an output line: control and bidirectional characters escaped, cut at `limit` characters."""
+	cut = text if limit is None or len(text) <= limit else f"{text[:limit]}..."
+	return "".join(character if character.isprintable() else character.encode("unicode_escape").decode("ascii") for character in cut)
+
+
+def shown_path(parts: Iterable[str]) -> str:
+	return "/".join(map(shown, parts))
+
+
 def sync(settings: Settings, transitus: TransitusClient, client: InventoryClient) -> None:
 	tree = DesiredTree.read(settings, client)
-	devices, credentials = CredentialLookup(transitus).assign(tree.devices) if settings.use_vault_field and tree.devices else (tree.devices, Counter[str]())
+	devices, credentials = CredentialLookup(transitus, settings).assign(tree.devices) if settings.use_vault_field and tree.devices else (tree.devices, Counter[str]())
 	folders = FolderIndex(cast("list[Row]", transitus.folders.list()))
 	sessions = cast("list[Row]", transitus.sessions.list())
 
@@ -1125,7 +1196,7 @@ def sync(settings: Settings, transitus: TransitusClient, client: InventoryClient
 			print(change.line(apply))
 			done.append(change)
 			continue
-		print(f"skip {change.subject}: {reason}")
+		print(f"skip {change.subject}: {shown(reason, None)}")
 		refused += 1
 		if change.session:
 			occupied.update(folders.lineage(change.session.get("folder") or TOP))

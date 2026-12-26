@@ -156,14 +156,12 @@ This works only while Transitus is open and the vault is unlocked. Use cron or a
 
 ### Limit what a scheduled run may delete
 
-Nobody reads the plan of a scheduled run before it is applied, and a server that answers with an empty or cut-off list would delete the sessions it left out. The examples below pass `--arg max_delete_percent=25`: a run that would delete more is refused as a whole, see [Deletion limit](inventory-sync-reference.md#deletion-limit)
-
-A copy of an earlier version of a script in your library ignores this argument without an error, so copy the script again first
+Nobody reads the plan of a scheduled run before it is applied, and a server that answers with an empty or cut-off list would delete the sessions it left out. The examples below pass `--arg max_delete_percent=25`: a run that would delete more is refused as a whole, see [Deletion limit](inventory-sync-reference.md#deletion-limit). They also pass `--arg keep_existing_logins=true`, so an edit on the server cannot move an existing session to another of your credentials, see [What the server decides](inventory-sync-reference.md#what-the-server-decides). A copy of a script made earlier ignores `max_delete_percent`, `keep_existing_logins` and `vault_labels` without an error, so copy the script again first
 
 ### Cron
 
 ```text
-0 2 * * * /usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg max_delete_percent=25 --arg apply=true --timeout 900 --log "$HOME/.local/share/Transitus/logs/netbox-sync.log"
+0 2 * * * /usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg max_delete_percent=25 --arg keep_existing_logins=true --arg apply=true --timeout 900 --log "$HOME/.local/share/Transitus/logs/netbox-sync.log"
 ```
 
 ### systemd user timer
@@ -176,7 +174,7 @@ Description=Sync Transitus sessions from NetBox
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_name=netbox --arg max_delete_percent=25 --arg apply=true --timeout 900 --log %h/.local/share/Transitus/logs/netbox-sync.log
+ExecStart=/usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_name=netbox --arg max_delete_percent=25 --arg keep_existing_logins=true --arg apply=true --timeout 900 --log %h/.local/share/Transitus/logs/netbox-sync.log
 ```
 
 Save `~/.config/systemd/user/transitus-netbox-sync.timer`:
@@ -205,7 +203,7 @@ Build the action with the paths of your install, then register the task as in [S
 
 ```powershell
 $cli = "$env:LOCALAPPDATA\Programs\Transitus\transitus-cli.exe"
-$action = New-ScheduledTaskAction -Execute $cli -Argument "run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file=`"$env:USERPROFILE\netbox-token.txt`" --arg max_delete_percent=25 --arg apply=true --timeout 900 --log `"$env:LOCALAPPDATA\Transitus\logs\netbox-sync.log`""
+$action = New-ScheduledTaskAction -Execute $cli -Argument "run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file=`"$env:USERPROFILE\netbox-token.txt`" --arg max_delete_percent=25 --arg keep_existing_logins=true --arg apply=true --timeout 900 --log `"$env:LOCALAPPDATA\Transitus\logs\netbox-sync.log`""
 ```
 
 The `S4U` task of that guide can read the token file. To use a script secret instead, store the account password with the task, turn on unattended unlock for the account and replace the `auth_file` argument with `--arg auth_name=netbox`
@@ -227,8 +225,8 @@ Runs before this default changed put virtual machines in a `Servers` folder. The
 Each change is one line that starts with its action:
 
 ```text
-would create Room 101/Switch/core-sw1
-would update Room 101/Switch/core-sw2: host, description
+would create Room 101/Switch/core-sw1: host 10.0.0.1, credential "netops-ro"
+would update Room 101/Switch/core-sw2: host 10.0.0.9 -> 10.0.0.2, description "" -> "Rack R01 U14 front"
 would delete Room 101/Switch/old-sw3
 conflict Room 101/Switch/core-sw4: another session already has this name in the folder
 skip edge-sw5: it has no primary IP
@@ -238,7 +236,7 @@ would done: 1 created, 1 updated, 1 deleted, 1 conflicts
 - A dry run starts the last line, and the lines that change something, with `would`. The counts are what `apply` would do
 - A `conflict` is a session you made by hand with the name of a device, in the folder the device belongs in. The script leaves it alone and does not adopt it. Rename, move or delete your session, then run again
 - A `skip` is a device the run left out, for example one without a primary IP while `require_ip` is on, or a change Transitus refused, see [When a login is refused](#when-a-login-is-refused)
-- The same counts are in the **Summary** of the run's window, with the credential lookups that found nothing. The status is a warning when there is a conflict, a session made without its login or a refused session
+- The same counts are in the **Summary** of the run's window, with the credential lookups that found nothing. The status is a warning when there is a conflict, a session made without its login, a refused session or a saved credential that goes to a new host
 
 What a run owns and when it deletes is in [Ownership and safety](inventory-sync-reference.md#ownership-and-safety)
 
@@ -249,10 +247,10 @@ A synced session can change its [protocol](sessions.md#create-and-edit-a-session
 Transitus refuses to save a session with the credential the server names when the vault is locked, the entry allows other scripts only, or the connection does not check the server (FTP without TLS, and VNC unless its security type is VeNCrypt over TLS or RA2, which you can set on the VNC default profile)
 
 - A new session is still created, without the login. Its line reads `create <folder>/<name>: without its login: <reason>` and the last line ends with `N without a login`
-- A change to a session without a login of its own is saved without the login, so its host, name, folder, tags and description still follow the server. The line reads `update <folder>/<name>: without its login: <reason>`, or `move` with the old and new place, and the last line ends with `N without a login`
+- A change to a session without a login of its own is saved without the login, so its host, name, folder, tags and description still follow the server. The line reads `update <folder>/<name>: <other changes>, without its login: <reason>`, or `move` with the old and new place, and the last line ends with `N without a login`
 - A change to a session with a login of its own is skipped whole, so its address does not change either, also when the server names another login. The line reads `skip <folder>/<name>: <reason>` and the last line ends with `N refused`
 - A change is also skipped whole when Transitus refuses it without the login too, for example because a tag or a named profile gives the session a login
-- Every later run tries the login again and adds it once it is allowed. While the login is all that differs and it is refused, the run reports the session as refused, not as updated. A dry run cannot tell whether the login is allowed by now, so it still lists it as `would update <folder>/<name>: credential`
+- Every later run tries the login again and adds it once it is allowed. While the login is all that differs and it is refused, the run reports the session as refused, not as updated. A dry run cannot tell whether the login is allowed by now, so it still lists it as `would update <folder>/<name>: credential none -> "<label>"`
 
 ## Troubleshooting
 

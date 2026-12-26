@@ -28,6 +28,8 @@ The names are the same for both products. A script declares them in its `transit
 | `copy_tags` | on | Put the tags of the device or virtual machine on the session as `<source>:<tag name>` and keep them in step |
 | `use_vault_field` | on | Assign a vault credential from a custom field of the device or virtual machine |
 | `vault_field` | `transitus_vault_entry` | Key of that custom field, entered exactly as defined on the server - not its label. A dotted path such as `vault.entry` reads a nested value |
+| `vault_labels` | empty | Comma-separated credential labels the server may name; `*` stands for any text. Empty allows every label |
+| `keep_existing_logins` | off | Never replace the credential a session already has. A session without one still gets one |
 | `insecure_http` | off | Send the API token over an `http://` URL that is not on this machine. The token then travels in clear text. Without it such a URL is refused |
 | `protocol_rules` | empty | One rule per line, `PROTOCOL: keys => values`, that picks the protocol of each session from the fields of its device or virtual machine, see [Protocol rules](#protocol-rules). Empty leaves every protocol as it is |
 | `max_delete_percent` | `100` | Deletion limit: refuse a run that would delete more than this percentage of the managed sessions, see [Deletion limit](#deletion-limit). `100` means no limit; `25` suits scheduled runs |
@@ -56,10 +58,10 @@ A Python script cannot declare `network` or `filesystem`, so the manifest holds 
 
 | Script | Manifest |
 | --- | --- |
-| NetBox | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]` and `secrets = ["netbox"]` |
-| Nautobot | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]` and `secrets = ["nautobot"]` |
+| NetBox | `api = ["sessions:read", "sessions:write", "vault:list", "credentials:assign", "secrets:read"]` and `secrets = ["netbox"]` |
+| Nautobot | `api = ["sessions:read", "sessions:write", "vault:list", "credentials:assign", "secrets:read"]` and `secrets = ["nautobot"]` |
 
-Using another `auth_name` means editing the `secrets` line to list it
+`credentials:assign` lets a run save a session with a credential it looked up, or move a session that signs in with one to another host, see [Scripts that assign credentials](scripting-capabilities.md#scripts-that-assign-credentials). A copy of a script whose `api` line lacks it fails with `permission_denied` until the line is updated. Using another `auth_name` means editing the `secrets` line to list it
 
 ## Folder tree
 
@@ -139,6 +141,16 @@ built from the device and the racks list, for example `Rack R01 (Room 101) U7 fr
 
 With `use_vault_field` on, the value of the custom field whose key is `vault_field` (the key as defined on the server, not its label) is looked up with `vault.find` (scope `vault:list`) as a credential label. A found entry becomes `protocol.credential`. The reasons `missing`, `ambiguous` and `unavailable`, and an empty or absent field, leave the credential as it is and are counted in the result. A dotted `vault_field` such as `vault.entry` is first tried as a literal key, then walked through nested mappings of the custom fields and then of the whole record (so `custom_fields.vault.entry` also works); lists are not indexed. A value of the form `{value, label}`, as Nautobot returns for a choice field, uses its `value`. The API does not check that a credential id exists
 
+With `vault_labels` set, only a label that one of its entries matches is looked up. Another label leaves the credential as it is and is counted as `Credentials not allowed`. The match is of the whole label and regards case; `*` is the only wildcard
+
+A session that signs in with another credential than the server names is given the named one. With `keep_existing_logins` on it keeps its own, also across a protocol switch, and the run prints `skip <folder>/<name>: credential kept, the server names "<label>"`
+
+An entry's **Allowed scripts** list applies to these runs. A save Transitus refuses is made once more without the login when the session has none of its own to lose, and the session is skipped otherwise, see [When a login is refused](inventory-sync.md#when-a-login-is-refused). A locked vault therefore leaves a session with a saved login at its old address until a run with the vault unlocked. A VNC session gets a credential only when its security type checks the server (VeNCrypt over TLS or RA2, set on the VNC default profile for example); without such a type it is created without the login and the run ends with a warning
+
+### What the server decides
+
+Whoever can edit the inventory chooses the host and the credential of each managed session, and with it where a saved credential is sent. Give edit rights on the server with that in mind. `vault_labels` bounds which entries the server may name, and `keep_existing_logins` stops existing sessions from moving to another entry. Neither stops a host change: the host follows the server, and when the session keeps its saved credential the run says `the saved credential will be used on the new host`, counts it as `Credential sent to a new host` and ends with a warning. A copy of an earlier version of a script ignores both parameters without an error, so copy the script again before you rely on them
+
 ## Filters
 
 `include_tags` and `exclude_tags` are matched in the script on the `tags` the server returns for each device. An entry matches a tag by name or slug, compared without regard to case. Nautobot tags have no slug, so only the name matches there
@@ -208,6 +220,16 @@ Both scripts use the REST API with `GET /api/dcim/devices/`, `/api/dcim/location
 ## Output
 
 The script prints one line per change, starting with the action: `create`, `update`, `move`, `delete`, `conflict` or `skip`. It calls `run.set_progress` as the devices are planned, at most when the progress moved by 1% or a quarter of a second passed and always at the end, and a refused progress update never stops the sync. A large sync sends many requests; the Python client repeats one that the local API's rate limit refused, see [Show progress and a result](scripting-api.md#show-progress-and-a-result). It calls `run.set_result` with the counts
+
+The lines of a plan show what would be written:
+
+```text
+create Berlin/Firewall/edge-fw2: host 10.0.0.9, credential "netops-ro"
+update Berlin/Firewall/edge-fw1: host 10.0.0.1 -> 10.9.9.9, credential entry 1a2b3c4d -> "netops-ro", tags +netbox:lab -netbox:Production
+move lab-sw1 -> Munich/Access Switch/lab-sw1: protocol Ssh -> Telnet, description "" -> "Rack R02 U1 rear"
+```
+
+An old credential shows its label when this run looked up the same entry, else `entry` and the first 8 characters of its id, and `none` when the session has none. Control and bidirectional characters in text of the server or the store are written as escapes such as `\x1b`, and each value and name is cut at 80 characters
 
 The last line is
 

@@ -7,6 +7,8 @@ builtin:inventory/inventory_nautobot.py param device_folder
 builtin:inventory/inventory_nautobot.py param exclude_tags
 builtin:inventory/inventory_nautobot.py param include_tags
 builtin:inventory/inventory_nautobot.py param insecure_http
+builtin:inventory/inventory_nautobot.py param keep_existing_logins
+builtin:inventory/inventory_nautobot.py param max_delete_percent
 builtin:inventory/inventory_nautobot.py param protocol_rules
 builtin:inventory/inventory_nautobot.py param rack_info
 builtin:inventory/inventory_nautobot.py param require_ip
@@ -17,6 +19,7 @@ builtin:inventory/inventory_nautobot.py param unknown_location_folder
 builtin:inventory/inventory_nautobot.py param url
 builtin:inventory/inventory_nautobot.py param use_vault_field
 builtin:inventory/inventory_nautobot.py param vault_field
+builtin:inventory/inventory_nautobot.py param vault_labels
 builtin:inventory/inventory_nautobot.py param vm_folder
 builtin:inventory/inventory_netbox.py
 builtin:inventory/inventory_netbox.py param apply
@@ -27,6 +30,8 @@ builtin:inventory/inventory_netbox.py param device_folder
 builtin:inventory/inventory_netbox.py param exclude_tags
 builtin:inventory/inventory_netbox.py param include_tags
 builtin:inventory/inventory_netbox.py param insecure_http
+builtin:inventory/inventory_netbox.py param keep_existing_logins
+builtin:inventory/inventory_netbox.py param max_delete_percent
 builtin:inventory/inventory_netbox.py param protocol_rules
 builtin:inventory/inventory_netbox.py param rack_info
 builtin:inventory/inventory_netbox.py param require_ip
@@ -37,6 +42,7 @@ builtin:inventory/inventory_netbox.py param unknown_location_folder
 builtin:inventory/inventory_netbox.py param url
 builtin:inventory/inventory_netbox.py param use_vault_field
 builtin:inventory/inventory_netbox.py param vault_field
+builtin:inventory/inventory_netbox.py param vault_labels
 builtin:inventory/inventory_netbox.py param vm_folder
 builtin:linux/01-lvm-expand.py
 builtin:linux/01-lvm-expand.py param dry_run_only

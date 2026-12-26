@@ -11,7 +11,8 @@
 //! Its vault holds two script secrets (`script_secrets` in the line: `netbox` and `nautobot`,
 //! each allowing only its inventory sync example), and the line has tokens for runs of those
 //! examples, for a run of another script listing `netbox` and the missing `missing`, and for a
-//! run against a second server (`locked_endpoint`) whose vault is locked.
+//! run against a second server (`locked_endpoint`) whose vault is locked, and for an inventory sync
+//! run without the `credentials:assign` scope.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -490,6 +491,17 @@ async fn main() {
         &["netbox", "missing"],
     )
     .await;
+    let unassigned_scopes: Vec<&str> = SYNC_SCOPES
+        .into_iter()
+        .filter(|scope| *scope != "credentials:assign")
+        .collect();
+    let unassigned_netbox_sync = script_token(
+        &mut owner_client,
+        &unassigned_scopes,
+        "builtin:inventory/inventory_netbox.py",
+        &["netbox"],
+    )
+    .await;
     let mut locked_owner = locked.owner().await;
     let locked_netbox_sync = script_token(
         &mut locked_owner,
@@ -515,6 +527,7 @@ async fn main() {
             "prompt_token": prompt,
             "netbox_sync_token": netbox_sync,
             "nautobot_sync_token": nautobot_sync,
+            "unassigned_netbox_sync_token": unassigned_netbox_sync,
             "other_script_token": other_script,
             "locked_endpoint": locked.endpoint.path().to_string_lossy(),
             "locked_netbox_sync_token": locked_netbox_sync,

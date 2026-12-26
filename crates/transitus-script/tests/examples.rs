@@ -457,6 +457,8 @@ const INVENTORY_SYNC_PARAMETERS: &[&str] = &[
     "copy_tags",
     "use_vault_field",
     "vault_field",
+    "vault_labels",
+    "keep_existing_logins",
     "insecure_http",
     "protocol_rules",
     "max_delete_percent",

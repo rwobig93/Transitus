@@ -319,6 +319,7 @@ fn ctap_status_messages_map_to_fido_errors() {
         (0x31, FidoError::PinInvalid),
         (0x36, FidoError::PinRequired),
         (0x32, FidoError::PinBlocked),
+        (0x34, FidoError::PinAuthBlocked),
         (0x2E, FidoError::NoCredential),
         (0x2F, FidoError::Timeout),
     ] {
@@ -331,6 +332,20 @@ fn ctap_status_messages_map_to_fido_errors() {
         sign(&Keys::default(), None).err(),
         Some(FidoError::NoDevice)
     );
+}
+
+#[test]
+fn a_temporary_block_says_to_unplug_the_key() {
+    let message = |answer| {
+        let keys = Keys::of([Device::answering([status(answer)])]);
+        sign(&keys, None).expect_err("blocked").to_string()
+    };
+
+    assert_eq!(
+        message(0x34),
+        "the security key PIN is temporarily blocked; unplug the key, plug it in again and retry"
+    );
+    assert!(message(0x32).contains("must be reset"));
 }
 
 #[test]

@@ -773,6 +773,7 @@ impl<K: SecurityKeys> Ceremony<K> {
             FidoError::NoCredential => Answer::status(NO_CREDENTIALS),
             FidoError::PinInvalid => Answer::status(0x31),
             FidoError::PinBlocked => Answer::status(0x32),
+            FidoError::PinAuthBlocked => Answer::status(0x34),
             FidoError::PinNotSet => Answer::status(0x35),
             FidoError::PinRequired => Answer::status(PIN_REQUIRED),
             FidoError::Ctap(status) => Answer::status(*status),

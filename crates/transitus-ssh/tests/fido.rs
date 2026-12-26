@@ -66,6 +66,8 @@ struct Quirks {
     hang: bool,
     /// Sign with an unrelated key.
     wrong_key: bool,
+    /// Answer the first wrong PIN with the block that lasts until the key is unplugged.
+    pin_auth_blocked: bool,
 }
 
 /// CTAP2 authenticator in software: builds authenticator data and signs
@@ -142,6 +144,7 @@ impl SoftAuthenticator {
             .ok_or(FidoError::NoCredential)?;
         let verified = match request.pin {
             Some(pin) if pin.expose_secret() == self.pin => true,
+            Some(_) if self.quirks.pin_auth_blocked => return Err(FidoError::PinAuthBlocked),
             Some(_) => return Err(FidoError::PinInvalid),
             None if self.quirks.always_pin || request.user_verification => {
                 return Err(FidoError::PinRequired);
@@ -899,6 +902,31 @@ async fn pin_prompts_stop_after_the_attempt_limit_and_without_a_ui() {
         Err(FidoError::PromptUnavailable)
     );
     assert_eq!(authenticator.assertions.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_temporary_block_does_not_ask_for_the_pin_again() {
+    let authenticator = SoftAuthenticator::new(Quirks {
+        pin_auth_blocked: true,
+        ..Quirks::default()
+    });
+    let key = authenticator.enroll(
+        SkAlgorithm::Ed25519,
+        DEFAULT_APPLICATION,
+        SK_USER_PRESENCE_REQUIRED | SK_USER_VERIFICATION_REQUIRED,
+    );
+    let signer = signer(
+        &authenticator,
+        [key.clone()],
+        Arc::new(MemoryCounterStore::new()),
+    );
+    let prompter = FidoPrompter::new(vec!["1", "1234"], Touch::Pending);
+
+    assert_eq!(
+        sign_once(&signer, &key, &*prompter, b"m").await,
+        Err(FidoError::PinAuthBlocked)
+    );
+    assert_eq!(authenticator.assertions.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

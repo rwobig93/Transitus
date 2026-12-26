@@ -106,8 +106,15 @@ pub enum FidoError {
     PinRequired,
     #[error("wrong security key PIN")]
     PinInvalid,
-    #[error("the security key PIN is blocked")]
+    #[error(
+        "the security key PIN is blocked; the key must be reset before it can be used, which deletes its credentials"
+    )]
     PinBlocked,
+    /// Too many wrong PINs in a row; a power cycle of the key ends it, unlike [`Self::PinBlocked`].
+    #[error(
+        "the security key PIN is temporarily blocked; unplug the key, plug it in again and retry"
+    )]
+    PinAuthBlocked,
     #[error("the security key requires user verification but has no PIN set")]
     PinNotSet,
     #[error("a PIN is required but no interactive prompt is available")]

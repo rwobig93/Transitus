@@ -75,6 +75,8 @@ struct KeyState {
     /// The rest of an enumeration in progress.
     enumerating: VecDeque<Stored>,
     retries: u32,
+    /// Answers a wrong PIN with the block that lasts until the key is unplugged.
+    pin_auth_blocked: bool,
     /// Holds MakeCredential and GetAssertion with "user presence needed" until CANCEL.
     hold: bool,
     /// Refuses MakeCredential without pinUvAuthParam (CTAP 2.0 with a PIN set).
@@ -106,6 +108,7 @@ impl Key {
             credentials: Vec::new(),
             enumerating: VecDeque::new(),
             retries: RETRIES,
+            pin_auth_blocked: false,
             hold: false,
             demand_pin: false,
             holding: false,
@@ -680,7 +683,11 @@ impl SecurityKeys for Keys {
             Ok(PinToken::from_bytes(TOKEN.to_vec()))
         } else {
             state.retries -= 1;
-            Err(FidoError::PinInvalid)
+            Err(if state.pin_auth_blocked {
+                FidoError::PinAuthBlocked
+            } else {
+                FidoError::PinInvalid
+            })
         }
     }
 }
@@ -841,6 +848,18 @@ async fn a_wrong_pin_asks_again_with_the_lower_retry_count() {
         .collect();
     assert_eq!(asked, [RETRIES, RETRIES - 1]);
     assert_eq!(key.state().pin_tokens, 2);
+}
+
+#[tokio::test]
+async fn a_temporary_block_is_answered_with_its_own_status() {
+    let key = Key::new().with_pin();
+    key.state().pin_auth_blocked = true;
+    let mut h = unprompted(&[&key], &[Some("000000"), Some(PIN)]);
+    let response = h
+        .answer(1, &required(Ceremony::get_assertion()).encode())
+        .await;
+    assert_eq!(payload(&response).response, [0x34]);
+    assert_eq!(h.prompter.pin_asked.lock().expect("pin").len(), 1);
 }
 
 #[tokio::test]

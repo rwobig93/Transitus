@@ -101,6 +101,7 @@ impl From<transitus_fido::FidoError> for FidoError {
             Transport::PinRequired => Self::PinRequired,
             Transport::PinInvalid => Self::PinInvalid,
             Transport::PinBlocked => Self::PinBlocked,
+            Transport::PinAuthBlocked => Self::PinAuthBlocked,
             Transport::PinNotSet => Self::PinNotSet,
             Transport::Cancelled => Self::Cancelled,
             Transport::Timeout => Self::Timeout,

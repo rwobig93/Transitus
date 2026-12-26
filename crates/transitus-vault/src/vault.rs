@@ -157,6 +157,27 @@ pub struct Vault {
     sources: SourceRegistry,
 }
 
+/// How [`Vault::reseal_as`] differs from a change of an entry's details.
+#[derive(Clone, Copy, Default)]
+struct Resealing {
+    /// Take an entry that only loads from a backup too, and one that stopped a rotation.
+    repair: bool,
+    /// Delete the backups of the entry as it was before.
+    reset_backups: bool,
+}
+
+/// What an entry's file says about the scripts allowed to read its secret
+/// ([`Vault::stored_scripts`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoredScripts {
+    /// The list in use; empty lets every script with a grant read the entry.
+    Listed(Vec<ScriptIdentity>),
+    /// The entry file is damaged and this list is from a backup, so it can be an earlier one.
+    FromBackup(Vec<ScriptIdentity>),
+    /// The entry was restricted and its list is gone.
+    Missing,
+}
+
 impl Vault {
     /// Creates a new vault in `dir` with a fresh random DEK wrapped by `provider`, returned
     /// unlocked. Fails if a vault already exists there (checked under the store lock, so two
@@ -489,7 +510,7 @@ impl Vault {
         }
         let record = self.cipher.encrypt(keys.write_key(), entry)?;
         let record = Self::keep_scripts(keys, previous.as_ref(), record)?;
-        self.entries.save(&record)?;
+        self.save_over(previous.as_ref(), &record)?;
         self.labels
             .set(entry.id, entry.label.clone(), entry.tags.clone());
         Ok(())
@@ -504,6 +525,23 @@ impl Vault {
             Err(err @ LoadError::NewerVersion { .. }) => Err(err.into()),
             Err(_) => Ok(None),
         }
+    }
+
+    /// Saves `record` in place of `previous`. When that is what binds the secret to its list, no
+    /// earlier version stays as a backup: with the file damaged it would be read again, without
+    /// a restriction that holds.
+    pub(crate) fn save_over(
+        &self,
+        previous: Option<&EntryRecord>,
+        record: &EntryRecord,
+    ) -> Result<()> {
+        let was_bound = previous.is_some_and(|previous| previous.is_bound().unwrap_or(false));
+        if record.is_bound()? && !was_bound {
+            self.entries.save_resetting_backups(record)?;
+        } else {
+            self.entries.save(record)?;
+        }
+        Ok(())
     }
 
     /// Deletes the entry, every backup of it and any temp file a crashed write of it left
@@ -719,8 +757,10 @@ impl Vault {
     }
 
     /// Replaces (or with `None` removes) an entry's label, re-sealing only the label blob;
-    /// the secret's ciphertext stays byte for byte the same. The superseded file is kept as
-    /// a backup like any entry write. Refused with [`VaultError::RotationPending`] while a
+    /// the secret's ciphertext stays byte for byte the same, except that a secret an earlier
+    /// build did not tie to its allowed scripts is sealed again to do so, which fails when that
+    /// list cannot be read. The superseded file is kept as a backup like any entry write, unless
+    /// the secret was just tied. Refused with [`VaultError::RotationPending`] while a
     /// key rotation is unfinished, since the entry may still be under the old DEK; and with
     /// [`VaultError::KeyChanged`], writing nothing, when another process rotated the DEK.
     pub fn set_label(&mut self, id: CredentialRef, label: Option<&str>) -> Result<()> {
@@ -795,42 +835,86 @@ impl Vault {
 
     /// The scripts allowed to read the entry's secret, decrypting that list only - never the
     /// secret. Empty when the entry names none, which lets every script whose grant lists the
-    /// entry read it. A list that cannot be read is an error, so a caller enforcing it fails
-    /// closed. Errors as [`Vault::get_entry`] otherwise; works for link entries too.
+    /// entry read it. A list that cannot be read, is missing
+    /// ([`VaultError::AllowedScriptsMissing`]) or comes from a backup
+    /// ([`VaultError::EntryNeedsRepair`]) is an error, so a caller enforcing it fails closed.
+    /// Errors as [`Vault::get_entry`] otherwise; works for link entries too.
     pub fn allowed_scripts(&self, id: CredentialRef) -> Result<Vec<ScriptIdentity>> {
+        match self.stored_scripts(id)? {
+            StoredScripts::Listed(scripts) => Ok(scripts),
+            StoredScripts::FromBackup(_) => Err(VaultError::EntryNeedsRepair(id)),
+            StoredScripts::Missing => Err(VaultError::AllowedScriptsMissing(id)),
+        }
+    }
+
+    /// [`Vault::allowed_scripts`] for an editor, which can repair the entry with
+    /// [`Vault::repair_allowed_scripts`]. Not for a caller that enforces the list.
+    pub fn stored_scripts(&self, id: CredentialRef) -> Result<StoredScripts> {
         let keys = self.unlocked()?;
-        let record = self.load_record(id)?.into_value();
+        let loaded = self.load_record(id)?;
+        let from_backup = loaded.used_backup();
+        let record = loaded.into_value();
         if record.id() != id {
             return Err(VaultError::EntryIdMismatch);
         }
         match record.open_scripts(&keys.read_keys()) {
+            Ok(scripts) if from_backup => Ok(StoredScripts::FromBackup(scripts.into_vec())),
+            Ok(scripts) => Ok(StoredScripts::Listed(scripts.into_vec())),
+            Err(VaultError::AllowedScriptsMissing(_)) => Ok(StoredScripts::Missing),
             Err(VaultError::Decrypt) if self.keys_changed() => Err(VaultError::KeyChanged),
-            result => result.map(AllowedScripts::into_vec),
+            Err(err) => Err(err),
         }
     }
 
     /// [`Vault::set_label`] for the scripts allowed to read the entry's secret: at most
     /// [`crate::MAX_ALLOWED_SCRIPTS`], duplicates collapsed, an empty list removes the
     /// restriction. A record with a list is written at schema 5. The list stays with the entry
-    /// when its secret, link or other details are saved again.
+    /// when its secret, link or other details are saved again. Setting a list deletes the
+    /// entry's backups, which hold it with an earlier list or none.
     pub fn set_allowed_scripts(
         &mut self,
         id: CredentialRef,
         scripts: &[ScriptIdentity],
     ) -> Result<()> {
+        self.write_scripts(id, scripts, false)
+    }
+
+    /// [`Vault::set_allowed_scripts`] that also takes an entry whose file is damaged, which it
+    /// writes again as its backup has it, and one that stopped a key rotation because its list is
+    /// missing. Only for a user who was told so and checked the list.
+    pub fn repair_allowed_scripts(
+        &mut self,
+        id: CredentialRef,
+        scripts: &[ScriptIdentity],
+    ) -> Result<()> {
+        self.write_scripts(id, scripts, true)
+    }
+
+    fn write_scripts(
+        &mut self,
+        id: CredentialRef,
+        scripts: &[ScriptIdentity],
+        repair: bool,
+    ) -> Result<()> {
         let scripts = AllowedScripts::new(scripts.to_vec())?;
-        self.reseal(id, |_, dek, record| record.with_scripts(dek, &scripts))
+        let resealing = Resealing {
+            repair,
+            reset_backups: !scripts.is_empty(),
+        };
+        self.reseal_as(resealing, id, |_, dek, record| {
+            record.with_scripts(dek, &scripts)
+        })
     }
 
     /// `record` with the allowed scripts of `previous`, the stored version it replaces,
-    /// re-sealed under the write key; a list that cannot be read fails the write rather than
-    /// dropping the restriction.
+    /// re-sealed under the write key; a list that cannot be read or is missing fails the write
+    /// rather than dropping the restriction.
     pub(crate) fn keep_scripts(
         keys: &DekRing,
         previous: Option<&EntryRecord>,
         record: EntryRecord,
     ) -> Result<EntryRecord> {
-        match previous.filter(|previous| previous.has_scripts()) {
+        match previous {
             Some(previous) => {
                 let scripts = previous.open_scripts(&keys.read_keys())?;
                 record.with_scripts(keys.write_key(), &scripts)
@@ -840,9 +924,18 @@ impl Vault {
     }
 
     /// Re-seals metadata blobs of a stored entry under the guards [`Vault::set_label`]
-    /// documents; `change` must leave the secret blob as it is.
+    /// documents; `change` must keep the secret.
     fn reseal(
         &mut self,
+        id: CredentialRef,
+        change: impl FnOnce(&dyn EntryCipher, &Dek, &EntryRecord) -> Result<EntryRecord>,
+    ) -> Result<()> {
+        self.reseal_as(Resealing::default(), id, change)
+    }
+
+    fn reseal_as(
+        &mut self,
+        resealing: Resealing,
         id: CredentialRef,
         change: impl FnOnce(&dyn EntryCipher, &Dek, &EntryRecord) -> Result<EntryRecord>,
     ) -> Result<()> {
@@ -850,11 +943,11 @@ impl Vault {
         let _lock = self.vault_lock()?;
         let file = self.reload()?;
         self.check_keys(&file)?;
-        if file.rotation.is_some() {
+        if file.rotation.is_some() && !resealing.repair {
             return Err(VaultError::RotationPending);
         }
         let loaded = self.load_record(id)?;
-        if loaded.used_backup() {
+        if loaded.used_backup() && !resealing.repair {
             return Err(VaultError::EntryNeedsRepair(id));
         }
         let record = loaded.into_value();
@@ -862,16 +955,28 @@ impl Vault {
             return Err(VaultError::EntryIdMismatch);
         }
         // Every change keeps the secret and link blobs, so a link stays a link.
-        let resealed = change(self.cipher.as_ref(), keys.current(), &record)?;
-        self.entries.save(&resealed)?;
-        let label = self
-            .cipher
-            .decrypt_label(keys.current(), &resealed)
-            .unwrap_or(None);
-        let tags = self
-            .cipher
-            .decrypt_tags(keys.current(), &resealed)
-            .unwrap_or_default();
+        // While a rotation is unfinished the entry stays under the key it is under.
+        let dek = if file.rotation.is_some() {
+            let opens = |dek: &&Dek| record.opens_with(dek);
+            keys.read_keys()
+                .into_iter()
+                .find(opens)
+                .ok_or(VaultError::Decrypt)?
+        } else {
+            keys.current()
+        };
+        let mut resealed = change(self.cipher.as_ref(), dek, &record)?;
+        if resealed.has_unbound_scripts()? {
+            let scripts = resealed.open_scripts(&[dek])?;
+            resealed = resealed.with_scripts(dek, &scripts)?;
+        }
+        if resealing.reset_backups {
+            self.entries.save_resetting_backups(&resealed)?;
+        } else {
+            self.save_over(Some(&record), &resealed)?;
+        }
+        let label = self.cipher.decrypt_label(dek, &resealed).unwrap_or(None);
+        let tags = self.cipher.decrypt_tags(dek, &resealed).unwrap_or_default();
         self.labels.set(id, label, tags);
         Ok(())
     }

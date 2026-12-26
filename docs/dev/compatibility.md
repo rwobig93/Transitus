@@ -39,6 +39,8 @@ A build never reads a file whose `schema_version` is higher than the one it know
 - State the app can make again (panel layout, window state, workspace files, folder state, session history, key file history, trigger state and update state) starts from the defaults and is written again, keeping the newer file as a backup where that store keeps backups
 - A new field on a type with `deny_unknown_fields` needs a version step: without one an older build takes the file for a damaged one and may load a backup or overwrite it
 
+A vault entry that only listed scripts may read is the exception that keeps its version: its secret is sealed for a purpose that releases up to 1.8.0 do not know, so they list the entry, refuse its secret and keep the list when they save a new secret. With a higher version they would take the file for a damaged one and save the new secret without the list
+
 Releases up to 1.7.0 do not do this: they load an older backup and can save over the newer file. Raise a `SCHEMA_VERSION` with that in mind
 
 ## What is not covered

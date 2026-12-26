@@ -370,6 +370,20 @@ impl<T: StoredEntity> TypedStore<T> {
         )
     }
 
+    /// [`TypedStore::save`], after which no earlier version stays: the backups are deleted and
+    /// `value` becomes the only one. For a change that a backup must not undo, since a backup is
+    /// read when the file is damaged. A crash in between leaves the new file with fewer backups.
+    pub fn save_resetting_backups(&self, value: &T) -> Result<(), StoreError> {
+        let id = value.id();
+        let (path, name) = (self.entity_path(id), Self::file_stem(id));
+        let _lock = FileLock::acquire_timeout(&self.dir, DEFAULT_LOCK_TIMEOUT)?;
+        write_locked(&path, &self.rotator, &name, &self.migrator, value, false)?;
+        self.rotator.purge(&name).map_err(StoreError::Backup)?;
+        self.rotator
+            .rotate(&name, &path)
+            .map_err(StoreError::Backup)
+    }
+
     /// Every id with a `<uuid>.toml` file directly in this store's
     /// directory (the `.backups` subdirectory and `.lock` file are not
     /// entities and are skipped).
@@ -831,6 +845,29 @@ name = \"x\"
         let result = store.load(folder.id);
 
         assert!(matches!(result, Err(LoadError::CorruptNoBackup { .. })));
+    }
+
+    #[test]
+    fn a_save_that_resets_the_backups_keeps_only_the_new_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = TypedStore::<Folder>::open(dir.path(), 5).expect("open");
+        let folder = sample_folder();
+        store.save(&folder).expect("save");
+        store.save(&folder).expect("save again");
+        let changed = Folder {
+            name: "changed".into(),
+            ..folder.clone()
+        };
+
+        store.save_resetting_backups(&changed).expect("save");
+        assert_eq!(store.load(folder.id).expect("load").into_value(), changed);
+
+        fs::write(store.entity_path(folder.id), "damaged").expect("write");
+        let loaded = store.load(folder.id).expect("load");
+        assert!(loaded.used_backup());
+        assert_eq!(loaded.into_value(), changed);
+        let backups = fs::read_dir(store.dir.join(".backups")).expect("backups");
+        assert_eq!(backups.count(), 1);
     }
 
     #[test]

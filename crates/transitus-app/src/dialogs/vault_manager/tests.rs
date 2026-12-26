@@ -7,8 +7,8 @@ use tempfile::TempDir;
 use transitus_core::button_bar::{ButtonAction, EscapedString};
 use transitus_core::model::{
     Button, ButtonBar, ButtonBarId, CredentialChoice, FolderId, PortForwardSpec, ProtocolConfig,
-    ProxyRef, Session, SessionId, SocksVersion, SshProtocolProfile, SshSessionConfig,
-    TerminalSettings,
+    ProxyRef, ScriptIdentity, Session, SessionId, SocksVersion, SshProtocolProfile,
+    SshSessionConfig, TerminalSettings,
 };
 use transitus_core::profiles::DefaultFor;
 use transitus_core::profiles::protocol::{ProtocolDefaultsStore, TagCredentials};
@@ -590,6 +590,49 @@ fn tags_added_on_the_tags_tab_are_saved_with_the_entry_and_an_edit_keeps_or_chan
     let stored = entry(&vault, id);
     assert_eq!(stored.tags, ["lab"]);
     assert_eq!(password_of(&stored), "pw", "the secret is kept");
+}
+
+#[test]
+fn a_missing_list_opens_the_form_with_a_warning_and_a_save_repairs_it() {
+    let (dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "api key", "pw");
+    let id = only_id(&manager);
+    let listed = vec![ScriptIdentity::parse("net/a.lua").expect("identity")];
+    guard(&vault).set_allowed_scripts(id, &listed).expect("set");
+    let path = dir.path().join("entries").join(format!("{}.toml", id.0));
+    let pick = Message::EntryScripts(super::allowed_scripts::Message::Pick(
+        "net/a.lua".to_owned(),
+    ));
+
+    // Without its list, the entry takes a new secret together with the list the user gives.
+    let text = std::fs::read_to_string(&path).expect("read");
+    let (without, _) = text.split_once("[scripts]").expect("a list");
+    std::fs::write(&path, without).expect("write");
+    select_and(&mut manager, &vault, Message::Edit);
+    assert!(form(&manager).check_scripts);
+    assert!(form(&manager).is_dirty(), "closing asks first");
+    assert!(form(&manager).scripts.list().is_empty());
+    send_all(
+        &mut manager,
+        &vault,
+        vec![pick, Message::Password("new-pw".to_owned()), Message::Save],
+    );
+    assert!(matches!(open(&manager).view, View::List), "saved");
+    assert_eq!(guard(&vault).allowed_scripts(id).expect("list"), listed);
+    assert_eq!(password_of(&entry(&vault, id)), "new-pw");
+
+    // A damaged file: the list comes from a backup, and a save without a change writes it again.
+    std::fs::write(&path, "damaged").expect("write");
+    assert!(guard(&vault).allowed_scripts(id).is_err());
+    select_and(&mut manager, &vault, Message::Edit);
+    assert!(form(&manager).check_scripts);
+    assert_eq!(form(&manager).scripts.list(), listed);
+    send(&mut manager, &vault, Message::Save);
+    assert_eq!(guard(&vault).allowed_scripts(id).expect("list"), listed);
+
+    select_and(&mut manager, &vault, Message::Edit);
+    assert!(!form(&manager).check_scripts, "repaired");
 }
 
 #[test]

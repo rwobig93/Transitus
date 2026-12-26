@@ -536,6 +536,12 @@ const _: () = {
 /// ([`EntryRecord::with_scripts`]), sealed in its own blob. No blob means every script with a
 /// grant for the entry may read it, as before. Records with it are written at 5, which older
 /// builds refuse instead of dropping the restriction; every other record keeps its version.
+///
+/// The secret of a record with `scripts` is sealed as [`Purpose::EntryRestricted`], so a record
+/// that lost the list is told apart from one that never had it. That did not raise the schema:
+/// builds up to 1.8 read version 5, refuse such a secret (an unknown purpose) and keep the list
+/// when they save a new one. They would take a version 6 file for an unreadable one and save the
+/// new secret without the list.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntryRecord {
@@ -572,10 +578,16 @@ impl EntryRecord {
 
     /// The scripts allowed to read the secret, opened with the first of `deks` that
     /// authenticates the blob; empty when the record has no list (every script may read it).
-    /// A blob that cannot be read is an error, never an empty list.
+    /// A blob that cannot be read is an error, never an empty list, and so is a missing list
+    /// when the secret is sealed as restricted. Someone without the key can only hide that by
+    /// changing the header, and then the secret does not open.
     pub(crate) fn open_scripts(&self, deks: &[&Dek]) -> Result<AllowedScripts> {
         let Some(sealed) = &self.scripts else {
-            return Ok(AllowedScripts::default());
+            return if self.is_bound()? {
+                Err(VaultError::AllowedScriptsMissing(self.id))
+            } else {
+                Ok(AllowedScripts::default())
+            };
         };
         first_authenticating(deks, |dek| {
             let plaintext = open_blob(
@@ -589,9 +601,20 @@ impl EntryRecord {
         })
     }
 
-    /// A copy with the allowed scripts sealed under `dek` (an empty list removes the blob);
-    /// every other blob stays as it is.
+    /// A copy with the allowed scripts sealed under `dek` (an empty list removes the blob). The
+    /// secret is sealed again when it was not bound to the list, or no longer is; every other
+    /// blob stays as it is. `dek` must be the key the secret is under.
     pub(crate) fn with_scripts(&self, dek: &Dek, scripts: &AllowedScripts) -> Result<Self> {
+        let purpose = if scripts.is_empty() {
+            Purpose::Entry
+        } else {
+            Purpose::EntryRestricted
+        };
+        let sealed = if self.sealed.header()?.purpose == purpose {
+            self.sealed.clone()
+        } else {
+            seal_blob(purpose, dek, self.id, &self.open_secret(dek)?)?
+        };
         let scripts = if scripts.is_empty() {
             None
         } else {
@@ -603,15 +626,37 @@ impl EntryRecord {
             )?)
         };
         Ok(Self {
+            sealed,
             scripts,
             ..self.clone()
         }
         .versioned())
     }
 
-    /// Whether the record restricts which scripts may read it.
-    pub(crate) fn has_scripts(&self) -> bool {
-        self.scripts.is_some()
+    /// Whether the secret is sealed as one that only listed scripts may read. An entry whose
+    /// list an earlier build wrote is not, until it is saved again.
+    pub(crate) fn is_bound(&self) -> Result<bool> {
+        Ok(self.sealed.header()?.purpose == Purpose::EntryRestricted)
+    }
+
+    /// Whether the entry has a list its secret is not bound to, as earlier builds wrote it.
+    pub(crate) fn has_unbound_scripts(&self) -> Result<bool> {
+        Ok(self.scripts.is_some() && !self.is_bound()?)
+    }
+
+    /// Whether the secret is under `dek`.
+    pub(crate) fn opens_with(&self, dek: &Dek) -> bool {
+        self.open_secret(dek).is_ok()
+    }
+
+    /// The plaintext of the secret blob, restricted or not.
+    fn open_secret(&self, dek: &Dek) -> Result<Zeroizing<Vec<u8>>> {
+        let purpose = if self.is_bound()? {
+            Purpose::EntryRestricted
+        } else {
+            Purpose::Entry
+        };
+        open_blob(purpose, "not a vault entry", dek, self.id, &self.sealed)
     }
 
     /// This record with the oldest schema version that reads it.
@@ -1089,13 +1134,7 @@ impl EntryCipher for XChaChaEntryCipher {
         if record.is_link() {
             return Err(VaultError::ExternalEntry(record.id));
         }
-        let plaintext = open_blob(
-            Purpose::Entry,
-            "not a vault entry",
-            dek,
-            record.id,
-            &record.sealed,
-        )?;
+        let plaintext = record.open_secret(dek)?;
         let Payload::Local(kind) = decode(&plaintext)? else {
             return Err(VaultError::MalformedEntry("link entry without its link"));
         };
@@ -1134,13 +1173,7 @@ impl EntryCipher for XChaChaEntryCipher {
     }
 
     fn decrypt_link(&self, dek: &Dek, record: &EntryRecord) -> Result<LinkEntry> {
-        let plaintext = open_blob(
-            Purpose::Entry,
-            "not a vault entry",
-            dek,
-            record.id,
-            &record.sealed,
-        )?;
+        let plaintext = record.open_secret(dek)?;
         if !matches!(decode(&plaintext)?, Payload::External) {
             return Err(VaultError::MalformedEntry(
                 "link entry holds a local secret",

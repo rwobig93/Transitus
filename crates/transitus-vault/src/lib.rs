@@ -78,4 +78,4 @@ pub use source::{
     SourceHandle, SourceId, SourceKind, SourceRegistry, SourceState, SourceUnlock,
 };
 pub use transitus_core::storage::Loaded;
-pub use vault::{VAULT_FILE, Vault};
+pub use vault::{StoredScripts, VAULT_FILE, Vault};

@@ -233,30 +233,26 @@ impl Vault {
         if record.id() != id {
             return Err(VaultError::EntryIdMismatch);
         }
-        let rotated = if record.is_link() {
-            match self.cipher.decrypt_link(new, &record) {
-                Ok(_) => return Ok(()),
-                Err(VaultError::Decrypt) => {}
-                Err(err) => return Err(err),
-            }
-            self.cipher
-                .encrypt_link(new, &self.cipher.decrypt_link(keys.current(), &record)?)?
+        // Also for a record that needs nothing else: a missing list stops the rotation.
+        let scripts = record.open_scripts(&[new, keys.current()])?;
+        let under_new = if record.is_link() {
+            self.cipher.decrypt_link(new, &record).map(|_| ())
         } else {
-            match self.cipher.decrypt(new, &record) {
-                Ok(_) => return Ok(()),
-                Err(VaultError::Decrypt) => {}
-                Err(err) => return Err(err),
-            }
-            self.cipher
-                .encrypt(new, &self.cipher.decrypt(keys.current(), &record)?)?
+            self.cipher.decrypt(new, &record).map(|_| ())
         };
-        let rotated = if record.has_scripts() {
-            rotated.with_scripts(new, &record.open_scripts(&[keys.current()])?)?
-        } else {
-            rotated
+        let rotated = match under_new {
+            // An earlier build that started this rotation leaves the list unbound.
+            Ok(()) if scripts.is_empty() || record.is_bound()? => return Ok(()),
+            Ok(()) => record.clone(),
+            Err(VaultError::Decrypt) if record.is_link() => self
+                .cipher
+                .encrypt_link(new, &self.cipher.decrypt_link(keys.current(), &record)?)?,
+            Err(VaultError::Decrypt) => self
+                .cipher
+                .encrypt(new, &self.cipher.decrypt(keys.current(), &record)?)?,
+            Err(err) => return Err(err),
         };
-        self.entries.save(&rotated)?;
-        Ok(())
+        self.save_over(Some(&record), &rotated.with_scripts(new, &scripts)?)
     }
 
     /// [`Vault::reencrypt`] for a script secret: all three blobs move to the new DEK in one

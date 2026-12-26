@@ -76,6 +76,11 @@ pub enum VaultError {
     KeyChanged,
     #[error("entry {0:?} could only be read from a backup; save it again or delete it first")]
     EntryNeedsRepair(CredentialRef),
+    /// The entry was restricted to some scripts and the file no longer says which.
+    #[error(
+        "the allowed scripts list of entry {0:?} is missing; check the entry in the credential manager and save it first"
+    )]
+    AllowedScriptsMissing(CredentialRef),
     #[error("{0}")]
     InvalidScriptSecret(#[from] ScriptSecretError),
     #[error("no script secret has this name")]

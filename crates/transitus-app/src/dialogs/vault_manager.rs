@@ -120,8 +120,8 @@ use transitus_script::host::ScriptIdentities;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
 use transitus_vault::{
     CustomField, EntryFields, EntryHost, EntryKind, EntryLabel, EntryOrigin, EntryUsername,
-    ExternalDetails, ExternalLink, KekProvider, Slot, SourceHandle, SourceId, UnattendedKeyringKek,
-    Vault, VaultEntry, VaultError,
+    ExternalDetails, ExternalLink, KekProvider, Slot, SourceHandle, SourceId, StoredScripts,
+    UnattendedKeyringKek, Vault, VaultEntry, VaultError,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -471,6 +471,8 @@ struct EntryForm {
     original_tags: Vec<String>,
     /// The scripts allowed to read the secret; none lets every script with a grant read it.
     scripts: AllowedScripts,
+    /// The stored list was missing or came from a backup: a save writes it again, changed or not.
+    check_scripts: bool,
     page: FormPage,
     reveal: Reveal,
     /// The badge of the source a linked entry reads its secret from.
@@ -569,6 +571,7 @@ impl EntryForm {
             tags: ListEditor::new(tags.clone(), &TagRules),
             original_tags: tags,
             scripts: AllowedScripts::new(Vec::new()),
+            check_scripts: false,
             page: FormPage::Details,
             reveal: Reveal::default(),
             linked: None,
@@ -595,10 +598,15 @@ impl EntryForm {
     /// label, username and tags only.
     fn edit(vault: &Vault, name: &CredentialName) -> Result<Self, String> {
         let unreadable = |err: VaultError| strings::vault_entry_unreadable(&err.to_string());
-        // A list that cannot be read keeps the form closed, so a save cannot drop it.
-        let scripts = AllowedScripts::new(vault.allowed_scripts(name.id).map_err(unreadable)?);
+        // A list that does not decrypt keeps the form closed, so a save cannot drop it.
+        let (scripts, check_scripts) = match vault.stored_scripts(name.id).map_err(unreadable)? {
+            StoredScripts::Listed(scripts) => (scripts, false),
+            StoredScripts::FromBackup(scripts) => (scripts, true),
+            StoredScripts::Missing => (Vec::new(), true),
+        };
         Ok(Self {
-            scripts,
+            scripts: AllowedScripts::new(scripts),
+            check_scripts,
             ..Self::edit_details(vault, name)?
         })
     }
@@ -753,6 +761,7 @@ impl EntryForm {
             || self.tags.entries() != self.original_tags
             || !self.tags.input().trim().is_empty()
             || self.scripts.is_changed()
+            || self.check_scripts
     }
 
     /// Writes the form into the vault. On failure nothing is written and the form is kept.
@@ -768,7 +777,14 @@ impl EntryForm {
         let extras_changed = host.as_deref().unwrap_or_default() != self.original_host
             || fields != self.original_fields;
         let id = self.target.unwrap_or_else(CredentialRef::random);
-        let result = match (self.target, self.replacement()?) {
+        let replacement = self.replacement()?;
+        if self.check_scripts {
+            // First, because the entry takes no other change without its list.
+            vault
+                .repair_allowed_scripts(id, self.scripts.list())
+                .map_err(|err| strings::vault_change_failed(&err))?;
+        }
+        let result = match (self.target, replacement) {
             (_, Some(kind)) => vault.put_entry(&VaultEntry {
                 id,
                 kind,
@@ -796,7 +812,7 @@ impl EntryForm {
         };
         result
             .and_then(|()| {
-                if self.scripts.is_changed() {
+                if self.scripts.is_changed() && !self.check_scripts {
                     vault.set_allowed_scripts(id, self.scripts.list())
                 } else {
                     Ok(())
@@ -2280,7 +2296,13 @@ impl VaultManager {
             )
             .into(),
         };
-        column![tab_pane(strip, page), Self::editing_buttons()].spacing(10)
+        let mut content = column![].spacing(10);
+        if form.check_scripts {
+            content = content.push(text(strings::VAULT_ENTRY_SCRIPTS_CHECK).style(text::danger));
+        }
+        content
+            .push(tab_pane(strip, page))
+            .push(Self::editing_buttons())
     }
 
     /// The custom fields as name and value rows, then what the source adds for a linked entry.

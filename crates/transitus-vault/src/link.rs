@@ -143,8 +143,7 @@ impl Vault {
             }
             let record = self.cipher.encrypt_link(keys.write_key(), link)?;
             let record = Self::keep_scripts(keys, previous.as_ref(), record)?;
-            self.entries.save(&record)?;
-            Ok(())
+            self.save_over(previous.as_ref(), &record)
         })();
         match &result {
             Ok(()) => self

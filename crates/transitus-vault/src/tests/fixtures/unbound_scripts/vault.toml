@@ -1,0 +1,10 @@
+schema_version = 1
+vault_id = "d138e040-9f97-4480-9b91-3ba32f9c86fb"
+external_links = true
+
+[[slots]]
+slot = "interactive"
+
+[slots.dek]
+header = "VFhWSAABAQLROOBAn5dEgJuRO6MvnIb7AQAAAAgAAAABAAAAAWR5sxdog+tva2Ctvin7zaVZ8gEcujBmOfxU0dHiEhX2N15pIt03Iig="
+ciphertext = "1CF2r614fw85nYbEzTGS9XriJ4kmHILmAAR32CTJgzihIDJJItEkm+zUvw0F1j10"

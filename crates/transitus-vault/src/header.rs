@@ -29,6 +29,9 @@ pub(crate) enum Algorithm {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Purpose {
     Entry,
+    /// The secret of an entry that only the scripts on its list may read. Sealed apart from
+    /// [`Purpose::Entry`], so removing the list from the file does not lift the restriction.
+    EntryRestricted,
     /// The display label next to an entry, sealed apart from its secret.
     EntryLabel,
     /// The optional username next to an entry, sealed apart from its secret and label.
@@ -110,6 +113,7 @@ impl Header {
             Purpose::EntryHost => 11,
             Purpose::EntryFields => 12,
             Purpose::EntryScripts => 13,
+            Purpose::EntryRestricted => 14,
         });
         out.extend_from_slice(self.subject.as_bytes());
         match &self.kdf {
@@ -155,6 +159,7 @@ impl Header {
             11 => Purpose::EntryHost,
             12 => Purpose::EntryFields,
             13 => Purpose::EntryScripts,
+            14 => Purpose::EntryRestricted,
             _ => return Err(VaultError::MalformedHeader("unknown purpose")),
         };
         let subject = Uuid::from_bytes(r.array().ok_or_else(truncated)?);
@@ -313,6 +318,7 @@ mod tests {
             Purpose::EntryHost,
             Purpose::EntryFields,
             Purpose::EntryScripts,
+            Purpose::EntryRestricted,
         ];
         let mut tags = Vec::new();
         for purpose in purposes {
@@ -322,10 +328,10 @@ mod tests {
             assert_eq!(Header::parse(&bytes).expect("parse").purpose, purpose);
             tags.push(bytes[7]);
         }
-        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
 
         let mut unknown = sample(None).to_bytes();
-        unknown[7] = 14;
+        unknown[7] = 15;
         assert!(matches!(
             Header::parse(&unknown),
             Err(VaultError::MalformedHeader("unknown purpose"))

@@ -663,6 +663,8 @@ pub const VAULT_ENTRY_PAGE_SCRIPTS: &str = "Scripts";
 pub const VAULT_ENTRY_SCRIPTS_NOTE: &str = "When scripts are listed here, only they can read this credential's secret, even if another script's manifest names it. Buttons and sessions are not affected";
 pub const VAULT_ENTRY_SCRIPTS_NONE: &str =
     "No script is listed, so every script whose manifest names this credential can read it";
+pub const VAULT_ENTRY_SCRIPTS_CHECK: &str =
+    "The list of allowed scripts was damaged or removed. Check it before you save";
 pub const VAULT_ENTRY_FIELD_NAME_PLACEHOLDER: &str = "Name";
 pub const VAULT_ENTRY_FIELD_VALUE_PLACEHOLDER: &str = "Value";
 pub const VAULT_ENTRY_FIELD_ADD: &str = "Add field";

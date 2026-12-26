@@ -229,6 +229,9 @@ If the vault cannot be opened, for example because `vault.toml` is damaged or co
 - The vault protects secrets at rest. While it is unlocked, its key is in the memory of the Transitus process, and a program running as your user may be able to read that memory
 - Memory locking can fail without an error, for example when the operating system's limits are too low
 - Changing the master password or revoking a slot does not change the data key. Anyone with an older copy of `vault.toml` and the old password or keyring entry can still decrypt the current entries until the data key is rotated
+- The list of [scripts allowed to read an entry](scripting-capabilities.md) is tied to the entry's secret, so removing the list from the entry file closes the entry to scripts instead of opening it. A list made with Transitus 1.8.0 or earlier is tied only once you save a change to the entry or its list. After updating, use **Rotate data key** once to do that for every entry
+- When the list of an entry was damaged or removed, scripts are refused, an import cannot replace its secret and a data key rotation stops at it. Choose **Edit** in the credential manager: the form says so, and saving it stores the list you see. Then finish the rotation if one was stopped
+- Transitus 1.8.0 and earlier cannot read the secret of an entry whose list is tied to it, and a rotation started there stops at it. Finish that rotation with the newer version. If you share a vault with a computer on one of these versions, update it first
 - A rotation cannot reach copies of the vault folder made before it, such as backups or synced copies. Each copy stays readable with the secrets that were valid when it was made, but only for the entries it holds itself
 - Deleted files can remain readable on SSDs and copy-on-write file systems
 - Secrets typed into a dialog and sent to a host are not stored by the vault. A session transcript, if you turn logging on, is not redacted

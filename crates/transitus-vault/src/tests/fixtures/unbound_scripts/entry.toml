@@ -1,0 +1,14 @@
+schema_version = 5
+id = "b3b195e1-a528-4a0a-9259-0062322e9f44"
+
+[sealed]
+header = "VFhWSAABAQGzsZXhpShKCpJZAGIyLp9EAAImHn7ErQrtG7FxlaPrnZeV+cRxHWbNPA=="
+ciphertext = "lty+/ikAHvBqJrkvHx60grrzhXzdORTZ3LjZURKDP5PEsts="
+
+[label]
+header = "VFhWSAABAQSzsZXhpShKCpJZAGIyLp9EANKcmKdLTWLF2LoH5EwAw99oE2icQQjUXw=="
+ciphertext = "KmlS0NA2dVAtSd1Uy/9BBVc6B9FJXVVaswiv8A=="
+
+[scripts]
+header = "VFhWSAABAQ2zsZXhpShKCpJZAGIyLp9EABbyR3A547womqLXwN5FlMPC20Aap4TMcA=="
+ciphertext = "3vrEunaakHfswkg4tA4a9OnPIH0arA+4FAeH4Vyl43e+VA=="

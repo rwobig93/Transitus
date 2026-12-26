@@ -8,6 +8,7 @@ use tokio::io::ReadBuf;
 
 use super::*;
 use crate::sftp::test_support::{Fault, TestFs};
+use crate::transfer::paths::format_size;
 use crate::transfer::{
     TransferId, TransferOptions, TransferProtocol, TransferQueue, TransferRequest, TransferState,
 };
@@ -200,7 +201,7 @@ async fn a_download_with_a_cap_fetches_only_the_head_of_a_larger_file() {
 async fn a_server_that_streams_past_its_reported_size_is_cut_at_the_cap() {
     let h = Harness::new();
     h.fs.inner.add_file("/srv/endless.bin", &pattern(300_000));
-    h.fs.lie_about_size(10);
+    h.fs.lie_about_size(0);
 
     let job = h
         .finish(
@@ -914,6 +915,62 @@ async fn a_file_that_changed_size_during_the_transfer_is_not_marked_done() {
     );
     assert!(!h.local("f").exists());
     assert_eq!(h.parts(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_download_of_a_growing_file_keeps_the_size_at_the_start() {
+    let h = Harness::new();
+    let data = pattern(300_000);
+    h.fs.inner.add_file("/srv/log", &data);
+    let (fs, grown) = (h.fs.inner.clone(), pattern(400_000));
+    h.fs.on_open(move || fs.add_file("/srv/log", &grown));
+
+    let job = h.download("/srv/log", "log", ConflictPolicy::Fail).await;
+
+    assert_eq!(job.state, TransferState::Completed);
+    assert_eq!(h.read_local("log"), data);
+    assert_eq!(
+        job.note,
+        Some(format!(
+            "The file grew during the transfer; the first {} were copied",
+            format_size(300_000)
+        ))
+    );
+}
+
+#[tokio::test]
+async fn an_upload_of_a_growing_file_keeps_the_size_at_the_start() {
+    let h = Harness::new();
+    let data = pattern(300_000);
+    h.write_local("log", &data);
+    h.fs.inner.add_dir("/srv");
+    let (path, grown) = (h.local("log"), pattern(400_000));
+    h.fs.on_open(move || std::fs::write(path, grown).unwrap());
+
+    let job = h.upload("log", "/srv/log", ConflictPolicy::Fail).await;
+
+    assert_eq!(job.state, TransferState::Completed);
+    assert_eq!(h.fs.inner.contents("/srv/log"), Some(data));
+    assert!(
+        job.note
+            .is_some_and(|note| note.contains("grew during the transfer"))
+    );
+}
+
+#[tokio::test]
+async fn a_download_cut_by_max_bytes_has_no_growth_note() {
+    let h = Harness::new();
+    h.fs.inner.add_file("/srv/big.bin", &pattern(300_000));
+
+    let job = h
+        .finish(
+            TransferRequest::download(TransferProtocol::Sftp, "/srv/big.bin", h.local("big"))
+                .with_options(TransferOptions::default().with_max_bytes(100_000)),
+        )
+        .await;
+
+    assert_eq!(job.state, TransferState::Completed);
+    assert_eq!(job.note, None);
 }
 
 #[tokio::test]

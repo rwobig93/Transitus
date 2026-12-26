@@ -42,7 +42,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt
 
 use super::{EntryKind, FileEntry, RemoteFs, RemoteWrite, SftpError, WriteMode};
 use crate::BoxFuture;
-use crate::transfer::paths::{self, display_safe};
+use crate::transfer::paths::{self, display_safe, format_size};
 use crate::transfer::place::{self, Placed, Placement};
 use crate::transfer::{
     ConflictPolicy, TransferBackend, TransferContext, TransferDirection, TransferError,
@@ -206,7 +206,9 @@ impl FsTransferBackend {
         }
 
         let part = job.local_part();
-        let result = self.download_into(job, ctx, &part, total).await;
+        let result = self
+            .download_into(job, ctx, &part, total, source.size)
+            .await;
         let result = match result {
             Ok(()) => {
                 let placement = Placement {
@@ -237,6 +239,7 @@ impl FsTransferBackend {
         ctx: &TransferContext,
         part: &Path,
         total: Option<u64>,
+        source_size: Option<u64>,
     ) -> Result<(), TransferError> {
         let mut offset = 0;
         if job.options.conflict == ConflictPolicy::Resume
@@ -276,12 +279,11 @@ impl FsTransferBackend {
         ctx.progress.set_done(offset);
 
         let mut reader = self.fs.open_read(&job.remote_path, offset).await?;
-        // A server that sends more than it said, or than the job may fetch, is cut at the cap.
-        let mut bounded = (&mut reader).take(
-            job.options
-                .max_bytes
-                .map_or(u64::MAX, |cap| cap.saturating_sub(offset)),
-        );
+        // A file that grows is copied up to the size it had at the start. One with no size, or
+        // said to be empty, is only cut at what the job may fetch.
+        let end = total.filter(|&total| total > 0).or(job.options.max_bytes);
+        let mut bounded =
+            (&mut reader).take(end.map_or(u64::MAX, |end| end.saturating_sub(offset)));
         let moved = pump_to_file(
             &mut bounded,
             &mut file,
@@ -298,6 +300,13 @@ impl FsTransferBackend {
                 expected: total,
                 moved,
             });
+        }
+        // A total that `max_bytes` cut is not where the source ended.
+        if let Some(size) = source_size
+            && size > 0
+            && total == Some(size)
+        {
+            note_growth(&mut reader, size, ctx, remote_io_error).await?;
         }
         file.flush().await.map_err(|err| local_error(&err))?;
         file.sync_all().await.map_err(|err| local_error(&err))?;
@@ -640,8 +649,11 @@ impl FsTransferBackend {
             }
             opened => opened?,
         };
+        // As for a download, a file said to be empty is not cut.
+        let end = if total > 0 { total } else { u64::MAX };
+        let mut bounded = (&mut file).take(end.saturating_sub(offset));
         let moved = pump(
-            &mut file,
+            &mut bounded,
             &mut writer,
             offset,
             ctx,
@@ -654,6 +666,9 @@ impl FsTransferBackend {
                 expected: total,
                 moved,
             });
+        }
+        if total > 0 {
+            note_growth(&mut file, total, ctx, local_read_error).await?;
         }
         finish_writer(&mut writer, ctx).await
     }
@@ -689,6 +704,25 @@ where
         read = limited.read_to_end(&mut bytes) => read.map_err(|err| read_error(&err))?,
     };
     Ok(bytes)
+}
+
+/// Notes on the job that `reader`, read up to the `size` its file had at the start, has more.
+async fn note_growth<R>(
+    reader: &mut R,
+    size: u64,
+    ctx: &TransferContext,
+    read_error: fn(&io::Error) -> TransferError,
+) -> Result<(), TransferError>
+where
+    R: AsyncRead + Unpin + ?Sized,
+{
+    if !read_range(reader, 1, ctx, read_error).await?.is_empty() {
+        ctx.progress.set_note(&format!(
+            "The file grew during the transfer; the first {} were copied",
+            format_size(size)
+        ));
+    }
+    Ok(())
 }
 
 /// Closes the remote file, which is when the server reports errors from earlier writes.

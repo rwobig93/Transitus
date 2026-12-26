@@ -115,7 +115,7 @@ impl PropertiesWindow {
         if !caps.pending && caps.error.is_none() {
             body = body.push(match &caps.description {
                 Some(description) => Self::line(description.clone()),
-                None => Self::note(strings::SCRIPT_PROPS_NO_DESCRIPTION.to_owned()),
+                None => ScriptText::note(strings::SCRIPT_PROPS_NO_DESCRIPTION.to_owned()),
             });
         }
         Self::section(strings::SCRIPT_PROPS_OVERVIEW, body)
@@ -297,13 +297,13 @@ impl PropertiesWindow {
                 ),
         );
         if let Some(problem) = &caps.settings_problem {
-            body = body.push(Self::warning(strings::script_props_settings_problem(
+            body = body.push(ScriptText::warning(strings::script_props_settings_problem(
                 problem,
             )));
         }
         if !caps.stale.is_empty() {
             for stale in &caps.stale {
-                body = body.push(Self::warning(strings::script_props_stale(
+                body = body.push(ScriptText::warning(strings::script_props_stale(
                     &stale.name,
                     &stale.reason,
                 )));
@@ -316,7 +316,9 @@ impl PropertiesWindow {
             );
         }
         if let Some(error) = &self.save_error {
-            body = body.push(Self::warning(strings::script_props_save_failed(error)));
+            body = body.push(ScriptText::warning(strings::script_props_save_failed(
+                error,
+            )));
         }
         Self::section(strings::SCRIPT_PROPS_BEHAVIORS, body)
     }
@@ -466,11 +468,13 @@ impl PropertiesWindow {
                 picker
             ]
             .spacing(style::SPACE_SM),
-            Self::note(strings::SCRIPT_PROPS_SCOPE_NOTE.to_owned()),
+            ScriptText::note(strings::SCRIPT_PROPS_SCOPE_NOTE.to_owned()),
         ]
         .spacing(style::SPACE_XS);
         if !summary.is_empty() {
-            block = block.push(Self::note(strings::SCRIPT_PROPS_SCOPED_DEFAULTS.to_owned()));
+            block = block.push(ScriptText::note(
+                strings::SCRIPT_PROPS_SCOPED_DEFAULTS.to_owned(),
+            ));
         }
         for (target, count) in summary {
             block = block.push(self.scope_summary(target, count));
@@ -549,7 +553,7 @@ impl PropertiesWindow {
         let mut notes = column![].spacing(style::SPACE_XS);
         let mut any = false;
         if let Some(error) = param.error() {
-            notes = notes.push(Self::warning(error));
+            notes = notes.push(ScriptText::warning(error));
             any = true;
         }
         let has_value = param
@@ -569,7 +573,7 @@ impl PropertiesWindow {
         scoped: bool,
     ) -> Option<Element<'a, Message>> {
         (!scoped && parameter.required && parameter.declared_default.is_none()).then(|| {
-            Self::note(
+            ScriptText::note(
                 if self.drafted_ask() == AskMode::Never {
                     strings::SCRIPT_PROPS_NO_DEFAULT_REFUSED
                 } else {
@@ -696,11 +700,15 @@ impl PropertiesWindow {
                 }
             }
             None if scope.is_some() => {
-                body = body.push(Self::note(strings::SCRIPT_PROPS_SCOPE_SECRET.to_owned()));
+                body = body.push(ScriptText::note(
+                    strings::SCRIPT_PROPS_SCOPE_SECRET.to_owned(),
+                ));
             }
             None => {
                 if let Some(default) = &parameter.declared_default {
-                    body = body.push(Self::note(strings::script_props_declared_default(default)));
+                    body = body.push(ScriptText::note(strings::script_props_declared_default(
+                        default,
+                    )));
                 }
             }
         }
@@ -725,26 +733,6 @@ impl PropertiesWindow {
     pub(super) fn line<'a>(content: String) -> Element<'a, Message> {
         text(content)
             .size(style::TEXT_BASE)
-            .width(Length::Fill)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .into()
-    }
-
-    /// A line of secondary text that explains the control above it; it wraps.
-    pub(super) fn note<'a>(content: String) -> Element<'a, Message> {
-        text(content)
-            .size(style::TEXT_SM)
-            .style(crate::theme::secondary_text)
-            .width(Length::Fill)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .into()
-    }
-
-    /// A line about something that needs the user's attention; it wraps.
-    pub(super) fn warning<'a>(content: String) -> Element<'a, Message> {
-        text(content)
-            .size(style::TEXT_BASE)
-            .style(text::danger)
             .width(Length::Fill)
             .wrapping(text::Wrapping::WordOrGlyph)
             .into()

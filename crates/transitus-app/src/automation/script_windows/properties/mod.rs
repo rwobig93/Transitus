@@ -37,6 +37,7 @@ use super::schedule::{ScheduleContext, ScheduleEdit, ScheduleView};
 #[cfg(test)]
 use super::secrets::SecretEntry;
 use super::secrets::{EntryListing, SecretListing, SecretStanding, SecretVault};
+use super::text::ScriptText;
 use super::{Update, discard_question};
 use crate::automation::GrantError;
 use crate::automation::caps::{ConsentState, GrantStatus, ParamSummary};

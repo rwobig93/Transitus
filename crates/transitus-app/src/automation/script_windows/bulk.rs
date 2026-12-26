@@ -29,6 +29,7 @@ use transitus_script::api::{FormField, FormFieldType, FormValue};
 use transitus_script::host::{AskMode, ResultWindow};
 
 use super::secrets::SecretVault;
+use super::text::ScriptText;
 use super::{Update, discard_question};
 use crate::automation::panel::{Location, ScriptDetails};
 use crate::automation::prompt::field::{self, FocusSlot};
@@ -929,7 +930,7 @@ impl BulkWindow {
         ]
         .spacing(style::SPACE_MD);
         if let Some(error) = &self.error {
-            body = body.push(Self::warning(error.clone()));
+            body = body.push(ScriptText::warning(error.clone()));
         }
         if let Some(report) = &self.report {
             body = body.push(Self::report(report));
@@ -1006,7 +1007,7 @@ impl BulkWindow {
             rows = rows.push(self.table_row(listed));
         }
         if listed.is_empty() {
-            rows = rows.push(Self::note(strings::BULK_NO_SCRIPTS.to_owned()));
+            rows = rows.push(ScriptText::note(strings::BULK_NO_SCRIPTS.to_owned()));
         }
         column![
             toolbar,
@@ -1085,7 +1086,7 @@ impl BulkWindow {
         if !listed.editable() {
             return row![
                 name_cell,
-                Self::cell(Self::note(strings::BULK_UNAVAILABLE.to_owned()), 5),
+                Self::cell(ScriptText::note(strings::BULK_UNAVAILABLE.to_owned()), 5),
             ]
             .spacing(style::SPACE_SM)
             .into();
@@ -1140,8 +1141,8 @@ impl BulkWindow {
 
     /// The parameters the selected scripts declare.
     fn parameters(&self) -> Element<'_, Message> {
-        let mut body =
-            column![Self::note(strings::BULK_PARAMS_NOTE.to_owned())].spacing(style::SPACE_SM);
+        let mut body = column![ScriptText::note(strings::BULK_PARAMS_NOTE.to_owned())]
+            .spacing(style::SPACE_SM);
         if self.shared.is_empty() {
             body = body.push(Self::line(strings::BULK_PARAMS_NONE.to_owned()));
         }
@@ -1180,7 +1181,7 @@ impl BulkWindow {
         .spacing(style::SPACE_XS);
         let edit = self.edits.get(&param.name);
         match param.kind {
-            SharedKind::Mismatch(reason) => body = body.push(Self::note(reason.to_owned())),
+            SharedKind::Mismatch(reason) => body = body.push(ScriptText::note(reason.to_owned())),
             SharedKind::Default => body = body.push(self.default_control(param, edit)),
             SharedKind::Secret => body = body.push(self.secret_control(param, edit)),
         }
@@ -1217,7 +1218,7 @@ impl BulkWindow {
             DefaultMode::Set => strings::BULK_WILL_SET.to_owned(),
             DefaultMode::Clear => strings::BULK_WILL_CLEAR.to_owned(),
         };
-        body.push(Self::note(status))
+        body.push(ScriptText::note(status))
             .push(
                 row![
                     ButtonKind::Secondary
@@ -1244,7 +1245,7 @@ impl BulkWindow {
         edit: Option<&'a ParamEdit>,
     ) -> Element<'a, Message> {
         if self.secrets_forbidden {
-            return Self::warning(strings::SCRIPT_PROPS_SECRETS_FORBIDDEN.to_owned());
+            return ScriptText::warning(strings::SCRIPT_PROPS_SECRETS_FORBIDDEN.to_owned());
         }
         let mode = edit.map_or(&SecretMode::Leave, |edit| &edit.secret);
         let held = match &param.secret {
@@ -1285,7 +1286,7 @@ impl BulkWindow {
             SecretMode::Set(_) => strings::BULK_WILL_SET.to_owned(),
             SecretMode::Unbind => strings::BULK_WILL_UNBIND.to_owned(),
         };
-        body.push(Self::note(status))
+        body.push(ScriptText::note(status))
             .push(
                 row![
                     ButtonKind::Secondary
@@ -1311,10 +1312,10 @@ impl BulkWindow {
         let mut body =
             column![Self::line(strings::bulk_applied(report.applied))].spacing(style::SPACE_XS);
         for (script, name) in &report.skipped {
-            body = body.push(Self::note(strings::bulk_skipped(script, name)));
+            body = body.push(ScriptText::note(strings::bulk_skipped(script, name)));
         }
         for (script, name) in &report.stale {
-            body = body.push(Self::warning(strings::bulk_stale(script, name)));
+            body = body.push(ScriptText::warning(strings::bulk_stale(script, name)));
         }
         body.into()
     }
@@ -1328,24 +1329,6 @@ impl BulkWindow {
     fn line<'a>(content: String) -> Element<'a, Message> {
         text(content)
             .size(style::TEXT_BASE)
-            .width(Length::Fill)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .into()
-    }
-
-    fn note<'a>(content: String) -> Element<'a, Message> {
-        text(content)
-            .size(style::TEXT_SM)
-            .style(crate::theme::secondary_text)
-            .width(Length::Fill)
-            .wrapping(text::Wrapping::WordOrGlyph)
-            .into()
-    }
-
-    fn warning<'a>(content: String) -> Element<'a, Message> {
-        text(content)
-            .size(style::TEXT_BASE)
-            .style(text::danger)
             .width(Length::Fill)
             .wrapping(text::Wrapping::WordOrGlyph)
             .into()

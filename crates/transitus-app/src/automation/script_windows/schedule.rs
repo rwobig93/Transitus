@@ -15,6 +15,7 @@ use transitus_core::model::{
 use transitus_core::settings::{Weekday, Weekdays};
 
 use super::properties::Message;
+use super::text::ScriptText;
 use crate::automation::triggers::state::Outcome;
 use crate::local_time::LocalTime;
 use crate::strings;
@@ -617,7 +618,7 @@ impl<'a> ScheduleView<'a> {
         let on = self.editable && !self.context.forbidden;
         let mut body = column![].spacing(style::SPACE_SM);
         if self.context.forbidden {
-            body = body.push(note(strings::SCHEDULE_LOCKED.to_owned()));
+            body = body.push(ScriptText::note(strings::SCHEDULE_LOCKED.to_owned()));
         }
         body = body.push(
             row![self.fixed_column(on), self.timed_column(on)]
@@ -636,12 +637,12 @@ impl<'a> ScheduleView<'a> {
     pub fn footer(self) -> Element<'a, Message> {
         let mut body = column![].spacing(style::SPACE_SM);
         if let Some(error) = self.draft.error() {
-            body = body.push(warning(error));
+            body = body.push(ScriptText::warning(error));
         }
-        body = body.push(note(self.last_runs()));
-        body = body.push(note(self.next_run()));
+        body = body.push(ScriptText::note(self.last_runs()));
+        body = body.push(ScriptText::note(self.next_run()));
         for warning_text in self.warnings {
-            body = body.push(warning(warning_text));
+            body = body.push(ScriptText::warning(warning_text));
         }
         body.into()
     }
@@ -835,24 +836,6 @@ impl<'a> ScheduleView<'a> {
             .collect::<Vec<_>>()
             .join("\n")
     }
-}
-
-fn note<'a>(content: String) -> Element<'a, Message> {
-    text(content)
-        .size(style::TEXT_SM)
-        .style(crate::theme::secondary_text)
-        .width(Length::Fill)
-        .wrapping(text::Wrapping::WordOrGlyph)
-        .into()
-}
-
-fn warning<'a>(content: String) -> Element<'a, Message> {
-    text(content)
-        .size(style::TEXT_BASE)
-        .style(text::danger)
-        .width(Length::Fill)
-        .wrapping(text::Wrapping::WordOrGlyph)
-        .into()
 }
 
 #[cfg(test)]

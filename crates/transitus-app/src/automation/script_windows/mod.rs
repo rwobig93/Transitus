@@ -31,6 +31,7 @@ pub mod properties;
 pub mod run;
 pub mod schedule;
 pub mod secrets;
+mod text;
 
 /// What a window shows, which is what makes a second request for it reuse the window.
 #[derive(Clone, Debug, PartialEq, Eq)]

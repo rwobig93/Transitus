@@ -25,12 +25,14 @@ impl PropertiesWindow {
                 );
             }
             Some(EntryListing::NoVault) => {
-                body = body.push(Self::note(strings::SCRIPT_PROPS_VAULT_NO_VAULT.to_owned()));
+                body = body.push(ScriptText::note(
+                    strings::SCRIPT_PROPS_VAULT_NO_VAULT.to_owned(),
+                ));
             }
             Some(EntryListing::Failed(error)) => {
-                body = body.push(Self::warning(strings::script_props_vault_entries_failed(
-                    error,
-                )));
+                body = body.push(ScriptText::warning(
+                    strings::script_props_vault_entries_failed(error),
+                ));
             }
             Some(EntryListing::Open(_)) | None => {}
         }
@@ -44,7 +46,9 @@ impl PropertiesWindow {
         let entries = if editable { entries } else { Vec::new() };
         let name = parameter.name.clone();
         body = body
-            .push(Self::note(strings::SCRIPT_PROPS_VAULT_ENTRY.to_owned()))
+            .push(ScriptText::note(
+                strings::SCRIPT_PROPS_VAULT_ENTRY.to_owned(),
+            ))
             .push(key_select(
                 entries,
                 entry,
@@ -65,15 +69,19 @@ impl PropertiesWindow {
         let fields = if editable { fields } else { Vec::new() };
         let name = parameter.name.clone();
         body = body
-            .push(Self::note(strings::SCRIPT_PROPS_VAULT_FIELD.to_owned()))
+            .push(ScriptText::note(
+                strings::SCRIPT_PROPS_VAULT_FIELD.to_owned(),
+            ))
             .push(key_select(fields, field, move |choice: FieldChoice| {
                 Message::VaultField(name.clone(), choice.field)
             }));
         if let Some(error) = param.error() {
-            body = body.push(Self::warning(error));
+            body = body.push(ScriptText::warning(error));
         }
-        body.push(Self::note(strings::SCRIPT_PROPS_VAULT_HELP.to_owned()))
-            .into()
+        body.push(ScriptText::note(
+            strings::SCRIPT_PROPS_VAULT_HELP.to_owned(),
+        ))
+        .into()
     }
 
     /// The Vault secret control of a secret parameter: a pick list of the script secret names
@@ -84,12 +92,14 @@ impl PropertiesWindow {
         parameter: &'a ParamSummary,
         param: &'a ParamDraft,
     ) -> Element<'a, Message> {
-        let mut body = column![Self::note(strings::SCRIPT_PROPS_VAULT_SECRET.to_owned())]
-            .spacing(style::SPACE_XS);
+        let mut body = column![ScriptText::note(
+            strings::SCRIPT_PROPS_VAULT_SECRET.to_owned()
+        )]
+        .spacing(style::SPACE_XS);
         let typed = param.secret_text().unwrap_or_default();
         if self.secrets_forbidden() {
             body = body
-                .push(Self::warning(
+                .push(ScriptText::warning(
                     strings::SCRIPT_PROPS_SECRETS_FORBIDDEN.to_owned(),
                 ))
                 .push(style::text_field(strings::SCRIPT_PROPS_SECRET_NAME, typed));
@@ -114,10 +124,12 @@ impl PropertiesWindow {
                 );
             }
             Some(SecretListing::NoVault) => {
-                body = body.push(Self::note(strings::SCRIPT_PROPS_NO_VAULT.to_owned()));
+                body = body.push(ScriptText::note(strings::SCRIPT_PROPS_NO_VAULT.to_owned()));
             }
             Some(SecretListing::Failed(error)) => {
-                body = body.push(Self::warning(strings::script_props_secrets_failed(error)));
+                body = body.push(ScriptText::warning(strings::script_props_secrets_failed(
+                    error,
+                )));
             }
             None => {}
         }
@@ -128,9 +140,9 @@ impl PropertiesWindow {
             ),
         );
         if let Some(error) = param.error() {
-            body = body.push(Self::warning(strings::script_props_secret_name_invalid(
-                &error,
-            )));
+            body = body.push(ScriptText::warning(
+                strings::script_props_secret_name_invalid(&error),
+            ));
         }
         if let Some(secret) = &binding {
             let standing = self
@@ -139,14 +151,14 @@ impl PropertiesWindow {
                 .and_then(|listing| listing.standing(secret));
             match standing {
                 Some(SecretStanding::Missing) => {
-                    body = body.push(Self::warning(strings::script_props_secret_missing(
+                    body = body.push(ScriptText::warning(strings::script_props_secret_missing(
                         secret.as_str(),
                     )));
                 }
                 Some(SecretStanding::NotListed) => {
-                    body = body.push(Self::warning(strings::script_props_secret_not_allowed(
-                        secret.as_str(),
-                    )));
+                    body = body.push(ScriptText::warning(
+                        strings::script_props_secret_not_allowed(secret.as_str()),
+                    ));
                     if self.offers_allow(secret) {
                         body = body.push(
                             ButtonKind::Secondary
@@ -160,10 +172,12 @@ impl PropertiesWindow {
             if let Some((failed, error)) = &self.grant_error
                 && failed == secret
             {
-                body = body.push(Self::warning(error.clone()));
+                body = body.push(ScriptText::warning(error.clone()));
             }
         }
-        body.push(Self::note(strings::SCRIPT_PROPS_SECRET_HELP.to_owned()))
-            .into()
+        body.push(ScriptText::note(
+            strings::SCRIPT_PROPS_SECRET_HELP.to_owned(),
+        ))
+        .into()
     }
 }

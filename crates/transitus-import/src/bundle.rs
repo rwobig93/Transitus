@@ -8,19 +8,20 @@ use transitus_core::model::{
     CredentialChoice, CredentialRef, Folder, FtpProtocolProfile, GatewayCredential,
     HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId, KeyMappingProfile,
     KeyMappingProfileId, LocalShellProtocolProfile, PortForwardSpec, ProfileChoice,
-    ProfileProtocol, ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile,
-    ScpProtocolProfile, ScriptIdentity, SerialProtocolProfile, Session, SessionId,
-    SftpProtocolProfile, SshConfigProfile, SshConfigProfileId, SshProtocolProfile,
-    TelnetProtocolProfile, VncProtocolProfile,
+    ProfileProtocol, ProtocolConfig, ProtocolProfileId, ProxyChoice, ProxyRef, RdpDriveShare,
+    RdpProtocolProfile, RdpShare, ScpProtocolProfile, ScriptIdentity, SerialProtocolProfile,
+    Session, SessionId, SftpProtocolProfile, SshConfigProfile, SshConfigProfileId,
+    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::ProfileKind;
 use transitus_core::profiles::protocol::ProtocolDefaults;
-use transitus_core::storage::{StoredEntity, TypedStore};
+use transitus_core::storage::{Loaded, StoredEntity, TypedStore};
 use transitus_vault::{EntryKind, MAX_ALLOWED_SCRIPTS, VaultEntry};
 use uuid::Uuid;
 
 use crate::error::{ImportError, Result};
 use crate::external::{PortableLink, PortableSource};
+use crate::file::is_network_path;
 use crate::importer::UnmappedField;
 use crate::protocol::{ProfileLinks, clear_forward_credentials, protocol_kinds};
 use crate::scripts::PortableScripts;
@@ -289,6 +290,104 @@ impl ImportBundle {
         !self.entities.links.is_empty() || !self.entities.credential_sources.is_empty()
     }
 
+    /// Leaves out the key files and drive shares on a network path, which would send the user's
+    /// Windows credentials to that server, and lists each without its path. An item `stores`
+    /// already holds under the same id keeps its stored drive share and, where its login was a
+    /// left out key file, its stored login. A credential in `held`, the entries of the target
+    /// vault, keeps its references: only the incoming entry is dropped.
+    pub(crate) fn without_network_paths(&mut self, stores: &Stores, held: &HashSet<CredentialRef>) {
+        let mut left_out = Vec::new();
+        let mut dropped = HashSet::new();
+        self.credentials.retain(|entry| {
+            let network =
+                matches!(&entry.kind, EntryKind::KeyFileRef(path) if is_network_path(path));
+            if network {
+                left_out.push(UnmappedField {
+                    item: credential_label(entry),
+                    field: "key file on a network path".to_owned(),
+                });
+                if !held.contains(&entry.id) {
+                    dropped.insert(entry.id);
+                }
+            }
+            !network
+        });
+        let is_dropped = |choice: Option<CredentialChoice>| {
+            choice
+                .and_then(CredentialChoice::id)
+                .is_some_and(|id| dropped.contains(&id))
+        };
+
+        // The stored logins of the items that are about to lose theirs
+        let session_logins: Vec<_> = self
+            .entities
+            .sessions
+            .iter_mut()
+            .map(|session| {
+                let slot = session.protocol.credential_mut()?;
+                if !is_dropped(*slot) {
+                    return None;
+                }
+                let mut stored = stores.sessions.load(session.id).ok()?.into_value();
+                stored.protocol.credential_mut().copied()
+            })
+            .collect();
+        let mut profile_logins = HashMap::new();
+        macro_rules! stored_logins {
+            ($($field:ident: $ty:ident = $protocol:ident,)*) => {$(
+                for profile in &mut self.entities.$field {
+                    if profile.login_mut().is_some_and(|login| is_dropped(login.credential))
+                        && let Ok(stored) = stores.$field.load(profile.id)
+                        && let Some(login) = stored.into_value().login_mut()
+                    {
+                        profile_logins.insert(profile.id, login.credential);
+                    }
+                }
+            )*};
+        }
+        protocol_kinds!(stored_logins);
+
+        left_out.extend(self.without_credential_refs(&dropped));
+
+        for (session, kept) in self.entities.sessions.iter_mut().zip(session_logins) {
+            if let (Some(slot), Some(kept)) = (session.protocol.credential_mut(), kept) {
+                *slot = kept;
+            }
+        }
+        for profile in self.entities.protocol_profiles_mut() {
+            let id = profile.profile_id();
+            if let (Some(login), Some(kept)) = (profile.login_mut(), profile_logins.get(&id)) {
+                login.credential = *kept;
+            }
+        }
+
+        for session in &mut self.entities.sessions {
+            if let ProtocolConfig::Rdp(rdp) = &mut session.protocol
+                && on_network(&rdp.channels.drive)
+            {
+                rdp.channels.drive = match stores.sessions.load(session.id).map(Loaded::into_value)
+                {
+                    Ok(Session {
+                        protocol: ProtocolConfig::Rdp(stored),
+                        ..
+                    }) => stored.channels.drive,
+                    _ => Some(RdpShare::Off),
+                };
+                left_out.push(drive_field(session.name.clone()));
+            }
+        }
+        for profile in &mut self.entities.rdp_protocol_profiles {
+            if on_network(&profile.rdp.drive) {
+                profile.rdp.drive = match stores.rdp_protocol_profiles.load(profile.id) {
+                    Ok(stored) => stored.into_value().rdp.drive,
+                    Err(_) => Some(RdpShare::Off),
+                };
+                left_out.push(drive_field(format!("RDP: {}", profile.name)));
+            }
+        }
+        self.unmapped.extend(left_out);
+    }
+
     /// Clears the session, proxy and gateway references to the credentials in `ids`, which an
     /// import leaves out, and lists every cleared reference. Button strings are not rewritten: each
     /// button that reads one of the credentials is listed and fails when it is sent.
@@ -341,6 +440,17 @@ impl ImportBundle {
             }
         }
         cleared
+    }
+}
+
+fn on_network(drive: &Option<RdpShare<RdpDriveShare>>) -> bool {
+    matches!(drive, Some(RdpShare::On(share)) if is_network_path(&share.path))
+}
+
+fn drive_field(item: String) -> UnmappedField {
+    UnmappedField {
+        item,
+        field: "drive share on a network path".to_owned(),
     }
 }
 

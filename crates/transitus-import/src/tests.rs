@@ -2133,6 +2133,7 @@ mod external;
 mod fuzz_seeds;
 mod key_mapping;
 mod local_shell;
+mod network_paths;
 mod portable;
 mod protocol_profiles;
 mod scripts;

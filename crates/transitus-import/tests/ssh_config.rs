@@ -942,3 +942,26 @@ fn a_host_without_a_key_file_keeps_password_authentication_explicit() {
         Some(SshAuthMethod::Password)
     );
 }
+
+#[test]
+fn an_include_on_a_network_path_is_not_opened() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = dir.path().join("config");
+    fs::write(
+        &config,
+        "Include //transitus.invalid/share/config\nHost here\n  HostName here.test\n",
+    )
+    .expect("write");
+
+    let bundle = import_file(&config);
+
+    assert!(
+        bundle
+            .unmapped
+            .iter()
+            .any(|field| field.field == "Include (outside the SSH folder)"),
+        "{:?}",
+        bundle.unmapped
+    );
+    assert_eq!(names(&bundle), ["here"]);
+}

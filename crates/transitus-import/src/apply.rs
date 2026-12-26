@@ -99,6 +99,17 @@ impl<'a> ImportTarget<'a> {
         self
     }
 
+    /// Removes from `bundle` what would make Transitus contact a network share, and lists it.
+    /// What the target already holds stays.
+    pub(crate) fn leave_out_network_paths(&self, bundle: &mut ImportBundle) -> Result<()> {
+        let held = match self.vault.as_deref() {
+            Some(vault) => vault.list_entries()?.into_iter().collect(),
+            None => HashSet::new(),
+        };
+        bundle.without_network_paths(self.stores, &held);
+        Ok(())
+    }
+
     /// Validates `bundle` and classifies each item, credentials first, then in write order,
     /// then the bar assignments and the settings; also lists the settings that would change.
     pub(crate) fn classify(

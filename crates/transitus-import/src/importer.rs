@@ -165,9 +165,11 @@ pub struct ImportPreview {
 }
 
 impl ImportPreview {
-    /// Validates the bundle (structure, script hooks, vault availability for credentials)
-    /// and classifies every item against `target`.
-    pub fn new(bundle: ImportBundle, target: &ImportTarget<'_>) -> Result<Self> {
+    /// Leaves out the key files and drive shares on a network path, validates the bundle
+    /// (structure, script hooks, vault availability for credentials) and classifies every item
+    /// against `target`.
+    pub fn new(mut bundle: ImportBundle, target: &ImportTarget<'_>) -> Result<Self> {
+        target.leave_out_network_paths(&mut bundle)?;
         let (items, settings, scripts) = target.classify(&bundle)?;
         Ok(Self {
             bundle,

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::error::{ImportError, Result};
-use crate::file::BoundedFile;
+use crate::file::{BoundedFile, is_network_path};
 
 use super::lexer::{Directive, Lexer};
 use super::pattern::{Budget, HostPatterns, Pattern};
@@ -206,6 +206,10 @@ impl<'a> Reader<'a> {
         } else {
             root.join(argument)
         };
+        // Even looking at a share sends the user's Windows credentials to its server.
+        if is_network_path(&path) && !is_network_path(root) {
+            return Ok(Err(INCLUDE_OUTSIDE));
+        }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             return Ok(Ok(Vec::new()));
         };

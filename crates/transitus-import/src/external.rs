@@ -21,6 +21,7 @@ use transitus_vault::LinkEntry;
 use uuid::Uuid;
 
 use crate::error::{ImportError, Result};
+use crate::file::is_network_path;
 
 const MAX_SOURCE_BACKUPS: usize = 5;
 
@@ -152,16 +153,6 @@ impl PortableSource {
         }
         Ok(())
     }
-}
-
-/// A UNC path, in either slash form (`\\server\share`, `//server/share`).
-fn is_network_path(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    let mut chars = text.chars();
-    matches!(
-        (chars.next(), chars.next()),
-        (Some('\\' | '/'), Some('\\' | '/'))
-    )
 }
 
 /// Where an export reads the credential source configuration and an import adds to it.

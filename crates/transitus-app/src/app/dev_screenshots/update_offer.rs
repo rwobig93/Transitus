@@ -47,6 +47,7 @@ pub fn offer() -> UpdateStatus {
             running,
             download_size: Some(DOWNLOAD_SIZE),
             release_notes: Some(NOTES.to_owned()),
+            release_notes_markdown: None,
             release_page: page.parse().ok(),
             remembered: false,
         }),

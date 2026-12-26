@@ -94,6 +94,10 @@ pub struct ReleaseManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     pub assets: Vec<ManifestAsset>,
+    /// Markdown release notes for clients that draw them, at most [`MAX_RELEASE_NOTES_BYTES`]
+    /// and never cut. Declared before `release_notes`, which has to stay the last line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_notes_markdown: Option<String>,
     /// Plain-text release notes, cleaned by [`ReleaseNotes::clean`]; last, so
     /// `scripts/release/publish-release.sh` can read it as the final line.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -144,6 +148,24 @@ impl ReleaseNotes {
             text: format!("{}{TRUNCATION_MARK}", text[..cut].trim_end()),
             truncated: true,
         })
+    }
+
+    /// Reads and cleans `--markdown-notes-file`. The file was asked for, so it must exist, be
+    /// UTF-8, hold text and fit the limit: a cut would break its Markdown.
+    pub fn load_markdown(path: &Path) -> Result<Self> {
+        let bytes =
+            fs::read(path).with_context(|| format!("failed to read `{}`", path.display()))?;
+        let raw = String::from_utf8(bytes)
+            .with_context(|| format!("`{}` is not UTF-8", path.display()))?;
+        let notes = Self::clean(&raw)
+            .with_context(|| format!("`{}` holds no release notes", path.display()))?;
+        if notes.truncated {
+            bail!(
+                "`{}` exceeds {MAX_RELEASE_NOTES_BYTES} bytes; Markdown notes are not cut here",
+                path.display()
+            );
+        }
+        Ok(notes)
     }
 
     /// Reads and cleans `--notes-file`. With `ci_commit_tag` set (a tag
@@ -232,6 +254,7 @@ fn validate_version(version: &str) -> Result<()> {
 pub struct ReleaseManifestBuilder {
     dist: PathBuf,
     version: String,
+    markdown_notes: Option<ReleaseNotes>,
 }
 
 impl ReleaseManifestBuilder {
@@ -241,7 +264,15 @@ impl ReleaseManifestBuilder {
         Ok(Self {
             dist: dist.into(),
             version,
+            markdown_notes: None,
         })
+    }
+
+    /// Notes that become `release_notes_markdown`; without them the field is left out.
+    #[must_use]
+    pub fn with_markdown_notes(mut self, notes: Option<ReleaseNotes>) -> Self {
+        self.markdown_notes = notes;
+        self
     }
 
     fn prefix(&self) -> String {
@@ -414,6 +445,7 @@ impl ReleaseManifestBuilder {
             tag: format!("v{}", self.version),
             commit,
             assets,
+            release_notes_markdown: self.markdown_notes.as_ref().map(|n| n.text.clone()),
             release_notes: notes.map(|notes| notes.text),
         })
     }
@@ -454,6 +486,7 @@ pub struct ReleaseManifestCommand {
     pub commit: Option<String>,
     pub output_dir: PathBuf,
     pub notes_file: Option<PathBuf>,
+    pub markdown_notes_file: Option<PathBuf>,
 }
 
 impl XtaskCommand for ReleaseManifestCommand {
@@ -471,7 +504,14 @@ impl XtaskCommand for ReleaseManifestCommand {
             .filter(|c| !c.is_empty());
         let ci_commit_tag = std::env::var("CI_COMMIT_TAG").ok();
         let notes = ReleaseNotes::load(self.notes_file.as_deref(), ci_commit_tag.as_deref())?;
-        let manifest = ReleaseManifestBuilder::new(&self.dist, version)?.build(commit, notes)?;
+        let markdown_notes = self
+            .markdown_notes_file
+            .as_deref()
+            .map(ReleaseNotes::load_markdown)
+            .transpose()?;
+        let manifest = ReleaseManifestBuilder::new(&self.dist, version)?
+            .with_markdown_notes(markdown_notes)
+            .build(commit, notes)?;
         let (sums, manifest_path) = manifest.write(&self.output_dir)?;
         println!("wrote {}", sums.display());
         println!("wrote {}", manifest_path.display());

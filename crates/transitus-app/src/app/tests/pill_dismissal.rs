@@ -94,6 +94,7 @@ async fn a_dismissed_update_pill_returns_for_a_newer_version() {
             running: semver::Version::new(1, 0, 0),
             download_size: None,
             release_notes: None,
+            release_notes_markdown: None,
             release_page: None,
             remembered: false,
         }),

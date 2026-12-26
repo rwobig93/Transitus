@@ -29,6 +29,9 @@ const OLDER_SIG: &[u8] = fixture!("release-manifest-1.2.2.json.primary.minisig")
 /// Built with `--notes-file` from the seeded notes (see the README and `NOTES_SEED` in xtask).
 const NOTES_MANIFEST: &[u8] = fixture!("release-manifest-1.2.4.json");
 const NOTES_SIG: &[u8] = fixture!("release-manifest-1.2.4.json.primary.minisig");
+/// The seeded Markdown notes after the writer's cleaning.
+const EXPECTED_MARKDOWN: &str =
+    "## New features\n\n- **Transfers:** R\u{e9}sum\u{e9} downloads after a `dropped` connection";
 /// The seeded notes after the writer's cleaning: LF only, the BEL gone, trimmed.
 const EXPECTED_NOTES: &str = "## [1.2.4] - 2026-10-03\n\n### Features\n\n- R\u{e9}sum\u{e9} downloads after a dropped connection\n- Signed notes:\t\"quoted\" and \\backslash\\";
 
@@ -230,7 +233,70 @@ fn the_xtask_manifest_with_notes_verifies_and_yields_exactly_the_seeded_notes() 
 }
 
 #[test]
+fn markdown_notes_are_read_from_the_signed_manifest() {
+    let verified = trusted()
+        .verify_manifest(NOTES_MANIFEST, NOTES_SIG)
+        .expect("the notes fixture verifies");
+    assert_eq!(
+        verified.manifest().release_notes_markdown.as_deref(),
+        Some(EXPECTED_MARKDOWN)
+    );
+}
+
+/// The manifest fields every release up to 1.7.0 reads, with the same leniency: unknown fields
+/// are ignored there, so a new one must not change anything they see.
+#[derive(serde::Deserialize)]
+struct PublishedRawManifest {
+    schema_version: u32,
+    name: String,
+    version: String,
+    tag: String,
+    #[serde(default)]
+    commit: Option<String>,
+    assets: Vec<serde_json::Value>,
+    #[serde(default)]
+    release_notes: Option<serde_json::Value>,
+}
+
+#[test]
+fn published_releases_still_read_the_manifest_with_markdown_notes() {
+    trusted()
+        .verify_manifest(NOTES_MANIFEST, NOTES_SIG)
+        .expect("the signature covers the whole file, new field included");
+    assert!(String::from_utf8_lossy(NOTES_MANIFEST).contains("\"release_notes_markdown\""));
+
+    let old: PublishedRawManifest = serde_json::from_slice(NOTES_MANIFEST).expect("parses");
+    assert_eq!(
+        old.schema_version, 1,
+        "older clients refuse any other schema"
+    );
+    assert_eq!(
+        (old.name.as_str(), old.version.as_str()),
+        ("transitus", "1.2.4")
+    );
+    assert_eq!(old.tag, "v1.2.4");
+    assert!(old.commit.is_some());
+    assert_eq!(old.assets.len(), 5);
+    assert_eq!(
+        old.release_notes.as_ref().and_then(|notes| notes.as_str()),
+        Some(EXPECTED_NOTES)
+    );
+}
+
+#[test]
+fn a_changed_byte_of_the_markdown_fails_the_signature() {
+    let text = String::from_utf8(NOTES_MANIFEST.to_vec()).unwrap();
+    let swapped = text.replace("**Transfers:**", "**Transfers!**");
+    assert_ne!(swapped, text);
+    assert_eq!(
+        trusted().verify_manifest(swapped.as_bytes(), NOTES_SIG),
+        Err(VerifyError::BadSignature)
+    );
+}
+
+#[test]
 fn a_manifest_without_notes_yields_none() {
+    assert_eq!(verified().manifest().release_notes_markdown, None);
     assert_eq!(verified().manifest().release_notes, None);
     assert!(!String::from_utf8_lossy(MANIFEST).contains("release_notes"));
 }

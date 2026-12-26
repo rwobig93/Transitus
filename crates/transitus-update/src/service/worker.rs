@@ -288,6 +288,7 @@ impl Worker {
             running: self.shared.running.clone(),
             download_size: self.factory.download_size(update),
             release_notes: update.release_notes().map(str::to_string),
+            release_notes_markdown: update.release_notes_markdown().map(str::to_string),
             release_page: update.release_page.clone(),
             remembered: false,
         }

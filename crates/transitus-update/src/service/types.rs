@@ -29,6 +29,8 @@ pub struct UpdateInfo {
     pub download_size: Option<u64>,
     /// Plain text from the signed manifest; never render it as markup or links.
     pub release_notes: Option<String>,
+    /// Markdown from the signed manifest; untrusted input for a restricted renderer.
+    pub release_notes_markdown: Option<String>,
     /// The release's web page (https, on the release server). Unsigned display data.
     pub release_page: Option<Url>,
     /// Announced from an earlier run's check before this run's check answered: only the versions
@@ -45,6 +47,7 @@ impl UpdateInfo {
             running,
             download_size: None,
             release_notes: None,
+            release_notes_markdown: None,
             release_page: None,
             remembered: true,
         }

@@ -1185,6 +1185,7 @@ fn update_now_is_listed_only_while_an_update_is_on_offer_and_opens_the_update_wi
             running: semver::Version::new(1, 0, 0),
             download_size: None,
             release_notes: None,
+            release_notes_markdown: None,
             release_page: None,
             remembered: true,
         }),

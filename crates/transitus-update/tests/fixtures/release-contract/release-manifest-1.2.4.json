@@ -46,5 +46,6 @@
       "sha256": "50c7bab9d50c85b9697904e0bef8706da1d9daad6bedaeffd74ba664692e8a48"
     }
   ],
+  "release_notes_markdown": "## New features\n\n- **Transfers:** Résumé downloads after a `dropped` connection",
   "release_notes": "## [1.2.4] - 2026-10-03\n\n### Features\n\n- Résumé downloads after a dropped connection\n- Signed notes:\t\"quoted\" and \\backslash\\"
 }

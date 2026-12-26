@@ -13,12 +13,14 @@ public keys whose secret keys were deleted right after signing; they are unrelat
   asserts they equal these files byte for byte. They carry no `release_notes`, so they are
   exactly what a builder without `--notes-file` writes (and what releases before the field
   existed published).
-- `release-manifest-1.2.4.json` - the same, built with `--notes-file` from seeded release notes
-  (`write_notes_seed` in the script, `NOTES_SEED` in the xtask test: CRLF lines, surrounding
+- `release-manifest-1.2.4.json` - the same, built with `--notes-file` and
+  `--markdown-notes-file` from seeded release notes (`write_markdown_seed` and `MARKDOWN_SEED`
+  for the Markdown, `write_notes_seed` in the script, `NOTES_SEED` in the xtask test: CRLF lines, surrounding
   blank space, a non-ASCII character, a BEL control character, a tab, quotes and backslashes).
   The `release_notes` field holds them after cleaning (LF only, BEL removed, trimmed). The
   client tests check it verifies, yields exactly those notes, and that one changed byte of the
-  notes fails the signature.
+  notes fails the signature. The Markdown in `release_notes_markdown` is checked the same way,
+  and the manifest still parses with only the fields releases up to 1.7.0 know.
 - `*.minisig` - made by the real `minisign` 0.11 CLI (Debian bookworm), trusted comment
   `timestamp:1700000000 file:release-manifest.json tag:v<version>`:
   - `*.primary.minisig` - key `test-primary` (1.2.3, 1.2.2 and 1.2.4)

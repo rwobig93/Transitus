@@ -243,6 +243,7 @@ fn info(notes: Option<&str>, page: Option<&str>) -> UpdateInfo {
         running: v(1, 1),
         download_size: Some(3 * 1024 * 1024),
         release_notes: notes.map(str::to_owned),
+        release_notes_markdown: None,
         release_page: page.map(|page| page.parse().expect("url")),
         remembered: false,
     }
@@ -309,6 +310,7 @@ fn remembered() -> UpdateStatus {
         info: Box::new(UpdateInfo {
             download_size: None,
             release_notes: None,
+            release_notes_markdown: None,
             release_page: None,
             remembered: true,
             ..info(None, None)

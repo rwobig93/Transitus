@@ -38,6 +38,7 @@ fn dispatch_maps_release_manifest_variant() {
         commit: None,
         output_dir: PathBuf::from("o"),
         notes_file: None,
+        markdown_notes_file: None,
     });
     assert_eq!(command.name(), "release-manifest");
 }
@@ -339,5 +340,68 @@ fn notes_are_written_last_and_omitted_when_absent() {
     assert_eq!(
         last_field,
         r###"  "release_notes": "## 1.2.3\n\n- \"x\"\t\\y""###
+    );
+}
+
+/// A builder over a dist directory that holds every package kind of 1.2.3.
+fn complete_dist() -> (tempfile::TempDir, ReleaseManifestBuilder) {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &ALL_KINDS);
+    seed_fragments(dir.path());
+    let builder = ReleaseManifestBuilder::new(dir.path(), "1.2.3").unwrap();
+    (dir, builder)
+}
+
+#[test]
+fn the_markdown_field_is_written_before_the_plain_notes() {
+    let (_dir, builder) = complete_dist();
+    let json = builder
+        .with_markdown_notes(ReleaseNotes::clean("## Fixes\n\n- **SSH:** x"))
+        .build(None, ReleaseNotes::clean("Fixes\n\n- SSH: x"))
+        .unwrap()
+        .to_json()
+        .unwrap();
+    assert!(
+        json.ends_with(
+            "  \"release_notes_markdown\": \"## Fixes\\n\\n- **SSH:** x\",\n  \"release_notes\": \"Fixes\\n\\n- SSH: x\"\n}\n"
+        ),
+        "{json}"
+    );
+}
+
+#[test]
+fn a_markdown_notes_file_over_the_limit_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("release-notes.app.md");
+
+    assert!(ReleaseNotes::load_markdown(&file).is_err(), "missing");
+    fs::write(&file, " \n").unwrap();
+    assert!(ReleaseNotes::load_markdown(&file).is_err(), "empty");
+    fs::write(&file, [0xff]).unwrap();
+    assert!(ReleaseNotes::load_markdown(&file).is_err(), "not UTF-8");
+    fs::write(&file, "a".repeat(MAX_RELEASE_NOTES_BYTES)).unwrap();
+    assert!(ReleaseNotes::load_markdown(&file).is_ok(), "at the limit");
+    fs::write(&file, "a".repeat(MAX_RELEASE_NOTES_BYTES + 1)).unwrap();
+    let error = ReleaseNotes::load_markdown(&file).unwrap_err();
+    assert!(error.to_string().contains("exceeds"), "{error}");
+}
+
+#[test]
+fn without_the_flag_the_manifest_bytes_are_unchanged() {
+    let (dir, builder) = complete_dist();
+    let notes = || ReleaseNotes::clean("plain");
+    let without = builder.build(None, notes()).unwrap().to_json().unwrap();
+    assert!(!without.contains("release_notes_markdown"));
+
+    let with = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
+        .unwrap()
+        .with_markdown_notes(ReleaseNotes::clean("md"))
+        .build(None, notes())
+        .unwrap()
+        .to_json()
+        .unwrap();
+    assert_eq!(
+        with.replace("  \"release_notes_markdown\": \"md\",\n", ""),
+        without
     );
 }

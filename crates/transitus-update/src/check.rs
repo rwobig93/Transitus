@@ -149,6 +149,12 @@ impl AvailableUpdate {
     pub fn release_notes(&self) -> Option<&str> {
         self.manifest.manifest().release_notes.as_deref()
     }
+
+    /// The Markdown notes from the signed manifest, when it carries them: untrusted input for
+    /// a renderer that restricts what it draws.
+    pub fn release_notes_markdown(&self) -> Option<&str> {
+        self.manifest.manifest().release_notes_markdown.as_deref()
+    }
 }
 
 /// Outcome of one update check.

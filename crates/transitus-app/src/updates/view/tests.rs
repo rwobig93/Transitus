@@ -24,6 +24,7 @@ fn available() -> UpdateStatus {
             running: v(1, 1),
             download_size: Some(1024),
             release_notes: None,
+            release_notes_markdown: None,
             release_page: None,
             remembered: false,
         }),

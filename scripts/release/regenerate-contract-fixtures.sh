@@ -6,7 +6,8 @@
 #
 # 1. Seeds a dist directory per version (file content = file name, plus the per-kind
 #    SHA256SUMS.<kind> fragments) and runs the real `xtask release-manifest` on it. The
-#    NOTES_VERSION manifest also gets `--notes-file` with the seeded release notes.
+#    NOTES_VERSION manifest also gets `--notes-file` and `--markdown-notes-file` with the
+#    seeded release notes.
 # 2. Signs the manifests with the real `minisign` CLI and three throwaway keys. The secret
 #    keys live only in a scratch directory that is removed on exit.
 #
@@ -31,6 +32,11 @@ NOTES_VERSION="1.2.4"
 # character, a BEL (\a) the cleaning removes, a tab, quotes and backslashes.
 write_notes_seed() {
     printf '  ## [1.2.4] - 2026-10-03\r\n\r\n### Features\r\n\r\n- Résumé downloads\a after a dropped connection\r\n- Signed notes:\t"quoted" and \\backslash\\\r\n\r\n' >"$1"
+}
+
+# The seeded Markdown notes, byte-identical to MARKDOWN_SEED in the same tests.
+write_markdown_seed() {
+    printf '## New features\r\n\r\n- **Transfers:** Résumé downloads after a `dropped` connection\r\n' >"$1"
 }
 
 # Signs every manifest in the current directory; runs on the host or inside the container.
@@ -78,7 +84,9 @@ for version in "${VERSIONS[@]}"; do
     notes_args=()
     if [ "$version" = "$NOTES_VERSION" ]; then
         write_notes_seed "${work}/release-notes-${version}.md"
-        notes_args=(--notes-file "${work}/release-notes-${version}.md")
+        write_markdown_seed "${work}/release-notes-${version}.app.md"
+        notes_args=(--notes-file "${work}/release-notes-${version}.md"
+            --markdown-notes-file "${work}/release-notes-${version}.app.md")
     fi
     release_log "building manifest ${version} with xtask release-manifest"
     (cd "$repo_root" && env -u CI_COMMIT_TAG scripts/xtask.sh release-manifest --dist "$dist" \

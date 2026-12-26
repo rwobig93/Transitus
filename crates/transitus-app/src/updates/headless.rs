@@ -584,6 +584,7 @@ mod tests {
                 running: Version::new(0, 90, 0),
                 download_size: Some(10),
                 release_notes: None,
+                release_notes_markdown: None,
                 release_page: None,
                 remembered: false,
             }),

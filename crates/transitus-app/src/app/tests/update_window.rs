@@ -21,6 +21,7 @@ pub(super) fn faked_offer(dir: &tempfile::TempDir) -> Updates {
             running: semver::Version::new(1, 0, 0),
             download_size: Some(1024),
             release_notes: Some("Faster".to_owned()),
+            release_notes_markdown: None,
             release_page: None,
             remembered: false,
         }),

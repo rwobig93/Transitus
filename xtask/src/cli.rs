@@ -207,6 +207,10 @@ pub enum Command {
         /// set), optional otherwise.
         #[arg(long)]
         notes_file: Option<PathBuf>,
+        /// Markdown release notes to embed (and sign) as `release_notes_markdown`.
+        /// The file must hold text of at most 16 KiB; it is never cut.
+        #[arg(long)]
+        markdown_notes_file: Option<PathBuf>,
     },
     /// Generate `THIRD-PARTY-NOTICES` from the workspace dependency tree
     /// (via `cargo-about`) plus the bundled Python runtime's PSF notice.

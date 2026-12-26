@@ -483,6 +483,7 @@ mod tests {
             running: Version::new(1, 0, 0),
             download_size: None,
             release_notes: None,
+            release_notes_markdown: None,
             release_page: page.map(|page| page.parse().expect("url")),
             remembered: false,
         }

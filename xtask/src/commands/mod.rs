@@ -152,12 +152,14 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
             commit,
             output_dir,
             notes_file,
+            markdown_notes_file,
         } => Box::new(ReleaseManifestCommand {
             dist: dist.clone(),
             version: version.clone(),
             commit: commit.clone(),
             output_dir: output_dir.clone(),
             notes_file: notes_file.clone(),
+            markdown_notes_file: markdown_notes_file.clone(),
         }),
         Command::ThirdPartyNotices { output } => Box::new(ThirdPartyNoticesCommand {
             output: output.clone(),

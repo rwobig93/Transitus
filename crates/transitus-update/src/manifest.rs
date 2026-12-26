@@ -5,10 +5,11 @@
 //! structural only: a [`Manifest`] is trusted once it comes out of
 //! [`crate::TrustedKeys::verify_manifest`] as a [`crate::VerifiedManifest`], never on its own.
 //!
-//! The optional `release_notes` field is plain text written by `xtask release-manifest` and
-//! covered by the manifest signature like every other field. It is cleaned and bounded here
-//! again (the same rules as the writer), never fails a manifest, and must be shown as plain
-//! text only: it is never markup and never a link target.
+//! The optional notes fields are written by `xtask release-manifest` and covered by the manifest
+//! signature like every other field. They are cleaned and bounded here again (the same rules as
+//! the writer) and never fail a manifest. `release_notes` is plain text: it must be shown as
+//! such, never as markup or a link target. `release_notes_markdown` is Markdown and still
+//! untrusted input, for a renderer that restricts what it draws.
 
 use std::collections::HashSet;
 
@@ -87,6 +88,10 @@ pub struct Manifest {
     /// tab removed, trimmed and at most [`MAX_RELEASE_NOTES_BYTES`]. `None` when the manifest
     /// has none (releases before the field existed), they are empty, or not a string.
     pub release_notes: Option<String>,
+    /// Markdown release notes, cleaned like `release_notes`. `None` when the manifest has none,
+    /// they are empty, not a string or longer than [`MAX_RELEASE_NOTES_BYTES`] (a cut would
+    /// break the Markdown). Untrusted input for a restricted renderer.
+    pub release_notes_markdown: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +107,8 @@ struct RawManifest {
     /// manifest.
     #[serde(default)]
     release_notes: Option<Value>,
+    #[serde(default)]
+    release_notes_markdown: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -180,14 +187,11 @@ impl Manifest {
             });
         }
 
-        let release_notes = match raw.release_notes {
-            None | Some(Value::Null) => None,
-            Some(Value::String(text)) => clean_release_notes(&text),
-            Some(_) => {
-                tracing::debug!("manifest release_notes is not a string; ignoring the notes");
-                None
-            }
-        };
+        let release_notes = notes_text("release_notes", raw.release_notes)
+            .and_then(|text| clean_release_notes(&text));
+        let release_notes_markdown =
+            notes_text("release_notes_markdown", raw.release_notes_markdown)
+                .and_then(|text| clean_markdown_notes(&text));
 
         Ok(Self {
             schema_version: raw.schema_version,
@@ -197,8 +201,35 @@ impl Manifest {
             commit: raw.commit,
             assets,
             release_notes,
+            release_notes_markdown,
         })
     }
+}
+
+/// The text of a notes field; any other JSON value costs only that field.
+fn notes_text(field: &str, value: Option<Value>) -> Option<String> {
+    match value {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text),
+        Some(_) => {
+            tracing::debug!("manifest {field} is not a string; ignoring the notes");
+            None
+        }
+    }
+}
+
+/// CRLF to LF, control characters other than `\n` and `\t` removed, trimmed.
+fn strip_notes(raw: &str) -> String {
+    let kept: String = raw
+        .replace("\r\n", "\n")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    kept.trim().to_string()
+}
+
+fn clean_markdown_notes(raw: &str) -> Option<String> {
+    Some(strip_notes(raw)).filter(|text| !text.is_empty() && text.len() <= MAX_RELEASE_NOTES_BYTES)
 }
 
 /// The release-notes rules `xtask release-manifest` applies when writing (kept in step with
@@ -207,17 +238,12 @@ impl Manifest {
 /// [`MAX_RELEASE_NOTES_BYTES`] at a character boundary ending with a `...` line. Idempotent, so
 /// notes the writer already cleaned come back unchanged. `None` when nothing is left.
 pub(crate) fn clean_release_notes(raw: &str) -> Option<String> {
-    let kept: String = raw
-        .replace("\r\n", "\n")
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .collect();
-    let text = kept.trim();
+    let text = strip_notes(raw);
     if text.is_empty() {
         return None;
     }
     if text.len() <= MAX_RELEASE_NOTES_BYTES {
-        return Some(text.to_string());
+        return Some(text);
     }
     let mut cut = MAX_RELEASE_NOTES_BYTES - RELEASE_NOTES_TRUNCATION_MARK.len();
     while !text.is_char_boundary(cut) {
@@ -444,6 +470,33 @@ mod tests {
     fn malformed_release_notes_cost_the_notes_not_the_manifest() {
         for odd in [json!(null), json!(42), json!(["a"]), json!({"text": "a"})] {
             assert_eq!(notes_of(odd.clone()), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn oversized_or_non_string_markdown_is_dropped_and_the_plain_notes_stay() {
+        let markdown_of = |markdown: Value| {
+            let mut value = fixture();
+            value["release_notes"] = json!("plain");
+            value["release_notes_markdown"] = markdown;
+            let manifest = parse(&value).expect("notes never fail a manifest");
+            assert_eq!(manifest.release_notes.as_deref(), Some("plain"));
+            manifest.release_notes_markdown
+        };
+        assert_eq!(
+            markdown_of(json!(" ## A\r\n\u{7}- b\n")).as_deref(),
+            Some("## A\n- b")
+        );
+        let exact = "a".repeat(MAX_RELEASE_NOTES_BYTES);
+        assert_eq!(markdown_of(json!(exact)), Some(exact.clone()));
+        for odd in [
+            json!(format!("{exact}a")),
+            json!(""),
+            json!(null),
+            json!(42),
+            json!(["a"]),
+        ] {
+            assert_eq!(markdown_of(odd.clone()), None, "{odd}");
         }
     }
 

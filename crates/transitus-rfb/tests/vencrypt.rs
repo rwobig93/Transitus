@@ -15,6 +15,9 @@ use transitus_rfb::security::{
     SecurityNegotiator, ServerIdentity, ServerTrust, TrustDecision, UntrustedReason,
     VencryptSubtype, vnc_auth_response,
 };
+use transitus_rfb::session::{
+    DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent, SessionOptions,
+};
 
 const CHALLENGE: [u8; 16] = [0x5A; 16];
 
@@ -558,4 +561,66 @@ async fn a_server_refusing_version_0_2_or_the_tls_ack_aborts_cleanly() {
         .await
         .unwrap_err();
     assert!(matches!(err, RfbError::SecurityHandshakeFailed(m) if m.contains("refused")));
+}
+
+struct Undrawn;
+
+impl FramebufferSink for Undrawn {
+    fn apply(&mut self, _: &[DrawOp]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn input_passes_the_tunnel_while_an_update_is_half_received() {
+    let (near, mut far) = tokio::io::duplex(1 << 16);
+    let near = Mutex::new(Some(near));
+    let mut connection = RfbConnection::spawn(
+        move || std::future::ready(Ok(near.lock().unwrap().take().expect("one connect"))),
+        SecurityNegotiator::new(HOST, PORT).with_trust(pinned_trust()),
+        SessionOptions::default(),
+        ReconnectPolicy::default(),
+        Box::new(Undrawn),
+    );
+    assert_eq!(serve_version_and_types(&mut far, &[19]).await, 19);
+    far.write_all(&[0, 2]).await.unwrap();
+    assert_eq!(far.read_u16().await.unwrap(), 2);
+    far.write_all(&[0, 1, 0, 0, 1, 1]).await.unwrap();
+    assert_eq!(far.read_u32().await.unwrap(), 257, "TLSNone");
+    far.write_u8(1).await.unwrap();
+    let mut server = acceptor().accept(far).await.unwrap();
+    serve_result_and_init(&mut server, b"vencrypt-desk", &[]).await;
+    let mut setup = [0u8; 20 + 4];
+    server.read_exact(&mut setup).await.unwrap();
+    let encodings = usize::from(u16::from_be_bytes([setup[22], setup[23]]));
+    let mut rest = vec![0u8; encodings * 4 + 10];
+    server.read_exact(&mut rest).await.unwrap();
+    while !matches!(
+        connection.events.recv().await.expect("the connection runs"),
+        SessionEvent::Connected(_)
+    ) {}
+
+    // One of the two Raw pixels.
+    let update = [
+        0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 9, 9, 9, 0, 8, 8, 8, 0,
+    ];
+    server.write_all(&update[..20]).await.unwrap();
+    server.flush().await.unwrap();
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert!(connection.handle.pointer(1, 5, 6));
+    let mut pointer = [0u8; 6];
+    let read = server.read_exact(&mut pointer);
+    tokio::time::timeout(std::time::Duration::from_secs(10), read)
+        .await
+        .expect("the input arrives before the update ends")
+        .unwrap();
+    assert_eq!(pointer, [5, 1, 0, 5, 0, 6]);
+
+    server.write_all(&update[20..]).await.unwrap();
+    server.flush().await.unwrap();
+    let mut request = [0u8; 10];
+    server.read_exact(&mut request).await.unwrap();
+    assert_eq!(request[..2], [3, 1]);
 }

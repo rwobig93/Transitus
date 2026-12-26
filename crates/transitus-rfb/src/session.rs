@@ -35,10 +35,14 @@
 //!   newer one replaces an unread one; their events, the clipboard offer and the bell are not
 //!   repeated while one is unread.
 //! - **Flushing**: [`RfbClient`] never flushes, so the loop flushes before every wait.
+//! - **Input during a read**: a large or stalled server message holds back neither input nor a
+//!   close. What waits for the link meanwhile is capped; key releases are the last to be dropped.
+//!   Clipboard text goes out in order with the keys, or after the message when it is long.
 //!
 //! [`RfbClient`]: crate::client::RfbClient
 
 mod established;
+mod interleave;
 mod mailbox;
 mod policy;
 mod supervisor;

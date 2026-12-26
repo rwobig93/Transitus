@@ -1,4 +1,4 @@
-use super::established::latin1;
+use super::established::{DEFERRED_LIMIT, INPUT_LIMIT, latin1};
 use super::*;
 use crate::error::FailureKind;
 use crate::multimonitor::{EXTENDED_DESKTOP_SIZE_ENCODING, LayoutReason, LayoutStatus, Screen};
@@ -188,14 +188,7 @@ impl Server {
 
     /// A one-rectangle Raw update of `rgba`-ish pixels (the client asked for R,G,B,X).
     async fn raw_update(&mut self, x: u16, y: u16, width: u16, height: u16, rgbx: [u8; 4]) {
-        let mut bytes = vec![0u8, 0, 0, 1];
-        for value in [x, y, width, height] {
-            bytes.extend_from_slice(&value.to_be_bytes());
-        }
-        bytes.extend_from_slice(&0i32.to_be_bytes());
-        for _ in 0..usize::from(width) * usize::from(height) {
-            bytes.extend_from_slice(&rgbx);
-        }
+        let bytes = raw_update_bytes(x, y, width, height, rgbx);
         self.io.write_all(&bytes).await.unwrap();
     }
 
@@ -242,6 +235,18 @@ impl Server {
         all.extend_from_slice(&body);
         all
     }
+}
+
+fn raw_update_bytes(x: u16, y: u16, width: u16, height: u16, rgbx: [u8; 4]) -> Vec<u8> {
+    let mut bytes = vec![0u8, 0, 0, 1];
+    for value in [x, y, width, height] {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+    bytes.extend_from_slice(&0i32.to_be_bytes());
+    for _ in 0..usize::from(width) * usize::from(height) {
+        bytes.extend_from_slice(&rgbx);
+    }
+    bytes
 }
 
 /// Records what reached the sink.
@@ -1474,4 +1479,158 @@ async fn a_new_connection_drops_the_unread_layouts_of_the_old_one() {
     let _server = Server::accept(far, 1, 16, 8).await;
     connected(&mut connection).await;
     assert_eq!(connection.handle.take_layouts(), []);
+}
+
+/// A connected 64x48 session that waits for the second half of an update, which is returned.
+async fn half_updated(extended_clipboard: bool) -> (RfbConnection, Server, Vec<u8>) {
+    let (connection, mut server) = if extended_clipboard {
+        let (connection, mut server) = open(64, 48).await;
+        let caps = server.client_message().await;
+        assert_eq!(caps[0], 6);
+        (connection, server)
+    } else {
+        let (mut connection, mut accepted, _, _) =
+            spawn(None, SessionOptions::default(), five_reconnects());
+        let far = accepted.recv().await.unwrap();
+        let server = Server::accept(far, 1, 64, 48).await;
+        connected(&mut connection).await;
+        (connection, server)
+    };
+    let mut update = raw_update_bytes(0, 0, 8, 8, [1, 2, 3, 0]);
+    let rest = update.split_off(update.len() / 2);
+    server.io.write_all(&update).await.unwrap();
+    settle().await;
+    (connection, server, rest)
+}
+
+/// Lets the session handle everything it was given so far.
+async fn settle() {
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The next client message; fails instead of waiting for one that does not come.
+async fn sent(server: &mut Server) -> Vec<u8> {
+    tokio::time::timeout(Duration::from_secs(10), server.client_message())
+        .await
+        .expect("a client message in time")
+}
+
+#[tokio::test(start_paused = true)]
+async fn input_is_sent_while_an_update_is_half_received() {
+    let (mut connection, mut server, rest) = half_updated(false).await;
+    assert!(connection.handle.pointer(1, 3, 500));
+    assert!(connection.handle.key(true, 0x61, Some(0x1E)));
+    assert_eq!(sent(&mut server).await, [5, 1, 0, 3, 0, 47]);
+    assert_eq!(sent(&mut server).await, [4, 1, 0, 0, 0, 0, 0, 0x61]);
+
+    server.io.write_all(&rest).await.unwrap();
+    until(&mut connection.events, |e| *e == SessionEvent::Redraw).await;
+    assert_eq!(sent(&mut server).await[..2], [3, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_ends_a_session_stalled_mid_message() {
+    let (mut connection, mut server, _rest) = half_updated(false).await;
+    assert!(connection.handle.key(false, 0x61, None));
+    assert!(connection.handle.close());
+    let state = until(&mut connection.events, |e| {
+        matches!(e, SessionEvent::Link(_))
+    })
+    .await;
+    assert_eq!(state, SessionEvent::Link(LinkState::Closed { error: None }));
+    assert_eq!(
+        sent(&mut server).await,
+        [4, 0, 0, 0, 0, 0, 0, 0x61],
+        "a key released just before is not left down"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn view_only_applies_mid_update() {
+    let (connection, mut server, _rest) = half_updated(false).await;
+    let handle = &connection.handle;
+    assert!(handle.set_view_only(true));
+    assert!(handle.key(true, 0x61, None));
+    assert!(handle.pointer(1, 3, 3));
+    assert!(handle.send_clipboard("secret".into()).await.is_err());
+    assert!(handle.set_view_only(false));
+    assert!(handle.key(true, 0x62, None));
+    assert_eq!(sent(&mut server).await, [4, 1, 0, 0, 0, 0, 0, 0x62]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn clipboard_sent_mid_update_follows_it() {
+    let (connection, mut server, rest) = half_updated(false).await;
+    // Too long to go out ahead of the update's end.
+    let text = "x".repeat(INPUT_LIMIT);
+    let copied = connection.handle.send_clipboard(text.clone());
+    assert!(connection.handle.pointer(0, 1, 1));
+    assert_eq!(sent(&mut server).await[0], 5);
+
+    server.io.write_all(&rest).await.unwrap();
+    assert_eq!(sent(&mut server).await[..2], [3, 1]);
+    let message = sent(&mut server).await;
+    assert_eq!(message[0], 6);
+    assert_eq!(&message[8..], text.as_bytes());
+    copied.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_copy_sent_mid_update_stays_ahead_of_the_keys_after_it() {
+    for extended_clipboard in [false, true] {
+        let (connection, mut server, _rest) = half_updated(extended_clipboard).await;
+        let copied = connection.handle.send_clipboard("new".into());
+        assert!(connection.handle.key(true, 0x76, None));
+        assert_eq!(sent(&mut server).await[0], 6, "{extended_clipboard}");
+        assert_eq!(sent(&mut server).await[0], 4, "{extended_clipboard}");
+        copied.await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn input_beyond_the_cap_is_dropped_while_the_server_stalls() {
+    const MOVES: usize = 40_000;
+    let (connection, mut server, _rest) = half_updated(false).await;
+    let handle = &connection.handle;
+    for _ in 0..MOVES {
+        while !handle.pointer(0, 1, 1) {
+            tokio::task::yield_now().await;
+        }
+    }
+    settle().await;
+    assert!(handle.key(true, 0x61, None));
+    assert!(handle.key(false, 0x62, None));
+    settle().await;
+
+    let mut moves = 0;
+    let key = loop {
+        let message = sent(&mut server).await;
+        if message[0] == 4 {
+            break message;
+        }
+        moves += 1;
+    };
+    assert_eq!(key, [4, 0, 0, 0, 0, 0, 0, 0x62], "only the release");
+    // The pipe between the two holds 64 KiB as well.
+    assert!(moves * 6 <= INPUT_LIMIT + (1 << 16), "{moves} moves waited");
+}
+
+#[tokio::test(start_paused = true)]
+async fn commands_beyond_the_cap_are_dropped_while_the_server_stalls() {
+    let (mut connection, mut server, rest) = half_updated(false).await;
+    for _ in 0..DEFERRED_LIMIT + 50 {
+        assert!(connection.handle.refresh());
+    }
+    settle().await;
+    server.io.write_all(&rest).await.unwrap();
+    until(&mut connection.events, |e| *e == SessionEvent::Redraw).await;
+    assert_eq!(sent(&mut server).await[..2], [3, 1]);
+    assert!(connection.handle.key(true, 0x61, None));
+    let mut refreshes = 0;
+    while sent(&mut server).await[..2] == [3, 0] {
+        refreshes += 1;
+    }
+    assert_eq!(refreshes, DEFERRED_LIMIT);
 }

@@ -1,12 +1,17 @@
 //! [`RfbSession`]: one established connection, from the security negotiation to the end of the
 //! session loop.
 
+use std::collections::VecDeque;
 use std::fmt;
+use std::future::poll_fn;
 use std::io;
+use std::pin::pin;
+use std::task::Poll;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+use super::interleave::{InputQueue, Interleaved};
 use super::mailbox::Mailbox;
 use super::{
     Command, DrawOp, Events, FramebufferSink, PREFERRED_PIXEL_FORMAT, Reply, SessionEvent,
@@ -17,6 +22,7 @@ use crate::decoder::{COPY_RECT_ENCODING, CopyRectSource, DecodedRectangle, Decod
 use crate::decoders::common::PixelCodec;
 use crate::decoders::{HEXTILE_ENCODING, TIGHT_ENCODING, TIGHT_PNG_ENCODING, ZRLE_ENCODING};
 use crate::error::RfbError;
+use crate::messages;
 use crate::multimonitor::ExtendedDesktopSize;
 use crate::pixel_format::PixelFormat;
 use crate::pseudo::continuous_updates::{EnableContinuousUpdates, UpdateMode};
@@ -24,8 +30,19 @@ use crate::pseudo::cursor::CursorImage;
 use crate::pseudo::extended_clipboard::{
     ClipboardFormat, ClipboardFormats, ClipboardItem, ExtendedClipboardMessage,
 };
+use crate::pseudo::qemu_key_event::QemuExtendedKeyEvent;
 use crate::pseudo::{PseudoRectangle, ServerFeatures};
 use crate::security::{SecureStream, SecurityNegotiator};
+
+/// Most encoded input, in bytes, that waits while a server message is half read. More pointer
+/// events and key presses are dropped.
+pub(super) const INPUT_LIMIT: usize = 64 * 1024;
+
+/// The same for key releases, which get more room so that no key stays down.
+const RELEASE_LIMIT: usize = 2 * INPUT_LIMIT;
+
+/// Most other commands that wait while a server message is half read. More are dropped.
+pub(super) const DEFERRED_LIMIT: usize = 256;
 
 /// Why [`RfbSession::run`] returned without an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +55,9 @@ pub(super) enum Ended {
 
 /// One established RFB connection. See [`crate::session`].
 pub struct RfbSession<S> {
-    client: RfbClient<BufReader<SecureStream<S>>>,
+    client: RfbClient<BufReader<Interleaved<SecureStream<S>>>>,
+    /// Client messages that go out while `client` reads a server message.
+    input: InputQueue,
     format: PixelFormat,
     codec: PixelCodec,
     width: u16,
@@ -77,10 +96,11 @@ where
         let state = negotiated.session();
         let security = negotiated.security();
         let identity = negotiated.identity().cloned();
+        let input = InputQueue::default();
         let mut client = negotiated
             .into_client()
             .with_decoder_registry(DecoderRegistry::with_extended())
-            .map_stream(BufReader::new);
+            .map_stream(|stream| BufReader::new(Interleaved::new(stream, input.clone())));
         let init = client.init(options.shared).await?;
         client.set_pixel_format(&PREFERRED_PIXEL_FORMAT).await?;
         client.set_encodings(&options.encodings()).await?;
@@ -104,6 +124,7 @@ where
         };
         Ok(Self {
             client,
+            input,
             format: PREFERRED_PIXEL_FORMAT,
             codec: PixelCodec::new(&PREFERRED_PIXEL_FORMAT)?,
             width: info.width,
@@ -146,36 +167,119 @@ where
                 }
                 ready = readable(self.client.stream_mut()) => {
                     ready?;
-                    let message = self.client.read_server_message(&self.format).await?;
+                    let mut deferred = VecDeque::new();
+                    let message = match self.read_message(commands, &mut deferred).await? {
+                        Ok(message) => message,
+                        Err(ended) => return Ok(ended),
+                    };
                     if !self.message(message, sink, events).await? {
                         return Ok(Ended::OwnerGone);
+                    }
+                    for command in deferred {
+                        self.command(command).await?;
                     }
                 }
             }
         }
     }
 
+    /// Reads the server message that has begun, however long the server takes over it. Meanwhile
+    /// input and small clipboard texts go out, view-only applies and a close ends the session;
+    /// what else the owner asks for waits in `deferred`.
+    ///
+    /// The place in the message is kept in the read alone, so the read is only ever dropped
+    /// together with the connection.
+    async fn read_message(
+        &mut self,
+        commands: &mut mpsc::Receiver<Command>,
+        deferred: &mut VecDeque<Command>,
+    ) -> Result<Result<ServerMessage, Ended>, RfbError> {
+        let size = (self.width, self.height);
+        let mut read = pin!(self.client.read_server_message(&self.format));
+        // A message that arrived whole is handled before any command.
+        if let Poll::Ready(message) = poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await {
+            return message.map(Ok);
+        }
+        let mut dropped = false;
+        loop {
+            let command = tokio::select! {
+                message = &mut read => {
+                    // What still waits goes out before anything the session writes next.
+                    self.input.commit();
+                    return message.map(Ok);
+                }
+                command = commands.recv() => command,
+            };
+            let Some(command) = command else {
+                return Ok(Err(Ended::OwnerGone));
+            };
+            let Some(command) = admit(command, self.view_only) else {
+                continue;
+            };
+            let waiting = match command {
+                Command::Key {
+                    down,
+                    keysym,
+                    keycode,
+                } => {
+                    let event = key_event(self.features, down, keysym, keycode).await?;
+                    let limit = if down { INPUT_LIMIT } else { RELEASE_LIMIT };
+                    self.input.push(&event, limit)
+                }
+                Command::Pointer { buttons, x, y } => {
+                    let event = pointer_event(size, buttons, x, y).await?;
+                    self.input.push(&event, INPUT_LIMIT)
+                }
+                Command::ViewOnly(view_only) => {
+                    self.view_only = view_only;
+                    true
+                }
+                Command::Close => {
+                    // Input from just before, such as the release of a held key, still leaves if
+                    // the link takes it at once.
+                    poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx).is_ready())).await;
+                    return Ok(Err(Ended::Closed));
+                }
+                Command::SendClipboard(text, reply) => {
+                    // Ahead of the keys typed after it, so that they paste this text.
+                    let offer = clipboard_offer(self.features, &text).await?;
+                    if self.input.push(&offer, INPUT_LIMIT) {
+                        if self.features.extended_clipboard() {
+                            self.offered = Some(text);
+                        }
+                        let _ = reply.send(Ok(()));
+                        true
+                    } else {
+                        defer(deferred, Command::SendClipboard(text, reply))
+                    }
+                }
+                command => defer(deferred, command),
+            };
+            if !waiting && !std::mem::replace(&mut dropped, true) {
+                tracing::debug!("VNC input dropped: the server stalls in the middle of a message");
+            }
+        }
+    }
+
     /// Handles one command; true when it closes the session.
     async fn command(&mut self, command: Command) -> Result<bool, RfbError> {
+        let Some(command) = admit(command, self.view_only) else {
+            return Ok(false);
+        };
         match command {
             Command::Key {
                 down,
                 keysym,
                 keycode,
-            } if !self.view_only => match keycode {
-                Some(keycode) => {
-                    self.client
-                        .send_key_event_with_keycode(down, keysym, keycode)
-                        .await?
-                }
-                None => self.client.send_key_event(down, keysym).await?,
-            },
-            Command::Pointer { buttons, x, y } if !self.view_only => {
-                let x = x.min(self.width.saturating_sub(1));
-                let y = y.min(self.height.saturating_sub(1));
-                self.client.send_pointer_event(buttons, x, y).await?;
+            } => {
+                let event = key_event(self.features, down, keysym, keycode).await?;
+                self.client.stream_mut().write_all(&event).await?;
             }
-            Command::SetDesktopSize(request) if !self.view_only => {
+            Command::Pointer { buttons, x, y } => {
+                let event = pointer_event((self.width, self.height), buttons, x, y).await?;
+                self.client.stream_mut().write_all(&event).await?;
+            }
+            Command::SetDesktopSize(request) => {
                 if self.client.features().extended_desktop_size() {
                     self.client
                         .stream_mut()
@@ -185,21 +289,12 @@ where
                     tracing::debug!("SetDesktopSize dropped: the server sent no screen layout");
                 }
             }
-            Command::Key { .. } | Command::Pointer { .. } | Command::SetDesktopSize(_) => {}
             Command::ViewOnly(view_only) => self.view_only = view_only,
-            Command::SendClipboard(_, reply) if self.view_only => {
-                let _ = reply.send(Err("view-only sessions send no clipboard".to_owned()));
-            }
             Command::SendClipboard(text, reply) => {
-                if self.extended_clipboard() {
+                let offer = clipboard_offer(self.features, &text).await?;
+                self.client.stream_mut().write_all(&offer).await?;
+                if self.features.extended_clipboard() {
                     self.offered = Some(text);
-                    self.client
-                        .send_extended_clipboard(&ExtendedClipboardMessage::Notify(
-                            ClipboardFormats::text(),
-                        ))
-                        .await?;
-                } else {
-                    self.client.send_cut_text(&latin1(&text)).await?;
                 }
                 let _ = reply.send(Ok(()));
             }
@@ -450,6 +545,72 @@ where
             .request_framebuffer_update(false, 0, 0, width, height)
             .await
     }
+}
+
+/// Applies the view-only rule: refuses a command that would act on the server.
+fn admit(command: Command, view_only: bool) -> Option<Command> {
+    match command {
+        Command::Key { .. } | Command::Pointer { .. } | Command::SetDesktopSize(_) if view_only => {
+            None
+        }
+        Command::SendClipboard(_, reply) if view_only => {
+            let _ = reply.send(Err("view-only sessions send no clipboard".to_owned()));
+            None
+        }
+        command => Some(command),
+    }
+}
+
+/// Keeps `command` for later; false when too many wait already.
+fn defer(deferred: &mut VecDeque<Command>, command: Command) -> bool {
+    let fits = deferred.len() < DEFERRED_LIMIT;
+    if fits {
+        deferred.push_back(command);
+    }
+    fits
+}
+
+/// The message for a key transition: QEMU's extended one when the hardware code is known and the
+/// server confirmed support.
+async fn key_event(
+    features: ServerFeatures,
+    down: bool,
+    keysym: u32,
+    keycode: Option<u32>,
+) -> Result<Vec<u8>, RfbError> {
+    if let (true, Some(keycode)) = (features.qemu_key_event(), keycode) {
+        let event = QemuExtendedKeyEvent {
+            down,
+            keysym,
+            keycode,
+        };
+        return Ok(event.to_bytes().to_vec());
+    }
+    let mut bytes = Vec::new();
+    messages::send_key_event(&mut bytes, down, keysym).await?;
+    Ok(bytes)
+}
+
+/// The message for a pointer position, moved inside a desktop of `size`.
+async fn pointer_event(size: (u16, u16), buttons: u8, x: u16, y: u16) -> Result<Vec<u8>, RfbError> {
+    let x = x.min(size.0.saturating_sub(1));
+    let y = y.min(size.1.saturating_sub(1));
+    let mut bytes = Vec::new();
+    messages::send_pointer_event(&mut bytes, buttons, x, y).await?;
+    Ok(bytes)
+}
+
+/// The message that announces local text (Extended Clipboard) or carries it (legacy cut text).
+async fn clipboard_offer(features: ServerFeatures, text: &str) -> Result<Vec<u8>, RfbError> {
+    let mut bytes = Vec::new();
+    if features.extended_clipboard() {
+        ExtendedClipboardMessage::Notify(ClipboardFormats::text())
+            .send(&mut bytes)
+            .await?;
+    } else {
+        messages::send_client_cut_text(&mut bytes, &latin1(text)).await?;
+    }
+    Ok(bytes)
 }
 
 /// What one `FramebufferUpdate` asks of the sink and the owner.

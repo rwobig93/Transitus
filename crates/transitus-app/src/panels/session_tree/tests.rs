@@ -5570,3 +5570,21 @@ fn activating_a_row_or_opening_a_menu_ends_a_press() {
     let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
     assert_no_stale_drag(&mut h);
 }
+
+#[test]
+fn a_long_host_is_elided_in_a_narrow_tree() {
+    use crate::panels::focus_probe::Probe;
+
+    let host = "a-rather-long-host-name.in-a-long-domain.example.net";
+    let h = Harness::new(&[], &[test_support::root_session("core", host, &[])]);
+
+    let drawn = Probe::sized(h.tree.content(), iced::Size::new(240.0, 600.0)).texts();
+
+    assert!(drawn.iter().any(|text| text == "core"), "{drawn:?}");
+    assert!(
+        drawn.iter().any(|text| text
+            .strip_suffix('…')
+            .is_some_and(|start| !start.is_empty() && host.starts_with(start))),
+        "{drawn:?}"
+    );
+}

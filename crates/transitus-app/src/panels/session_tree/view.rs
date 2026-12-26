@@ -300,13 +300,12 @@ impl SessionTree {
                     .folder(id)
                     .map(|f| f.name.as_str())
                     .unwrap_or_default();
-                text(name)
+                elided_text(name)
                     .size(TEXT_SIZE)
                     .font(Font {
                         weight: iced::font::Weight::Bold,
                         ..theme::MONO_FONT
                     })
-                    .wrapping(text::Wrapping::None)
                     .into()
             }
             NodeId::Session(id) => match self.model.session(id) {
@@ -317,16 +316,11 @@ impl SessionTree {
                             .selected(selected)
                             .view(),
                     )
+                    .push(elided_text(&session.name).size(TEXT_SIZE))
                     .push(
-                        text(session.name.as_str())
-                            .size(TEXT_SIZE)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .push(
-                        text(model::host_of(session))
+                        elided_text(model::host_of(session))
                             .size(SMALL_TEXT_SIZE)
-                            .style(move |theme: &Theme| secondary_in_row(theme, selected))
-                            .wrapping(text::Wrapping::None),
+                            .style(move |theme: &Theme| secondary_in_row(theme, selected)),
                     )
                     .spacing(GAP)
                     .align_y(Alignment::Center)

@@ -133,6 +133,7 @@ use crate::session::prompt::EnteredCredential;
 use crate::style;
 use crate::widgets::accent_dot::accent_dot;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
+use crate::widgets::elided_text::elided_text;
 use crate::widgets::field_filter::search_bar;
 use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;

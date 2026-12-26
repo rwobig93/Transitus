@@ -26,6 +26,8 @@ impl PropertiesWindow {
             store: None,
             saving: false,
             save_error: None,
+            close_after_save: false,
+            asking_discard: false,
             vault: None,
             listing: None,
             entries: None,
@@ -156,8 +158,12 @@ impl PropertiesWindow {
         let (allowing, grant_error) = (self.allowing.take(), self.grant_error.take());
         // An open consent question goes: it asked about the older snapshot.
         let consenting = self.consenting;
+        let (close_after_save, asking_discard) = (self.close_after_save, self.asking_discard);
         *self = newer;
         self.consenting = consenting;
+        self.close_after_save = close_after_save;
+        // Without the draft there is nothing left to discard.
+        self.asking_discard = asking_discard && kept.is_some();
         if kept.is_some() {
             self.draft = kept;
         }
@@ -188,6 +194,11 @@ impl PropertiesWindow {
                 .draft
                 .as_ref()
                 .is_some_and(|draft| !draft.identity().is_file())
+    }
+
+    /// Whether the user's choices are not saved.
+    pub fn is_dirty(&self) -> bool {
+        self.draft.as_ref().is_some_and(SettingsDraft::is_dirty)
     }
 
     /// Whether Save would write a change.

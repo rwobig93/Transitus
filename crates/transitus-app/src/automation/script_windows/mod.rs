@@ -20,6 +20,7 @@ use self::bulk::BulkWindow;
 use self::properties::PropertiesWindow;
 use self::run::RunWindow;
 use super::panel::{RunId, ScriptsPanel};
+use crate::dialogs::popup::{Popup, PopupButton};
 use crate::strings;
 
 pub mod bulk;
@@ -95,6 +96,19 @@ impl<M: 'static> Update<M> {
     }
 }
 
+/// The question before a window drops unsaved changes, as a popup of kind `scope`. Keeping them
+/// is the safe answer: focused first and what Enter and Escape do.
+fn discard_question<'a, M: Clone + 'a>(
+    scope: &'static str,
+    keep_editing: M,
+    discard: M,
+) -> Popup<'a, M> {
+    Popup::new(scope, strings::EDITOR_DISCARD_TITLE, keep_editing.clone())
+        .text(strings::EDITOR_DISCARD_PROMPT)
+        .button(PopupButton::new(strings::EDITOR_KEEP_EDITING, keep_editing).safe())
+        .button(PopupButton::new(strings::EDITOR_DISCARD, discard).danger())
+}
+
 /// One open script window.
 pub enum ScriptWindow {
     Properties(Box<PropertiesWindow>),
@@ -108,6 +122,14 @@ impl ScriptWindow {
             Self::Properties(window) => Subject::Script(window.script().to_owned()),
             Self::Run(window) => Subject::Run(window.id()),
             Self::Bulk(_) => Subject::Bulk,
+        }
+    }
+
+    fn is_dirty(&self) -> bool {
+        match self {
+            Self::Properties(window) => window.is_dirty(),
+            Self::Run(_) => false,
+            Self::Bulk(window) => window.is_dirty(),
         }
     }
 }
@@ -197,6 +219,11 @@ impl ScriptWindows {
         self.open
             .values()
             .any(|shown| matches!(shown, ScriptWindow::Run(_)))
+    }
+
+    /// How many windows hold changes that are not saved.
+    pub fn dirty_count(&self) -> usize {
+        self.open.values().filter(|shown| shown.is_dirty()).count()
     }
 
     /// Drops the windows `is_open` says are gone.

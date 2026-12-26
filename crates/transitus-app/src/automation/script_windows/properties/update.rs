@@ -57,12 +57,32 @@ impl PropertiesWindow {
             Message::ConsentRecorded(result) => return self.consent_recorded(result),
             Message::RevokeConsent => return Update::task(self.revoke_consent()),
             Message::ConsentRevoked(result) => return self.consent_revoked(result),
-            // Escape answers the Allow question while it is open, not the window.
+            // Escape answers a question while it is open, not the window.
             Message::Cancel if self.allowing.is_some() => self.allowing = None,
             Message::Cancel if self.reviewing_consent => self.reviewing_consent = false,
-            Message::Cancel | Message::Close => return Update::close(),
+            Message::Cancel if self.asking_discard => self.asking_discard = false,
+            Message::KeepEditing => self.asking_discard = false,
+            Message::Cancel | Message::Close => return self.close(),
+            Message::Discard => return Update::close(),
         }
         Update::none()
+    }
+
+    /// Closes the window, or asks first when the draft is not saved. While a Save is on its way
+    /// the store's answer decides ([`Self::finish_save`]).
+    fn close(&mut self) -> Update<Message> {
+        if self.saving {
+            self.close_after_save = true;
+            return Update::none();
+        }
+        if !self.is_dirty() {
+            return Update::close();
+        }
+        // The window's own close button works over another question, which stays unanswered.
+        self.allowing = None;
+        self.reviewing_consent = false;
+        self.asking_discard = true;
+        Update::task(popup::focus(DISCARD_POPUP))
     }
 
     /// Changes the draft with `change` while it can be edited.
@@ -119,11 +139,13 @@ impl PropertiesWindow {
     /// The store answered a Save: the saved entry is the new baseline, or the error is shown.
     fn finish_save(&mut self, result: Result<ScriptEntry, String>) -> Update<Message> {
         self.saving = false;
+        let closed = std::mem::take(&mut self.close_after_save);
         match result {
             Ok(entry) => {
                 self.saved(entry);
                 Update {
                     settings_saved: true,
+                    closed,
                     ..Update::none()
                 }
             }

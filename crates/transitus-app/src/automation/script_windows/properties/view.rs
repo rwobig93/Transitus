@@ -58,10 +58,14 @@ impl PropertiesWindow {
             .style(style::bar),
         ]
         .height(Length::Fill);
-        let (page, cancel) = match (self.allow_question(), self.consent_question()) {
-            (Some(question), _) => (popup::over(page.into(), question), Message::CancelAllow),
-            (None, Some(question)) => (popup::over(page.into(), question), Message::CancelConsent),
-            (None, None) => (page.into(), Message::Cancel),
+        let question = self
+            .allow_question()
+            .map(|question| (question, Message::CancelAllow))
+            .or_else(|| Some((self.consent_question()?, Message::CancelConsent)))
+            .or_else(|| Some((self.discard_question()?, Message::KeepEditing)));
+        let (page, cancel) = match question {
+            Some((question, cancel)) => (popup::over(page.into(), question), cancel),
+            None => (page.into(), Message::Cancel),
         };
         ModalKeys::new("script-properties")
             .with_tab_traversal()
@@ -82,6 +86,11 @@ impl PropertiesWindow {
             Message::ConfirmAllow,
             Message::CancelAllow,
         ))
+    }
+
+    fn discard_question(&self) -> Option<Popup<'_, Message>> {
+        self.asking_discard
+            .then(|| discard_question(DISCARD_POPUP, Message::KeepEditing, Message::Discard))
     }
 
     pub(super) fn overview(&self) -> Element<'_, Message> {

@@ -268,6 +268,8 @@ impl ChildKind {
                 | Self::Profiles
                 | Self::BulkProperties
                 | Self::ThemeEditor
+                | Self::ScriptProperties
+                | Self::ScriptBulk
         )
     }
 
@@ -732,10 +734,12 @@ mod tests {
         assert!(asks(ChildKind::Profiles));
         assert!(asks(ChildKind::BulkProperties));
         assert!(asks(ChildKind::ThemeEditor));
+        assert!(asks(ChildKind::ScriptProperties));
+        assert!(asks(ChildKind::ScriptBulk));
         assert!(!asks(ChildKind::Settings));
         assert!(!asks(ChildKind::FileViewer));
         assert!(!asks(ChildKind::Update));
-        assert!(!asks(ChildKind::ScriptProperties));
+
         assert!(!asks(ChildKind::ScriptRun));
         assert!(!asks(ChildKind::SessionWarnings));
         assert!(!asks(ChildKind::SessionDetails));

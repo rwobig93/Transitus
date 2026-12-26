@@ -28,12 +28,12 @@ use transitus_core::model::{
 use transitus_script::api::{FormField, FormFieldType, FormValue};
 use transitus_script::host::{AskMode, ResultWindow};
 
-use super::Update;
 use super::secrets::SecretVault;
+use super::{Update, discard_question};
 use crate::automation::panel::{Location, ScriptDetails};
 use crate::automation::prompt::field::{self, FocusSlot};
 use crate::automation::prompt::{Edit, Entry, Standing};
-use crate::dialogs::ModalKeys;
+use crate::dialogs::{ModalKeys, popup};
 use crate::session_lock::VaultState;
 use crate::strings;
 use crate::style;
@@ -53,6 +53,8 @@ pub const ASK_ID: &str = "script-bulk-ask";
 pub const RESULT_ID: &str = "script-bulk-result";
 /// The triggers selector.
 pub const TRIGGERS_ID: &str = "script-bulk-triggers";
+/// The question before choices that were not applied are dropped.
+pub const DISCARD_POPUP: &str = "script-bulk-discard";
 
 /// The height of the table of scripts; it scrolls beyond it.
 const TABLE_HEIGHT: f32 = 240.0;
@@ -251,8 +253,14 @@ pub enum Message {
     Apply,
     /// The store answered an Apply of this change.
     Applied(Result<ChangeSet, String>),
+    /// Escape: answers the discard question, else closes like [`Self::Close`].
     Cancel,
+    /// A close button: asks first when a choice is not applied.
     Close,
+    /// The discard question's safe answer.
+    KeepEditing,
+    /// The discard question's Discard button.
+    Discard,
 }
 
 /// One listed script.
@@ -530,6 +538,10 @@ pub struct BulkWindow {
     pending: Option<Report>,
     report: Option<Report>,
     error: Option<String>,
+    /// The window closes once the Apply on its way succeeded.
+    close_after_apply: bool,
+    /// The discard question is open.
+    asking_discard: bool,
 }
 
 impl BulkWindow {
@@ -551,6 +563,8 @@ impl BulkWindow {
             pending: None,
             report: None,
             error: None,
+            close_after_apply: false,
+            asking_discard: false,
         }
     }
 
@@ -659,6 +673,25 @@ impl BulkWindow {
                     .get(&param.name)
                     .is_some_and(|edit| !edit.is_leave())
             })
+    }
+
+    /// Whether the user chose something that is not applied, for scripts ticked now or before.
+    pub fn is_dirty(&self) -> bool {
+        self.has_changes() || self.edits.values().any(|edit| !edit.is_leave())
+    }
+
+    /// Closes the window, or asks first when a choice is not applied. While an Apply is on its
+    /// way the store's answer decides.
+    fn close(&mut self) -> Update<Message> {
+        if self.applying {
+            self.close_after_apply = true;
+            return Update::none();
+        }
+        if !self.is_dirty() {
+            return Update::close();
+        }
+        self.asking_discard = true;
+        Update::task(popup::focus(DISCARD_POPUP))
     }
 
     fn can_apply(&self) -> bool {
@@ -862,11 +895,13 @@ impl BulkWindow {
             Message::Apply => return Update::task(self.apply()),
             Message::Applied(result) => {
                 self.applying = false;
+                let closed = std::mem::take(&mut self.close_after_apply);
                 return match result {
                     Ok(set) => {
                         self.applied(&set);
                         Update {
                             settings_saved: true,
+                            closed,
                             ..Update::none()
                         }
                     }
@@ -878,7 +913,10 @@ impl BulkWindow {
                     }
                 };
             }
-            Message::Cancel | Message::Close => return Update::close(),
+            Message::Cancel if self.asking_discard => self.asking_discard = false,
+            Message::KeepEditing => self.asking_discard = false,
+            Message::Cancel | Message::Close => return self.close(),
+            Message::Discard => return Update::close(),
         }
         Update::none()
     }
@@ -922,10 +960,16 @@ impl BulkWindow {
             .style(style::bar),
         ]
         .height(Length::Fill);
+        let (page, cancel) = if self.asking_discard {
+            let question = discard_question(DISCARD_POPUP, Message::KeepEditing, Message::Discard);
+            (popup::over(page.into(), question), Message::KeepEditing)
+        } else {
+            (page.into(), Message::Cancel)
+        };
         ModalKeys::new("script-bulk")
             .with_tab_traversal()
-            .cancel(Message::Cancel)
-            .wrap(page.into())
+            .cancel(cancel)
+            .wrap(page)
     }
 
     /// The filter, select all and the scripts with their current choices.

@@ -444,18 +444,108 @@ fn reset_restores_the_loaded_entry() {
     assert!(!window.can_save());
 }
 
+/// Whether the discard question is on screen.
+fn asks_to_discard(window: &PropertiesWindow) -> bool {
+    has(&shown(window), strings::EDITOR_DISCARD_PROMPT)
+}
+
 #[test]
-fn close_and_escape_with_a_dirty_draft_close_without_writing() {
+fn closing_with_an_unsaved_draft_asks_and_keep_editing_keeps_it() {
     let store = Arc::new(RecordingStore::default());
     for message in [Message::Close, Message::Cancel] {
         let mut window = editable(&store);
         let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
 
-        let update = window.update(message);
+        assert!(!window.update(message.clone()).closed, "{message:?}");
+        assert!(asks_to_discard(&window), "{message:?}");
+        assert!(!window.update(Message::Close).closed, "asked already");
 
-        assert!(update.closed && !update.settings_saved);
+        let mut ui = Ui::new(window.view());
+        assert!(matches!(&ui.tap(Named::Escape)[..], [Message::KeepEditing]));
+        ui.focus(popup::focus_id(DISCARD_POPUP));
+        assert!(matches!(&ui.tap(Named::Enter)[..], [Message::KeepEditing]));
+        drop(ui);
+        assert!(!window.update(Message::KeepEditing).closed);
+        assert!(!asks_to_discard(&window));
+        assert_eq!(entry(&window).ask, Some(AskSetting::Never));
     }
+}
+
+#[test]
+fn discard_closes_and_writes_nothing() {
+    let store = Arc::new(RecordingStore::default());
+    let mut window = editable(&store);
+    let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
+    let _ = window.update(Message::Close);
+
+    let update = window.update(Message::Discard);
+
+    assert!(update.closed && !update.settings_saved);
     assert_eq!(store.writes(), 0);
+}
+
+#[test]
+fn an_unchanged_or_reverted_draft_closes_at_once() {
+    let store = Arc::new(RecordingStore::default());
+    for message in [Message::Close, Message::Cancel] {
+        let mut window = editable(&store);
+        assert!(window.update(message.clone()).closed, "unchanged");
+
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
+        let _ = window.update(Message::Ask(AskChoice::Script));
+        assert!(window.update(message).closed, "changed back");
+        assert!(!asks_to_discard(&window));
+    }
+}
+
+#[test]
+fn a_changed_schedule_is_an_unsaved_change() {
+    let store = Arc::new(RecordingStore::default());
+    let mut window = editable(&store);
+    tick(&mut window, FixedKind::FirstUnlockOfDay);
+
+    assert!(!window.update(Message::Close).closed);
+    assert!(asks_to_discard(&window));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_while_saving_waits_for_the_result() {
+    for (fail, message) in [
+        (false, Message::Close),
+        (false, Message::Cancel),
+        (true, Message::Close),
+    ] {
+        let store = Arc::new(RecordingStore {
+            fail,
+            ..RecordingStore::default()
+        });
+        let mut window = editable(&store);
+        let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Always)));
+        let save = window.update(Message::Save);
+
+        assert!(!window.update(message).closed, "the save has not answered");
+        assert!(!asks_to_discard(&window));
+        let answer = run(save.task).await.pop().expect("an answer");
+        assert_eq!(window.update(answer).closed, !fail);
+
+        assert_eq!(window.save_error.is_some(), fail);
+        assert_eq!(window.is_dirty(), fail, "a failed save keeps the draft");
+        assert!(!window.close_after_save, "the next save closes nothing");
+    }
+}
+
+#[test]
+fn a_new_snapshot_keeps_the_question_only_while_there_is_a_draft_to_discard() {
+    let store = Arc::new(RecordingStore::default());
+    let mut window = editable(&store);
+    let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
+    let _ = window.update(Message::Close);
+
+    window.refresh(editable(&store));
+    assert!(asks_to_discard(&window));
+
+    window.refresh(window_of(caps()));
+    assert!(!asks_to_discard(&window));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1490,6 +1580,30 @@ async fn allow_changes_nothing_until_confirmed_and_then_adds_only_this_script() 
     ));
     assert!(!has(&texts, &strings::script_props_allow("netbox")));
     assert_eq!(store.writes(), 0, "the settings file is not touched");
+}
+
+#[test]
+fn escape_answers_the_allow_question_before_the_discard_question() {
+    let store = Arc::new(RecordingStore::default());
+    let vault = FakeVault::new(VaultState::Unlocked, &[("netbox", &["other.lua"])]);
+    let mut window = bound_window(&store, &vault);
+    let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Always)));
+    assert!(window.is_dirty());
+    let _ = window.update(Message::Allow(secret("netbox")));
+    assert!(window.allow_question().is_some());
+
+    assert!(!window.update(Message::Cancel).closed);
+    assert!(window.allow_question().is_none());
+    assert!(!asks_to_discard(&window), "one Escape, one answer");
+
+    assert!(!window.update(Message::Cancel).closed);
+    assert!(asks_to_discard(&window));
+
+    // The window's own close button works while the Allow question is open.
+    let _ = window.update(Message::KeepEditing);
+    let _ = window.update(Message::Allow(secret("netbox")));
+    assert!(!window.update(Message::Close).closed);
+    assert!(window.allow_question().is_none() && asks_to_discard(&window));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

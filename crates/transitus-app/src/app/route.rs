@@ -408,6 +408,16 @@ impl App {
             Some(WindowRole::ThemeEditor) => {
                 self.route_theme_editor(theme_editor::Message::CloseRequested)
             }
+            // A script's properties and the settings of several scripts ask like their own
+            // Close buttons.
+            Some(WindowRole::ScriptProperties) => {
+                let close = script_windows::properties::Message::Close;
+                self.route_script_window(window, script_windows::Message::Properties(close))
+            }
+            Some(WindowRole::ScriptBulk) => {
+                let close = script_windows::bulk::Message::Close;
+                self.route_script_window(window, script_windows::Message::Bulk(close))
+            }
             _ => self.update_session_editor(window, session_editor::Message::CloseRequested),
         }
     }
@@ -550,9 +560,9 @@ impl App {
     }
 
     fn route_windows(&mut self, message: window_modes::Message) -> Task<Message> {
-        // A properties, credentials or profiles window's own close button asks about unsaved
-        // changes first, as the OS close button does; the main, a workspace and the import and
-        // export window's ask too.
+        // A properties, credentials, profiles or script settings window's own close button asks
+        // about unsaved changes first, as the OS close button does; the main, a workspace and the
+        // import and export window's ask too.
         if let window_modes::Message::TitleBar(window, title_bar::Message::Close) = message
             && matches!(
                 self.windows.role(window),
@@ -565,6 +575,8 @@ impl App {
                         | WindowRole::Profiles
                         | WindowRole::BulkProperties
                         | WindowRole::ThemeEditor
+                        | WindowRole::ScriptProperties
+                        | WindowRole::ScriptBulk
                 )
             )
         {

@@ -2,12 +2,14 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use iced::futures::StreamExt;
+use iced::keyboard::key::Named;
 use transitus_core::model::{ParamOverride, ScopeTarget, SessionId, TriggerKind};
 use transitus_script::api::EngineId;
 
 use super::*;
 use crate::automation::caps::{CapsDetails, ConsentState, GrantStatus, ParamSummary};
 use crate::credential_origin::probe::texts;
+use crate::dialogs::keys::harness::Ui;
 
 fn identity(name: &str) -> ScriptIdentity {
     ScriptIdentity::parse(name).expect("identity")
@@ -672,12 +674,96 @@ async fn a_refused_write_keeps_the_choices_and_says_why() {
     );
 }
 
+/// Whether the discard question is on screen.
+fn asks_to_discard(window: &BulkWindow) -> bool {
+    texts(window.view())
+        .iter()
+        .any(|text| text == strings::EDITOR_DISCARD_PROMPT)
+}
+
 #[test]
-fn escape_and_close_end_the_window() {
+fn closing_with_an_unsaved_draft_asks_and_keep_editing_keeps_it() {
+    let store = Arc::new(RecordingStore::default());
+    let never = Change::Set(Some(AskSetting::Never));
+    for message in [Message::Close, Message::Cancel] {
+        let mut window = window_over(two_scripts(), &store);
+        let _ = window.update(Message::Ask(never));
+
+        assert!(!window.update(message.clone()).closed, "{message:?}");
+        assert!(asks_to_discard(&window), "{message:?}");
+        let mut ui = Ui::new(window.view());
+        assert!(matches!(&ui.tap(Named::Escape)[..], [Message::KeepEditing]));
+        drop(ui);
+
+        assert!(!window.update(Message::KeepEditing).closed);
+        assert!(!asks_to_discard(&window));
+        assert_eq!(window.ask, never);
+    }
+}
+
+#[test]
+fn a_value_typed_for_a_script_unticked_since_is_asked_about() {
     let store = Arc::new(RecordingStore::default());
     let mut window = window_over(two_scripts(), &store);
-    assert!(window.update(Message::Cancel).closed);
-    assert!(window.update(Message::Close).closed);
+    select(&mut window, &["a.lua"]);
+    type_depth(&mut window, "5");
+    let _ = window.update(Message::Select(identity("a.lua"), false));
+
+    assert!(!window.update(Message::Close).closed);
+    assert!(asks_to_discard(&window));
+}
+
+#[test]
+fn discard_closes_and_writes_nothing() {
+    let store = Arc::new(RecordingStore::default());
+    let mut window = window_over(two_scripts(), &store);
+    let _ = window.update(Message::Triggers(TriggerAction::Pause));
+    let _ = window.update(Message::Close);
+
+    let update = window.update(Message::Discard);
+
+    assert!(update.closed && !update.settings_saved);
+    assert_eq!(store.writes(), 0);
+}
+
+#[test]
+fn an_unchanged_or_reverted_draft_closes_at_once() {
+    let store = Arc::new(RecordingStore::default());
+    for message in [Message::Close, Message::Cancel] {
+        let mut window = window_over(two_scripts(), &store);
+        select(&mut window, &["a.lua"]);
+        assert!(window.update(message.clone()).closed, "only ticked");
+
+        let _ = window.update(Message::Ask(Change::Set(None)));
+        let _ = window.update(Message::Ask(Change::Leave));
+        type_depth(&mut window, "5");
+        let _ = window.update(Message::LeaveDefault("depth".to_owned()));
+        assert!(window.update(message).closed, "changed back");
+        assert!(!asks_to_discard(&window));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_while_saving_waits_for_the_result() {
+    for fail in [false, true] {
+        let store = Arc::new(RecordingStore {
+            fail,
+            ..RecordingStore::default()
+        });
+        let mut window = window_over(two_scripts(), &store);
+        select(&mut window, &["a.lua"]);
+        let _ = window.update(Message::Ask(Change::Set(Some(AskSetting::Never))));
+        let task = window.update(Message::Apply).task;
+
+        assert!(!window.update(Message::Close).closed, "not answered yet");
+        assert!(!asks_to_discard(&window));
+        let answer = run(task).await.pop().expect("an answer");
+        assert_eq!(window.update(answer).closed, !fail);
+
+        assert_eq!(window.error.is_some(), fail);
+        assert_eq!(window.is_dirty(), fail, "a failed write keeps the choice");
+        assert!(!window.close_after_apply, "the next Apply closes nothing");
+    }
 }
 
 #[test]

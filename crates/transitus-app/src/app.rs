@@ -787,14 +787,15 @@ impl App {
         .count()
     }
 
-    /// How many open properties windows (session, bulk, profile, theme, credential manager) hold
-    /// changes that are not saved.
+    /// How many open properties windows (session, bulk, profile, theme, credential manager, the
+    /// settings of one or several scripts) hold changes that are not saved.
     fn unsaved_editor_count(&self) -> usize {
         self.session_editors.dirty_count()
             + self.bulk_editors.dirty_count()
             + self.profile_editors.dirty_count()
             + self.theme_editors.dirty_count()
             + self.session_lock.manager_dirty_count()
+            + self.script_windows.dirty_count()
     }
 
     /// The main window was asked to close: closes it, or asks first while sessions are active or

@@ -127,7 +127,7 @@ See [Script parameters](cli-reference.md#script-parameters) for the exit codes a
 
 ## Change how a script behaves
 
-A script's **Properties** window keeps your own choices for the script, apart from the script file, so they stay when you edit or update the script. Nothing changes until you choose **Save**. **Reset** goes back to what was saved, and **Close** or Esc drops what you did not save
+A script's **Properties** window keeps your own choices for the script, apart from the script file, so they stay when you edit or update the script. Nothing changes until you choose **Save**. **Reset** goes back to what was saved. Closing the window with unsaved changes, with **Close**, Esc or the window's close button, first asks whether to discard them, and so does closing Transitus
 
 **Behaviors** has two rows. Each has a selector with two lines below it: **Script setting**, what the script declares, and **In use**, what runs use now
 
@@ -178,6 +178,7 @@ A parameter that is not a `secret` can take its default from a field of a [vault
 - A name declared with different types, or as a `secret` in some scripts and not in others, is shown with the reason and cannot be changed here
 - The value is checked against each script's own declaration (its range, choices and pattern). When one script refuses it, **Apply** says which script and changes nothing
 - **Apply** writes every ticked script in one step or none of them, and the table shows the new choices. A script that does not declare a changed parameter is left alone and listed as skipped; one that still keeps a saved choice for a name it no longer declares is listed as left as it is (remove it in that script's **Properties**)
+- Closing the window asks first while something you chose is not applied
 - Only a script's own defaults are changed. Defaults kept for a [session or protocol profile](#defaults-for-one-session-or-protocol-profile) stay as they are, edit them in the session, the profile or the script's **Properties**
 
 ### Bind a secret parameter to a script secret

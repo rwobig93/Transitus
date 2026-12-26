@@ -115,6 +115,98 @@ fn the_bulk_editor_opens_one_window_and_asking_again_only_focuses_it() {
     );
 }
 
+/// Opens the properties of `a.lua` and the window for several scripts, each with an unsaved
+/// change when `changed`.
+fn open_settings_windows(app: &mut App, changed: bool) -> [window::Id; 2] {
+    use script_windows::bulk::Change;
+    use script_windows::properties::WindowChoice;
+    use transitus_core::model::{AskSetting, ScriptIdentity, ScriptResultWindow};
+
+    let _ = with_script_and_run(app);
+    press(
+        app,
+        automation::panel::Message::Properties("a.lua".to_owned()),
+    );
+    press(app, automation::panel::Message::EditSeveral);
+    let properties = script_windows_of(app, WindowRole::ScriptProperties)[0];
+    let bulk = script_windows_of(app, WindowRole::ScriptBulk)[0];
+
+    // The manifest is not read in a test, and nothing can be chosen until it is.
+    let mut details = app
+        .scripts_panel()
+        .and_then(|panel| panel.details("a.lua"))
+        .expect("details");
+    details.caps.pending = false;
+    details.caps.identity = Some(ScriptIdentity::parse("a.lua").expect("identity"));
+    let read = PropertiesWindow::new("a.lua".to_owned(), details);
+    app.script_windows
+        .show(properties, ScriptWindow::Properties(Box::new(read)));
+
+    if changed {
+        let window = WindowChoice::Set(ScriptResultWindow::Auto);
+        let _ = app.update(Message::ScriptWindow(
+            properties,
+            script_windows::Message::Properties(script_windows::properties::Message::ResultWindow(
+                window,
+            )),
+        ));
+        let _ = app.update(Message::ScriptWindow(
+            bulk,
+            script_windows::Message::Bulk(script_windows::bulk::Message::Ask(Change::Set(Some(
+                AskSetting::Never,
+            )))),
+        ));
+    }
+    [properties, bulk]
+}
+
+#[test]
+fn a_script_settings_windows_close_buttons_ask_about_unsaved_changes() {
+    let title_bar_close = |app: &mut App, window| {
+        let close = window_modes::Message::TitleBar(window, title_bar::Message::Close);
+        let _ = app.update(Message::Windows(close));
+    };
+    let os_close = |app: &mut App, window| {
+        let close = session_editor::Message::CloseRequested;
+        let _ = app.update(Message::SessionProperties(window, close));
+    };
+    let ways: [fn(&mut App, window::Id); 2] = [title_bar_close, os_close];
+    for close in ways {
+        for changed in [true, false] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut app = app_in(&dir, LockedFields::default());
+            for window in open_settings_windows(&mut app, changed) {
+                close(&mut app, window);
+                assert_eq!(closing(&app, window), !changed);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_exit_question_counts_script_windows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_in(&dir, LockedFields::default());
+    let [properties, bulk] = open_settings_windows(&mut app, true);
+    assert_eq!(app.unsaved_editor_count(), 2);
+
+    let _ = app.update(Message::Windows(window_modes::Message::TitleBar(
+        app.windows.main_window(),
+        title_bar::Message::Close,
+    )));
+    assert!(app.windows.pending_exit().is_some());
+
+    let discard = script_windows::properties::Message::Discard;
+    let _ = app.update(Message::ScriptWindow(
+        properties,
+        script_windows::Message::Properties(discard),
+    ));
+    close_window(&mut app, properties);
+    assert_eq!(app.unsaved_editor_count(), 1);
+    close_window(&mut app, bulk);
+    assert_eq!(app.unsaved_editor_count(), 0);
+}
+
 #[test]
 fn the_scripts_clock_ticks_only_while_a_run_runs_and_its_time_is_on_screen() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -6,7 +6,7 @@
 //! script without a manifest is a public fingerprint users copy into the grants file.
 //!
 //! The choices are edited in a [`SettingsDraft`] and written to the script settings file only
-//! by Save; Close and Escape drop an unsaved draft.
+//! by Save; Close and Escape ask before they drop an unsaved draft.
 //!
 //! A secret parameter can be bound to a script secret by name. The names come from the vault
 //! while it is unlocked ([`SecretVault`]); a locked vault offers its unlock dialog and is not
@@ -31,13 +31,13 @@ use transitus_core::model::{
 use transitus_script::api::FormFieldType;
 use transitus_script::host::{AskMode, ResultWindow, StalePart};
 
-use super::Update;
 use super::draft::{DefaultInput, ParamDraft, ParamSource, SettingsDraft, SettingsStore};
 use super::param_header::ParamHeader;
 use super::schedule::{ScheduleContext, ScheduleEdit, ScheduleView};
 #[cfg(test)]
 use super::secrets::SecretEntry;
 use super::secrets::{EntryListing, SecretListing, SecretStanding, SecretVault};
+use super::{Update, discard_question};
 use crate::automation::GrantError;
 use crate::automation::caps::{ConsentState, GrantStatus, ParamSummary};
 use crate::automation::panel::{Location, ScriptDetails};
@@ -73,6 +73,8 @@ pub const UNLOCK_ID: &str = "script-properties-unlock";
 pub const ALLOW_POPUP: &str = "script-properties-allow";
 /// The question before the script's risky grants are allowed without running it.
 pub const CONSENT_POPUP: &str = "script-properties-consent";
+/// The question before an unsaved draft is dropped.
+pub const DISCARD_POPUP: &str = "script-properties-discard";
 /// The Review and allow button.
 pub const REVIEW_CONSENT_ID: &str = "script-properties-review-consent";
 /// The Revoke button.
@@ -137,9 +139,14 @@ pub enum Message {
     /// The store answered a Save of this entry.
     Saved(Result<ScriptEntry, String>),
     Reset,
-    /// Escape.
+    /// Escape: answers an open question, else closes like [`Self::Close`].
     Cancel,
+    /// A close button: asks first when the draft is not saved.
     Close,
+    /// The discard question's safe answer.
+    KeepEditing,
+    /// The discard question's Discard button.
+    Discard,
 }
 
 /// A choice of the "Ask for parameters" row.
@@ -231,6 +238,10 @@ pub struct PropertiesWindow {
     saving: bool,
     /// Why the last Save failed.
     save_error: Option<String>,
+    /// The window closes once the Save on its way succeeded.
+    close_after_save: bool,
+    /// The discard question is open.
+    asking_discard: bool,
     /// Where the script secret names come from; without one a name can only be typed.
     vault: Option<Arc<dyn SecretVault>>,
     /// The script secrets as last read; `None` until read.

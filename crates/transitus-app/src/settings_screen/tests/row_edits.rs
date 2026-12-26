@@ -1,4 +1,5 @@
 use super::*;
+use transitus_core::storage::FileLock;
 
 #[test]
 fn the_connect_bar_chord_row_saves_each_value_and_no_policy_locks_it() {
@@ -1215,4 +1216,81 @@ fn renamed_rows_show_their_new_labels() {
     ] {
         assert!(labels.contains(&label), "{label}");
     }
+}
+
+#[test]
+fn a_settings_edit_while_the_lock_is_held_says_so_and_keeps_the_old_value() {
+    let (mut model, dir) = saving_model();
+    model.lock_wait = Duration::ZERO;
+    let host = model.effective().clone();
+    model.update(Message::TooltipDelayEdited("400".to_owned()));
+    let held = FileLock::try_acquire(dir.path()).expect("lock");
+
+    for message in [
+        Message::UpdateChecksToggled(!host.updates_enabled),
+        Message::LogLevelSelected(LogLevel::Trace),
+        Message::TooltipDelaySubmitted,
+    ] {
+        model.save_error = None;
+        model.update(message);
+        assert_eq!(model.save_error.as_deref(), Some(strings::SETTINGS_IN_USE));
+    }
+    drop(held);
+
+    let shown = view_texts(model.view(&ThemeCatalog::builtin()));
+    assert!(
+        shown.iter().any(|text| text == strings::SETTINGS_IN_USE),
+        "{shown:?}"
+    );
+    assert_eq!(model.effective(), &host);
+    assert_eq!(model.tooltip.text, "400", "the draft keeps what was typed");
+    assert!(!settings_file_exists(&dir), "nothing was saved");
+}
+
+#[test]
+fn a_proxy_mode_that_was_not_saved_goes_back_to_custom() {
+    let (mut model, dir) = saving_model();
+    model.lock_wait = Duration::ZERO;
+    settings::open_store(dir.path())
+        .expect("store")
+        .save(&UserSettings {
+            proxy: ProxyMode::Custom(settings::ProxyConfig {
+                kind: ProxyKind::Http,
+                host: "proxy.corp".into(),
+                port: 8080,
+                credential: None,
+                username: None,
+                socks_version: SocksVersion::V5,
+            }),
+            ..UserSettings::default()
+        })
+        .expect("save");
+    model.update(Message::Reload);
+    assert!(model.proxy.is_custom());
+    let held = FileLock::try_acquire(dir.path()).expect("lock");
+
+    model.update(Message::ProxyModeSelected(ProxyModeChoice::System));
+
+    assert_eq!(model.save_error.as_deref(), Some(strings::SETTINGS_IN_USE));
+    assert!(model.proxy.is_custom());
+    drop(held);
+    model.update(Message::ProxyModeSelected(ProxyModeChoice::System));
+    assert!(!model.proxy.is_custom());
+    assert_eq!(model.effective().proxy, ProxyMode::System);
+}
+
+#[test]
+fn the_next_edit_after_the_lock_is_free_saves_and_clears_the_error() {
+    let (mut model, dir) = saving_model();
+    model.lock_wait = Duration::ZERO;
+    let held = FileLock::try_acquire(dir.path()).expect("lock");
+    model.update(Message::LogLevelSelected(LogLevel::Trace));
+    assert!(model.save_error.is_some());
+    drop(held);
+
+    model.update(Message::LogLevelSelected(LogLevel::Trace));
+
+    assert_eq!(model.save_error, None);
+    assert_eq!(model.effective().log_level, LogLevel::Trace);
+    assert!(settings_file_exists(&dir));
 }

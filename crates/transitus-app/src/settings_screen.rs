@@ -39,7 +39,7 @@ pub use self::sections::*;
 pub use self::update_info::*;
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
 use iced::advanced::widget::{Id, Operation};
@@ -60,7 +60,7 @@ use transitus_core::settings::{
     ResultWindowSetting, SettingsError, ThemeChoice, Tightened, TimeWindow, TitleBarStyle,
     UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
-use transitus_core::storage::Loaded;
+use transitus_core::storage::{Loaded, LockError, StoreError};
 use transitus_proto::restriction::{RestrictedSetting, Restriction};
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
 use transitus_term::osc::Hyperlink;
@@ -98,6 +98,10 @@ use crate::widgets::section_card::SectionCard;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 use crate::widgets::tab_strip::{TAB_GAP, TAB_PADDING};
 use crate::widgets::ui::ButtonKind;
+
+/// A change is saved on the UI thread, so a lock held by another program freezes the window for
+/// at most this long. The lock is normally held for milliseconds.
+const SAVE_LOCK_WAIT: Duration = Duration::from_millis(500);
 
 /// The install window offered when the user first picks Automatic: 02:00 to 04:00.
 const DEFAULT_INSTALL_WINDOW: TimeWindow = TimeWindow {
@@ -394,7 +398,10 @@ pub struct SettingsModel {
     /// Set when the settings could not be loaded; every field is then read-only, so a save
     /// cannot overwrite a file that was only unreadable.
     load_error: Option<String>,
+    /// Why the last change was not saved, as shown.
     save_error: Option<String>,
+    /// How long a save waits for another program that writes the settings.
+    lock_wait: Duration,
     pkcs11_draft: String,
     /// Why the submitted PKCS#11 module path was not saved, until the draft changes.
     pkcs11_invalid: Option<&'static str>,
@@ -532,6 +539,7 @@ impl SettingsModel {
             policy_issues,
             load_error: None,
             save_error: None,
+            lock_wait: SAVE_LOCK_WAIT,
             pkcs11_draft,
             pkcs11_invalid: None,
             script_library_draft,
@@ -705,10 +713,7 @@ impl SettingsModel {
     pub fn forget_custom_theme(&mut self, id: &str) {
         match self.persist(&Edit::ForgetCustomTheme(id.to_owned())) {
             Ok(()) => self.save_error = None,
-            Err(err) => {
-                tracing::error!(error = %err, "settings could not be saved");
-                self.save_error = Some(err.to_string());
-            }
+            Err(err) => self.save_failed(&err),
         }
     }
 

@@ -599,18 +599,34 @@ impl SettingsModel {
                 }
             }
             Err(err) => {
-                tracing::error!(error = %err, "settings could not be saved");
-                self.save_error = Some(err.to_string());
+                if edit == Edit::Proxy(ProxyMode::System) {
+                    // The mode list left Custom when System was picked.
+                    self.proxy.set_custom(true);
+                }
+                self.save_failed(&err);
             }
         }
     }
 
+    /// Logs why a change was not saved and keeps it for the screen.
+    pub(super) fn save_failed(&mut self, err: &SettingsError) {
+        tracing::error!(error = %err, "settings could not be saved");
+        self.save_error = Some(match err {
+            SettingsError::Store(StoreError::Lock(LockError::TimedOut(..))) => {
+                strings::SETTINGS_IN_USE.to_owned()
+            }
+            _ => strings::settings_save_failed(&err.to_string()),
+        });
+    }
+
     pub(super) fn persist(&mut self, edit: &Edit) -> Result<(), SettingsError> {
-        settings::open_store(&self.config_dir)?.update::<(), SettingsError, _>(|current| {
-            let mut user = current.map(Loaded::into_value).unwrap_or_default();
-            edit.apply_to(&mut user);
-            Ok((user, ()))
-        })?;
+        settings::open_store(&self.config_dir)?
+            .with_lock_timeout(self.lock_wait)
+            .update::<(), SettingsError, _>(|current| {
+                let mut user = current.map(Loaded::into_value).unwrap_or_default();
+                edit.apply_to(&mut user);
+                Ok((user, ()))
+            })?;
         self.reload()
     }
 

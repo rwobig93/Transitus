@@ -259,23 +259,8 @@ fn load_with_fallback<T: Versioned>(
     }
 }
 
-/// Backs up the current file (if any), then atomically writes `value` in
-/// its place, holding `lock_dir`'s advisory lock for the duration.
-fn save_with_lock<T: Versioned>(
-    path: &Path,
-    lock_dir: &Path,
-    rotator: &BackupRotator,
-    display_name: &str,
-    migrator: &Migrator<T>,
-    value: &T,
-    replaces_newer: bool,
-) -> Result<(), StoreError> {
-    let _lock = FileLock::acquire_timeout(lock_dir, DEFAULT_LOCK_TIMEOUT)?;
-    write_locked(path, rotator, display_name, migrator, value, replaces_newer)
-}
-
-/// The backup-then-atomic-write step; the caller must already hold the
-/// store's lock ([`FileLock`] is not re-entrant). Unless `replaces_newer`,
+/// Backs up the current file (if any), then atomically writes `value` in its place. The caller
+/// must already hold the store's lock ([`FileLock`] is not re-entrant). Unless `replaces_newer`,
 /// nothing is written where loading reports a newer version, so that neither
 /// the file nor the backup holding that version is lost.
 fn write_locked<T: Versioned>(
@@ -374,9 +359,9 @@ impl<T: StoredEntity> TypedStore<T> {
 
     pub fn save(&self, value: &T) -> Result<(), StoreError> {
         let id = value.id();
-        save_with_lock(
+        let _lock = FileLock::acquire_timeout(&self.dir, DEFAULT_LOCK_TIMEOUT)?;
+        write_locked(
             &self.entity_path(id),
-            &self.dir,
             &self.rotator,
             &Self::file_stem(id),
             &self.migrator,
@@ -447,6 +432,7 @@ pub struct SingletonStore<T: Versioned> {
     rotator: BackupRotator,
     migrator: Migrator<T>,
     replaces_newer: bool,
+    lock_timeout: Duration,
 }
 
 impl<T: Versioned> SingletonStore<T> {
@@ -463,6 +449,7 @@ impl<T: Versioned> SingletonStore<T> {
             rotator: BackupRotator::new(backup_dir, max_backups),
             migrator: Migrator::new(),
             replaces_newer: false,
+            lock_timeout: DEFAULT_LOCK_TIMEOUT,
         })
     }
 
@@ -481,6 +468,13 @@ impl<T: Versioned> SingletonStore<T> {
         self
     }
 
+    /// How long a write waits for another writer's lock (10 s unless changed).
+    #[must_use]
+    pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.lock_timeout = timeout;
+        self
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -490,9 +484,9 @@ impl<T: Versioned> SingletonStore<T> {
     }
 
     pub fn save(&self, value: &T) -> Result<(), StoreError> {
-        save_with_lock(
+        let _lock = FileLock::acquire_timeout(self.lock_dir(), self.lock_timeout)?;
+        write_locked(
             &self.path,
-            self.lock_dir(),
             &self.rotator,
             &self.name,
             &self.migrator,
@@ -515,7 +509,7 @@ impl<T: Versioned> SingletonStore<T> {
         F: FnOnce(Option<Loaded<T>>) -> Result<(T, R), E>,
         E: From<StoreError> + From<LoadError>,
     {
-        let _lock = FileLock::acquire_timeout(self.lock_dir(), DEFAULT_LOCK_TIMEOUT)
+        let _lock = FileLock::acquire_timeout(self.lock_dir(), self.lock_timeout)
             .map_err(StoreError::from)?;
         let current = match self.load() {
             Ok(loaded) => Some(loaded),
@@ -840,6 +834,39 @@ name = \"x\"
     }
 
     #[test]
+    fn a_store_with_a_short_lock_wait_gives_up_without_writing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SingletonStore::<Folder>::open(dir.path(), "folder.toml", 5)
+            .expect("open")
+            .with_lock_timeout(Duration::ZERO);
+        let folder = sample_folder();
+        store.save(&folder).expect("save");
+        let before = fs::read(store.path()).expect("read");
+        let changed = Folder {
+            name: "changed".into(),
+            ..folder.clone()
+        };
+
+        let held = FileLock::try_acquire(dir.path()).expect("lock");
+        let update = store.update::<(), UpdateTestError, _>(|_| Ok((changed.clone(), ())));
+        assert!(matches!(
+            update,
+            Err(UpdateTestError::Store(StoreError::Lock(
+                LockError::TimedOut(..)
+            )))
+        ));
+        assert!(matches!(
+            store.save(&changed),
+            Err(StoreError::Lock(LockError::TimedOut(..)))
+        ));
+        assert_eq!(fs::read(store.path()).expect("read"), before);
+
+        drop(held);
+        store.save(&changed).expect("free again");
+        assert_eq!(store.load().expect("load").into_value(), changed);
+    }
+
+    #[test]
     fn singleton_store_round_trips_and_reports_not_found_before_first_save() {
         #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
         struct Settings {
@@ -963,6 +990,7 @@ name = \"x\"
             rotator: BackupRotator::new(PathBuf::from(".backups"), 0),
             migrator: Migrator::new(),
             replaces_newer: false,
+            lock_timeout: DEFAULT_LOCK_TIMEOUT,
         };
 
         assert_eq!(store("a.toml").lock_dir(), Path::new("."));

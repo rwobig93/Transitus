@@ -312,6 +312,7 @@ An administrator can fix settings for every user: in the registry key `HKLM\Soft
 | --- | --- | --- |
 | "Settings could not be loaded, so editing is disabled: ..." | `settings.toml` is unreadable, or a newer version of Transitus wrote it | Update Transitus for a newer file, otherwise fix or remove it; an earlier copy is in `.backups` |
 | "The change was not saved: ..." | The config folder is not writable | Check permissions |
+| "The settings are in use by another program and were not saved. Try again" | Another program, such as a command line import, is writing the settings | Make the change again. If the message stays, close other running copies of Transitus |
 | "Theme file ... was not loaded: ..." | The custom theme is invalid | Fix the field the message names |
 | A setting shows **Locked** | An administrator manages it | Ask your administrator |
 | The window goes blank or see-through after a graphics driver update | The graphics device was reset; Transitus rebuilds its display within a few seconds and shows a notice | Wait a few seconds. If it stays blank, Transitus restarts by itself and reopens your tabs. If it asks whether to restart, choose Yes |

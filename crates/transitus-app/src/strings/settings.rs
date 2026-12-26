@@ -253,6 +253,9 @@ pub fn settings_save_failed(reason: &str) -> String {
     format!("The change was not saved: {reason}")
 }
 
+pub const SETTINGS_IN_USE: &str =
+    "The settings are in use by another program and were not saved. Try again";
+
 pub fn policy_issue(issue: &PolicyIssue) -> String {
     format!(
         "{} = {} (from {}): {}",

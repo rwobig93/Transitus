@@ -11,7 +11,7 @@ impl SettingsModel {
             errors = errors.push(text(strings::settings_load_failed(reason)).style(text::danger));
         }
         if let Some(reason) = &self.save_error {
-            errors = errors.push(text(strings::settings_save_failed(reason)).style(text::danger));
+            errors = errors.push(text(reason).style(text::danger));
         }
         if let Some(reason) = &self.open_error {
             errors = errors.push(text(strings::folder_open_failed(reason)).style(text::danger));

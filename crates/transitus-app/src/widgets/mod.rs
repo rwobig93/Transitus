@@ -27,6 +27,11 @@ pub mod key_select;
 pub mod key_value_rows;
 pub mod keyed_rows;
 pub mod list_editor;
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, reason = "no window uses it yet")
+)]
+pub mod markdown;
 pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;

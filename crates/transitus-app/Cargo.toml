@@ -108,6 +108,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
 # `image-without-codecs`: the app icon in the custom title bar, from pixels decoded with `png`.
 iced = { version = "0.14.0", features = ["advanced", "image-without-codecs", "tokio"] }
+# Markdown parser of `widgets::markdown` (MIT): the parser only, no HTML writer or command line.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 # PNG decode of the window icon (windows.rs); same version transitus-rfb uses.
 png = "0.18.1"
 # tabs.run_command: the shell-mode prompt and secret question regexes ShellCapture takes; same

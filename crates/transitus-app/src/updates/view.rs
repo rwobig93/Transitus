@@ -41,6 +41,7 @@ use transitus_update::{
 use super::Message;
 use crate::os_motion::SystemMotion;
 use crate::strings;
+use crate::widgets::markdown::CleanText;
 use crate::widgets::ui::{Pill, PillKind};
 
 /// Id of the indicator button, so closing a dialog can give it focus back.
@@ -225,52 +226,13 @@ pub fn percent(done: u64, total: u64) -> Option<u8> {
     Some(u8::try_from(percent).unwrap_or(100))
 }
 
-/// Text from outside, made safe to draw as it is: line breaks kept, tabs widened, every other
-/// control character and every character that reorders text (bidirectional controls) dropped,
-/// and cut to the size the release engine allows.
+/// Release notes as plain text ([`CleanText`]), cut to the size the release engine allows.
 pub struct PlainText;
 
 impl PlainText {
-    /// Spaces a tab becomes.
-    const TAB: &'static str = "    ";
-
     /// `raw` as plain text, at most [`MAX_RELEASE_NOTES_BYTES`] bytes.
     pub fn clean(raw: &str) -> String {
-        let mut out = String::with_capacity(raw.len().min(MAX_RELEASE_NOTES_BYTES));
-        let mut chars = raw.chars().peekable();
-        while let Some(c) = chars.next() {
-            let piece = match c {
-                '\r' if chars.peek() == Some(&'\n') => continue,
-                '\r' | '\n' => "\n",
-                '\t' => Self::TAB,
-                c if c.is_control() || Self::reorders(c) => continue,
-                _ => {
-                    if out.len() + c.len_utf8() > MAX_RELEASE_NOTES_BYTES {
-                        break;
-                    }
-                    out.push(c);
-                    continue;
-                }
-            };
-            if out.len() + piece.len() > MAX_RELEASE_NOTES_BYTES {
-                break;
-            }
-            out.push_str(piece);
-        }
-        out.trim().to_owned()
-    }
-
-    /// Characters that change how the text around them is ordered or joined.
-    fn reorders(c: char) -> bool {
-        matches!(
-            c,
-            '\u{061c}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{feff}'
-        )
+        CleanText::clean(raw, MAX_RELEASE_NOTES_BYTES)
     }
 }
 

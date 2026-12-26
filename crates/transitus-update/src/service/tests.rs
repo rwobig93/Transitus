@@ -690,13 +690,14 @@ fn a_manual_check_reports_up_to_date_and_persists_the_check() {
     let statuses = events.until(|status| *status == UpdateStatus::UpToDate);
     assert_eq!(shape(&statuses), ["Checking", "UpToDate"]);
     let last = service.last_check().expect("a last check");
-    assert_eq!(last.result, Some(CheckSummary::UpToDate));
+    // The server names the release but offers no manifest to verify it with.
+    assert_eq!(last.result, Some(CheckSummary::UpToDateUnverified));
     assert_eq!(last.at, checked_at);
     service.shutdown();
 
     // Shutdown waits for the worker only for a bounded time; wait for the file itself.
     eventually("the check to be saved", || {
-        fx.state().last_result == Some(CheckSummary::UpToDate)
+        fx.state().last_result == Some(CheckSummary::UpToDateUnverified)
     });
     let state = fx.state();
     let saved = state.last_check_at.expect("saved check time");

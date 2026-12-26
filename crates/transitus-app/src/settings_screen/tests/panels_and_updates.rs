@@ -1250,6 +1250,10 @@ fn the_last_check_row_shows_when_and_what_it_found() {
             "up to date, but the newest signed release is more than 12 months old",
         ),
         (
+            Some(CheckSummary::UpToDateUnverified),
+            "up to date, but the release signature could not be checked",
+        ),
+        (
             Some(CheckSummary::Available {
                 version: semver::Version::new(1, 3, 0),
             }),

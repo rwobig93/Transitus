@@ -46,7 +46,7 @@ A check that fails in the background stays quiet until the third one in a row. A
 
 ## Check for an update yourself
 
-While Transitus is up to date, click the application name at the left end of the title bar to check at once. Its tip reads `Transitus <version> - click to check for updates`. The click needs the pointer, and pressing and dragging the name still moves the window. The result is recorded under **Last check** in [Settings](settings.md#updates); a new version shows the usual notice, and the name starts to glow. **Check now** in Settings runs the same check
+While Transitus is up to date, click the application name at the left end of the title bar to check at once. Its tip reads `Transitus <version> - click to check for updates`. The click needs the pointer, and pressing and dragging the name still moves the window. The result is recorded under **Last check** in [Settings](settings.md#updates). When it says that Transitus is up to date but the release signature could not be checked, the server did not deliver the signed data of its newest release, so check again later. A new version shows the usual notice, and the name starts to glow. **Check now** in Settings runs the same check
 
 To spare the update server, a manual check cannot start within 30 seconds of the start of the previous one, whichever of the two you used. A click in that time does nothing, and **Check now** in Settings is disabled with the note **Checked a moment ago - try again shortly**. With the system title bar the name is not a button while no update waits, so use **Check now**
 

@@ -111,6 +111,9 @@ pub fn update_check_summary(summary: &transitus_update::CheckSummary) -> String 
         CheckSummary::UpToDateStale => {
             "up to date, but the newest signed release is more than 12 months old".to_owned()
         }
+        CheckSummary::UpToDateUnverified => {
+            "up to date, but the release signature could not be checked".to_owned()
+        }
         CheckSummary::Available { version } => format!("version {version} is available"),
         CheckSummary::NoRelease => "no release published yet".to_owned(),
         CheckSummary::Failed { error } => format!(

@@ -74,6 +74,9 @@ pub enum CheckSummary {
     UpToDate,
     /// Up to date, but the newest signed release is older than [`STALE_RELEASE_AFTER`].
     UpToDateStale,
+    /// The newest release is not newer, but no signed manifest showed how old it is: a server
+    /// that withholds the signature may hide that it stopped publishing.
+    UpToDateUnverified,
     Available {
         version: Version,
     },
@@ -156,12 +159,17 @@ impl CheckSummary {
     /// ran).
     pub fn of(result: &UpdateCheckResult, now: SystemTime) -> Option<Self> {
         Some(match result {
-            UpdateCheckResult::UpToDate { signed_at, .. } => {
+            UpdateCheckResult::UpToDate {
+                signed_at: None, ..
+            } => Self::UpToDateUnverified,
+            UpdateCheckResult::UpToDate {
+                signed_at: Some(signed),
+                ..
+            } => {
                 // A signing time in the future (a skewed clock) is not stale.
-                let stale = signed_at.is_some_and(|signed| {
-                    now.duration_since(signed)
-                        .is_ok_and(|age| age > STALE_RELEASE_AFTER)
-                });
+                let stale = now
+                    .duration_since(*signed)
+                    .is_ok_and(|age| age > STALE_RELEASE_AFTER);
                 if stale {
                     Self::UpToDateStale
                 } else {
@@ -361,6 +369,7 @@ impl StateFile {
             None => (None, None, None),
             Some(CheckSummary::UpToDate) => (Some("up_to_date"), None, None),
             Some(CheckSummary::UpToDateStale) => (Some("up_to_date_stale"), None, None),
+            Some(CheckSummary::UpToDateUnverified) => (Some("up_to_date_unverified"), None, None),
             Some(CheckSummary::NoRelease) => (Some("no_release"), None, None),
             Some(CheckSummary::Available { version }) => {
                 (Some("available"), Some(version.to_string()), None)
@@ -401,6 +410,7 @@ impl StateFile {
             None => None,
             Some("up_to_date") => Some(CheckSummary::UpToDate),
             Some("up_to_date_stale") => Some(CheckSummary::UpToDateStale),
+            Some("up_to_date_unverified") => Some(CheckSummary::UpToDateUnverified),
             Some("no_release") => Some(CheckSummary::NoRelease),
             Some("available") => stable(self.last_result_version.as_deref(), "last_result_version")
                 .map(|version| CheckSummary::Available { version }),
@@ -580,15 +590,36 @@ mod tests {
             Some(CheckSummary::UpToDateStale)
         );
         assert_eq!(
-            summary(None),
-            Some(CheckSummary::UpToDate),
-            "unknown is not stale"
-        );
-        assert_eq!(
             summary(Some(at(1_900_000_000))),
             Some(CheckSummary::UpToDate),
             "a signing time after now is not stale"
         );
+    }
+
+    #[test]
+    fn an_up_to_date_result_without_a_signing_time_is_unverified() {
+        let result = UpdateCheckResult::UpToDate {
+            latest: v("1.2.0"),
+            signed_at: None,
+        };
+        assert_eq!(
+            CheckSummary::of(&result, at(1_800_000_000)),
+            Some(CheckSummary::UpToDateUnverified)
+        );
+    }
+
+    #[test]
+    fn the_unverified_word_round_trips_through_the_state_file() {
+        let (_temp, store) = store();
+        let state = UpdateState {
+            last_result: Some(CheckSummary::UpToDateUnverified),
+            ..UpdateState::default()
+        };
+        store.save(&state).expect("save");
+        assert_eq!(store.load(), state);
+        let text = fs::read_to_string(store.path()).expect("read");
+        assert!(text.contains("\"up_to_date_unverified\""), "{text}");
+        assert!(text.contains("schema_version = 1"), "{text}");
     }
 
     #[test]

@@ -32,7 +32,7 @@ use super::protocol_units::ProtocolUnits;
 use super::script_params::ScriptParams;
 use super::search::{self, Hits};
 use super::ssh_smartcard::{KeyLister, KeyListing};
-use super::state::EditorState;
+use super::state::{EditorState, Tab};
 use super::store::{EditorContext, EditorError};
 use super::{
     EditorIds, Message, ReaderSource, cleartext_question_in, editor_counts, editor_tab, sectioned,
@@ -220,12 +220,16 @@ impl ProfileForm {
     pub fn view(&self) -> Element<'_, Message> {
         let state = &self.state;
         let counts = editor_counts(state, &self.ids, false);
+        let errors = state.form().validate(state.context());
+        let marks: Vec<Tab> = errors
+            .iter()
+            .map(|error| Tab::of_field(error.field, state.form().kind()))
+            .collect();
         let tabs = tab_strip(
-            search::tab_items(state.tabs(), counts.as_ref()),
+            search::tab_items(state.tabs(), counts.as_ref(), &marks),
             state.tab(),
             Message::Tab,
         );
-        let errors = state.form().validate(state.context());
         let hits = Hits::of(state.search());
         let fields = sectioned(
             FieldView::new(state.form(), &errors).searching(hits.as_ref()),

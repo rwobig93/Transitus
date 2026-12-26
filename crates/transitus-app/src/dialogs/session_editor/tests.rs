@@ -1843,3 +1843,40 @@ fn only_a_prefilled_editor_warns_about_a_saved_session_to_the_same_place() {
     }
     assert!(ready(&editors, blank).expect("ready").duplicate().is_none());
 }
+
+#[test]
+fn a_blocked_save_marks_each_tab_with_its_error_count() {
+    let lab = folder("Lab", None);
+    let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+    let mut editor = SessionEditor::default();
+    editor.set_data_dir(dir.path());
+    let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default(), None);
+    loaded(&mut editor, &store, None);
+
+    let _ = editor.update(Message::Save);
+
+    let shown = texts(editor.view(false));
+    assert!(
+        shown.contains(&"General (2 errors)".to_owned()),
+        "{shown:?}"
+    );
+    assert!(shown.contains(&"SSH".to_owned()), "{shown:?}");
+}
+
+#[test]
+fn no_tab_is_marked_before_the_first_save() {
+    let lab = folder("Lab", None);
+    let (_dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+    let mut editor = SessionEditor::default();
+    let _load = editor.open_new(Some(lab.id), Vec::new(), FieldPolicy::default(), None);
+    loaded(&mut editor, &store, None);
+
+    let shown = texts(editor.view(false));
+
+    assert!(shown.contains(&"General".to_owned()), "{shown:?}");
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text.contains("error)") || text.contains("errors)"))
+    );
+}

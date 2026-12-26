@@ -448,14 +448,18 @@ fn read(
 /// bottom, the notes, errors and buttons (or the discard question).
 fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message> {
     let counts = bulk_counts(state, ids);
+    let errors = state.errors();
+    let marks: Vec<Tab> = errors
+        .iter()
+        .map(|error| state.tab_of(error.field))
+        .collect();
     let tabs = tab_strip(
-        search::tab_items(state.tabs(), counts.as_ref()),
+        search::tab_items(state.tabs(), counts.as_ref(), &marks),
         state.tab(),
         Message::Tab,
     )
     .selected_id(ids.tab.clone());
 
-    let errors = state.errors();
     let hits = Hits::of(state.search());
     let fields = sectioned(
         FieldView::new(state.scratch(), &errors)

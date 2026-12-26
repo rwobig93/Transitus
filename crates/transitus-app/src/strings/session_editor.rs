@@ -969,6 +969,10 @@ pub fn editor_tab_with_matches(label: &str, matches: usize) -> String {
     format!("{label} ({matches})")
 }
 
+pub fn editor_tab_with_errors(label: &str, errors: usize) -> String {
+    format!("{label} ({})", count_noun(errors, "error"))
+}
+
 /// The line under a row whose value is not set here.
 pub fn editor_inherited_caption(
     value: &str,

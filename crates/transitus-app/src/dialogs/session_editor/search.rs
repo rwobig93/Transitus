@@ -110,8 +110,9 @@ impl TabCounts {
     }
 }
 
-/// The tab strip entries for `tabs`, each labelled with its match count while there is a query.
-pub fn tab_items(tabs: Vec<Tab>, counts: Option<&TabCounts>) -> Vec<(Tab, String)> {
+/// The tab strip entries for `tabs`, each labelled with its match count while there is a query
+/// and with its error count while it has errors; `errors` names the tab of each error.
+pub fn tab_items(tabs: Vec<Tab>, counts: Option<&TabCounts>, errors: &[Tab]) -> Vec<(Tab, String)> {
     tabs.into_iter()
         .map(|tab| {
             let label = match tab {
@@ -122,6 +123,10 @@ pub fn tab_items(tabs: Vec<Tab>, counts: Option<&TabCounts>) -> Vec<(Tab, String
             let label = match counts {
                 Some(counts) => strings::editor_tab_with_matches(label, counts.of(tab)),
                 None => label.to_owned(),
+            };
+            let label = match errors.iter().filter(|of| **of == tab).count() {
+                0 => label,
+                count => strings::editor_tab_with_errors(&label, count),
             };
             (tab, label)
         })
@@ -305,7 +310,7 @@ mod tests {
     #[test]
     fn tab_labels_carry_their_count_only_while_searching() {
         let tabs = vec![Tab::General, Tab::Tags];
-        let plain = tab_items(tabs.clone(), None);
+        let plain = tab_items(tabs.clone(), None, &[]);
         assert_eq!(plain[0].1, strings::EDITOR_TAB_GENERAL);
 
         let counts = TabCounts::scan(&tabs, &filter("a"), |tab, hits| {
@@ -314,7 +319,7 @@ mod tests {
             }
         })
         .expect("active");
-        let counted = tab_items(tabs, Some(&counts));
+        let counted = tab_items(tabs, Some(&counts), &[]);
         assert_eq!(counted[0].1, "General (1)");
         assert_eq!(counted[1].1, "Tags (0)");
     }

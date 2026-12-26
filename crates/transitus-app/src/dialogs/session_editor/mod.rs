@@ -1164,13 +1164,17 @@ fn ready_view<'a>(
     live_tabs: bool,
 ) -> Element<'a, Message> {
     let counts = editor_counts(state, ids, true);
+    let errors = state.errors();
+    let marks: Vec<Tab> = errors
+        .iter()
+        .map(|error| Tab::of_field(error.field, state.form().kind()))
+        .collect();
     let tabs = tab_strip(
-        search::tab_items(state.tabs(), counts.as_ref()),
+        search::tab_items(state.tabs(), counts.as_ref(), &marks),
         state.tab(),
         Message::Tab,
     );
 
-    let errors = state.errors();
     let hits = Hits::of(state.search());
     let fields = sectioned(
         FieldView::new(state.form(), &errors).searching(hits.as_ref()),

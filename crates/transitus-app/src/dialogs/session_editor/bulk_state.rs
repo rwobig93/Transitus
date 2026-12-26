@@ -212,6 +212,15 @@ impl BulkState {
         self.chrome.save_error = Some(strings::editor_error(error));
     }
 
+    /// The tab that draws `field` for this selection.
+    pub fn tab_of(&self, field: FieldId) -> Tab {
+        match self.form.kinds() {
+            [kind] => Tab::of_field(field, *kind),
+            _ if field == FieldId::Tags => Tab::Tags,
+            _ => Tab::General,
+        }
+    }
+
     /// Keeps `problems` to show and reveals the fields they are about.
     fn block(&mut self, problems: Vec<BulkProblem>) -> SaveOutcome {
         let errors: Vec<FormError> = problems.iter().map(|problem| problem.error).collect();
@@ -223,11 +232,7 @@ impl BulkState {
     /// Shows the tab of the first of `errors` and opens every section that holds one.
     fn reveal_errors(&mut self, errors: &[FormError]) {
         if let Some(first) = errors.first() {
-            self.chrome.tab = match self.form.kinds() {
-                [kind] => Tab::of_field(first.field, *kind),
-                _ if first.field == FieldId::Tags => Tab::Tags,
-                _ => Tab::General,
-            };
+            self.chrome.tab = self.tab_of(first.field);
         }
         for error in errors {
             if let Some(section) = SectionId::of_field(error.field) {

@@ -1508,3 +1508,24 @@ fn every_settable_field_appears_in_the_summary() {
         }
     }
 }
+
+#[test]
+fn a_mixed_selection_marks_general_for_a_protocol_error() {
+    let lab = folder("Lab", None);
+    let ssh = of_kind(ProtocolKind::Ssh, "a", &lab);
+    let ftp = of_kind(ProtocolKind::Ftp, "b", &lab);
+    let (_dir, mut editors, window) = opened(std::slice::from_ref(&lab), &[ssh, ftp]);
+
+    send(
+        &mut editors,
+        window,
+        vec![
+            Message::Edit(Edit::Host("bad host".to_owned())),
+            Message::Save,
+        ],
+    );
+
+    assert_eq!(state(&editors, window).tab_of(FieldId::Port), Tab::General);
+    let shown = texts(editors.view(window));
+    assert!(shown.contains(&"General (1 error)".to_owned()), "{shown:?}");
+}

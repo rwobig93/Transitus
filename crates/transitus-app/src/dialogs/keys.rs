@@ -26,9 +26,6 @@
 //! - **PageUp, PageDown, Home and End** send the dialog's *scroll* message when it names one
 //!   ([`ModalKeys::scroll`]) and nothing in the dialog took the key.
 //!
-//! - **PageUp, PageDown, Home and End** send the dialog's *scroll* message when it names one
-//!   ([`ModalKeys::scroll`]) and nothing in the dialog took the key.
-//!
 //! # Fresh state per dialog
 //!
 //! iced keeps widget state by position in the tree, so a button focused in one dialog would be

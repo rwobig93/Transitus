@@ -67,7 +67,7 @@ use iced::widget::{center, container, opaque, stack};
 use iced::{Color, Element, Length, Task, Theme};
 
 pub use focus::{FocusKeys, FocusMove, KeyboardOwner};
-pub use keys::ModalKeys;
+pub use keys::{ModalKeys, ScrollKey};
 
 /// How dark the backdrop behind a modal dialog is.
 const BACKDROP_ALPHA: f32 = 0.55;

@@ -45,15 +45,19 @@
 //! (Close, or Cancel on a confirmation), focus starts on the safe button (Close, Later, Cancel,
 //! never one that installs), Enter with nothing focused runs the default (Install now on the
 //! details of an installable update, Restart now when no session is open) and a focused button is
-//! pressed by Enter on release. Tab moves between the buttons inside the window.
+//! pressed by Enter on release. Tab moves between the buttons inside the window, the changelog's
+//! link buttons before the footer, and scrolls a focused link into view. PageUp, PageDown, Home
+//! and End scroll the changelog.
 //!
 //! # Security
 //!
 //! The window only asks the service to act; verification and policy are the service's. Release
-//! notes are drawn as plain text ([`PlainText`]); the one clickable thing is the release page,
-//! opened only when it is https on the release origin (`opener::release_page`).
+//! notes are untrusted even when signed: the Markdown ones are drawn by the restricted renderer
+//! ([`MarkdownView`]), the others as plain text ([`PlainText`]). The only links are release pages
+//! of the project (`opener::is_release_link`), checked again when pressed.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use iced::advanced::widget::Id;
@@ -61,7 +65,8 @@ use iced::widget::{column, container, progress_bar, row, space, text};
 use iced::{Element, Font, Length, Padding, Task};
 use transitus_update::install::{MsiInstallResult, MsiScope};
 use transitus_update::{
-    CommandOutcome, DeferredUntil, InstallKind, Refusal, UpdateFailure, UpdateInfo, UpdateStatus,
+    CommandOutcome, DeferredUntil, InstallKind, MAX_RELEASE_NOTES_BYTES, Refusal, UpdateFailure,
+    UpdateInfo, UpdateStatus,
 };
 
 use super::control::UpdateControl;
@@ -71,6 +76,7 @@ use crate::dialogs::{FocusRestore, ModalKeys};
 use crate::opener::{self, Opener, SystemOpener};
 use crate::strings;
 use crate::style;
+use crate::widgets::markdown::{MarkdownDoc, MarkdownView};
 use crate::widgets::section_card::SectionCard;
 use crate::widgets::ui::{ButtonKind, WindowHeader};
 
@@ -96,6 +102,8 @@ mod ids {
     pub const BACK: &str = "update-back";
     pub const CHECK: &str = "update-check-now";
     pub const NOTES_RELEASE: &str = "update-notes-release-page";
+    /// The scroll area of the changelog.
+    pub const NOTES_SCROLL: &str = "update-notes-scroll";
     /// The container of the button row.
     pub const BUTTONS: &str = "update-buttons";
 }
@@ -130,6 +138,8 @@ pub struct UpdateUi {
     /// The last offered update, for the release page and "Skip this version" after the status
     /// has moved on to a failure.
     offer: Option<Box<UpdateInfo>>,
+    /// The Markdown notes of the offer, parsed when it changes rather than on each view.
+    markdown: Option<Arc<MarkdownDoc>>,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
     opener: Box<dyn Opener>,
@@ -143,6 +153,7 @@ impl Default for UpdateUi {
             feedback: None,
             rejected_retried: false,
             offer: None,
+            markdown: None,
             restore: FocusRestore::default(),
             opener: Box::new(SystemOpener),
         }
@@ -157,6 +168,14 @@ impl UpdateUi {
         self.feedback = None;
         match status {
             UpdateStatus::Available { info, .. } => {
+                let notes = info.release_notes_markdown.as_deref();
+                let parsed = self
+                    .offer
+                    .as_ref()
+                    .and_then(|offer| offer.release_notes_markdown.as_deref());
+                if notes != parsed {
+                    self.markdown = notes.and_then(Notes::markdown);
+                }
                 self.offer = Some(info.clone());
                 self.rejected_retried = false;
             }
@@ -284,6 +303,32 @@ impl Section {
     }
 }
 
+/// What the changelog shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notes {
+    Markdown(Arc<MarkdownDoc>),
+    /// Plain text, drawn as it is.
+    Plain(String),
+}
+
+impl Notes {
+    /// `source` as a Markdown document the window can show.
+    fn markdown(source: &str) -> Option<Arc<MarkdownDoc>> {
+        MarkdownDoc::parse(source, MAX_RELEASE_NOTES_BYTES, opener::is_release_link).map(Arc::new)
+    }
+
+    /// The notes of a release: its Markdown when that can be shown, else its cleaned plain text.
+    /// Markdown is never guessed in the plain text. `None` when neither has anything to show.
+    fn choose(markdown: Option<Arc<MarkdownDoc>>, plain: Option<&str>) -> Option<Self> {
+        markdown.map(Self::Markdown).or_else(|| {
+            plain
+                .map(PlainText::clean)
+                .filter(|notes| !notes.is_empty())
+                .map(Self::Plain)
+        })
+    }
+}
+
 /// The content of the dialog, as plain values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Model {
@@ -295,8 +340,8 @@ pub struct Model {
     pub facts: Vec<Section>,
     /// Headed blocks drawn across the window (what installing does).
     pub sections: Vec<Section>,
-    /// Release notes, plain text, under the Changelog heading.
-    pub notes: Option<String>,
+    /// Release notes, under the Changelog heading.
+    pub notes: Option<Notes>,
     /// The changelog links to the release page: the notes are missing and the page is known.
     pub notes_link: bool,
     /// A command to copy.
@@ -398,7 +443,9 @@ impl Model {
                 | UpdateStatus::Idle { .. }
                 | UpdateStatus::Checking
                 | UpdateStatus::UpToDate => return None,
-                UpdateStatus::Available { info, .. } => Self::details(info, &kind),
+                UpdateStatus::Available { info, .. } => {
+                    Self::details(info, &kind, ui.markdown.clone())
+                }
                 UpdateStatus::Downloading { done, total } => Self::downloading(*done, *total),
                 UpdateStatus::Ready | UpdateStatus::Applying => Self::installing(None),
                 UpdateStatus::InstallerLaunched { .. } => {
@@ -418,7 +465,7 @@ impl Model {
         Some(model)
     }
 
-    fn details(info: &UpdateInfo, kind: &InstallKind) -> Self {
+    fn details(info: &UpdateInfo, kind: &InstallKind, markdown: Option<Arc<MarkdownDoc>>) -> Self {
         let installable = !matches!(kind, InstallKind::Unknown | InstallKind::Flatpak);
         let mut model = Self::new(
             "update-details",
@@ -450,17 +497,16 @@ impl Model {
             kind_steps(kind),
         )];
         let page = opener::release_page(info).is_some();
-        let notes = info
-            .release_notes
-            .as_deref()
-            .map(PlainText::clean)
-            .filter(|notes| !notes.is_empty());
+        let notes = Notes::choose(markdown, info.release_notes.as_deref());
         model.notes_link = notes.is_none() && page;
-        model.notes = Some(match notes {
-            Some(notes) => notes,
-            None if info.remembered => strings::UPDATE_NOTES_PENDING.to_owned(),
-            None => strings::UPDATE_NO_NOTES.to_owned(),
-        });
+        model.notes = Some(notes.unwrap_or_else(|| {
+            let missing = if info.remembered {
+                strings::UPDATE_NOTES_PENDING
+            } else {
+                strings::UPDATE_NO_NOTES
+            };
+            Notes::Plain(missing.to_owned())
+        }));
         let install = Button::primary(ids::INSTALL, install_label(kind), Message::Install);
         if installable && info.remembered {
             // The service refuses to install until this run's check has answered.
@@ -765,18 +811,24 @@ impl Model {
         ModalKeys::new(self.scope)
             .cancel(self.cancel)
             .default_action_maybe(self.default)
+            .scroll(Message::NotesScroll)
             .with_tab_traversal()
             .wrap(window)
     }
 
     /// The changelog card, filling the space left in the window.
-    fn changelog<'a>(notes: String, release_link: bool) -> Element<'a, Message> {
+    fn changelog<'a>(notes: Notes, release_link: bool) -> Element<'a, Message> {
+        let notes: Element<'a, Message> = match notes {
+            Notes::Markdown(doc) => MarkdownView::view(&doc, Message::NotesLink),
+            Notes::Plain(notes) => text(notes).size(style::TEXT_BASE).into(),
+        };
         // The right padding keeps the scroll bar off the text.
-        let notes = container(text(notes).size(style::TEXT_BASE))
+        let notes = container(notes)
             .width(Length::Fill)
             .padding(Padding::ZERO.right(style::SPACE_MD));
         let mut changelog = SectionCard::new(strings::UPDATE_NOTES_HEADING).push(
             style::scroll_form(notes)
+                .id(ids::NOTES_SCROLL)
                 .width(Length::Fill)
                 .height(Length::Fill),
         );
@@ -986,6 +1038,12 @@ impl Updates {
                 self.open_release_page();
                 false
             }
+            Message::NotesLink(link) => {
+                // The rule once more: the message is not proof of where it came from.
+                self.open_link(opener::release_link(&link));
+                false
+            }
+            Message::NotesScroll(key) => return key.task(ids::NOTES_SCROLL),
             Message::OpenLogFolder => {
                 self.open_log_folder();
                 false
@@ -1179,7 +1237,12 @@ impl Updates {
     }
 
     fn open_release_page(&mut self) {
-        let Some(link) = self.ui.offer.as_deref().and_then(opener::release_page) else {
+        self.open_link(self.ui.offer.as_deref().and_then(opener::release_page));
+    }
+
+    /// Opens a release page that passed the link rule.
+    fn open_link(&mut self, link: Option<String>) {
+        let Some(link) = link else {
             return;
         };
         self.ui.feedback = match self.ui.opener.open_url(&link) {

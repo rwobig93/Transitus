@@ -575,7 +575,8 @@ fn the_focus_message_runs_a_focus_operation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut app = app_in(&dir, LockedFields::default());
     for focus in [FocusMove::Next, FocusMove::Previous] {
-        assert_eq!(app.update(Message::Focus(focus)).units(), 1, "{focus:?}");
+        // The move, then the scroll that brings the focused widget into view.
+        assert_eq!(app.update(Message::Focus(focus)).units(), 2, "{focus:?}");
     }
 }
 

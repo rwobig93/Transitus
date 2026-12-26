@@ -23,6 +23,12 @@
 //!   stops at its ends. They never act while a text field has focus, never press anything, and
 //!   an Enter armed on the button focus left does not fire on the one it reached.
 //!
+//! - **PageUp, PageDown, Home and End** send the dialog's *scroll* message when it names one
+//!   ([`ModalKeys::scroll`]) and nothing in the dialog took the key.
+//!
+//! - **PageUp, PageDown, Home and End** send the dialog's *scroll* message when it names one
+//!   ([`ModalKeys::scroll`]) and nothing in the dialog took the key.
+//!
 //! # Fresh state per dialog
 //!
 //! iced keeps widget state by position in the tree, so a button focused in one dialog would be
@@ -42,13 +48,15 @@ use std::slice;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
-use iced::advanced::widget::operation::{Outcome, focusable};
+use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, RelativeOffset};
+use iced::advanced::widget::operation::{Outcome, Scrollable, focusable};
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
 use iced::keyboard::key::Named;
-use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, keyboard, mouse, window};
+use iced::{Element, Event, Length, Rectangle, Size, Task, Theme, Vector, keyboard, mouse, window};
 
 use super::focus::{FocusKeys, FocusMove};
+use crate::widgets::reveal_focused::RevealFocused;
 
 /// What a dialog key asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +166,90 @@ fn is_find_chord(event: &keyboard::Event) -> bool {
     )
 }
 
+/// A key that scrolls a dialog's scroll area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollKey {
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+impl ScrollKey {
+    /// The part of the visible height a page key moves, keeping a little of the last page.
+    const PAGE: f32 = 0.9;
+
+    /// The key `event` presses, without a modifier.
+    fn of(event: &keyboard::Event) -> Option<Self> {
+        let keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(key),
+            modifiers,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        if is_chord(*modifiers) || modifiers.shift() {
+            return None;
+        }
+        match key {
+            Named::PageUp => Some(Self::PageUp),
+            Named::PageDown => Some(Self::PageDown),
+            Named::Home => Some(Self::Home),
+            Named::End => Some(Self::End),
+            _ => None,
+        }
+    }
+
+    /// Scrolls the area with id `target` as the key asks.
+    pub fn task<M: Send + 'static>(self, target: impl Into<Id>) -> Task<M> {
+        iced::advanced::widget::operate(self.operation(target.into()))
+    }
+
+    /// The widget operation behind [`Self::task`].
+    pub fn operation<T>(self, target: Id) -> impl Operation<T> {
+        KeyScroll { key: self, target }
+    }
+}
+
+struct KeyScroll {
+    key: ScrollKey,
+    target: Id,
+}
+
+impl<T> Operation<T> for KeyScroll {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        _: Vector,
+        state: &mut dyn Scrollable,
+    ) {
+        if id != Some(&self.target) {
+            return;
+        }
+        let page = bounds.height * ScrollKey::PAGE;
+        let by = |y| AbsoluteOffset { x: 0.0, y };
+        match self.key {
+            ScrollKey::PageUp => state.scroll_by(by(-page), bounds, content_bounds),
+            ScrollKey::PageDown => state.scroll_by(by(page), bounds, content_bounds),
+            ScrollKey::Home => state.scroll_to(AbsoluteOffset {
+                x: None,
+                y: Some(0.0),
+            }),
+            ScrollKey::End => state.snap_to(RelativeOffset {
+                x: None,
+                y: Some(1.0),
+            }),
+        }
+    }
+}
+
 /// The messages a dialog answers its keys with. See the module docs.
 #[derive(Clone, Debug)]
 pub struct ModalKeys<M> {
@@ -165,6 +257,7 @@ pub struct ModalKeys<M> {
     cancel: Option<M>,
     default: Option<M>,
     find: Option<M>,
+    scroll: Option<fn(ScrollKey) -> M>,
     tabs: bool,
     cancel_when_focused: bool,
 }
@@ -178,6 +271,7 @@ impl<M> ModalKeys<M> {
             cancel: None,
             default: None,
             find: None,
+            scroll: None,
             tabs: false,
             cancel_when_focused: false,
         }
@@ -227,6 +321,13 @@ impl<M> ModalKeys<M> {
     #[must_use]
     pub fn find(mut self, message: M) -> Self {
         self.find = Some(message);
+        self
+    }
+
+    /// What PageUp, PageDown, Home and End send, when nothing in the dialog took the key.
+    #[must_use]
+    pub fn scroll(mut self, message: fn(ScrollKey) -> M) -> Self {
+        self.scroll = Some(message);
         self
     }
 
@@ -314,6 +415,8 @@ where
             FocusMove::Next => Box::new(focusable::focus_next::<()>()),
             FocusMove::Previous => Box::new(focusable::focus_previous::<()>()),
         };
+        // The newly focused widget is then scrolled into view.
+        let mut reveal = Some(Box::new(RevealFocused::default()) as Box<dyn Operation>);
         loop {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -323,7 +426,10 @@ where
             );
             match operation.finish() {
                 Outcome::Chain(next) => operation = next,
-                _ => break,
+                _ => match reveal.take() {
+                    Some(next) => operation = next,
+                    None => break,
+                },
             }
         }
     }
@@ -443,6 +549,13 @@ where
         {
             self.move_focus(tree, layout, renderer, direction);
             shell.request_redraw();
+            shell.capture_event();
+            return;
+        }
+        if let Some(scroll) = self.keys.scroll
+            && let Some(pressed) = ScrollKey::of(key)
+        {
+            shell.publish(scroll(pressed));
             shell.capture_event();
             return;
         }
@@ -702,7 +815,8 @@ pub(crate) mod harness {
             self.ui.take().expect("built").into_cache()
         }
 
-        fn run(&mut self, mut operation: Box<dyn Operation>) {
+        /// Runs `operation` on the widgets, with what it chains, as the runtime does.
+        pub fn run(&mut self, mut operation: Box<dyn Operation>) {
             let ui = self.ui.as_mut().expect("built");
             loop {
                 ui.operate(&self.renderer, operation.as_mut());

@@ -286,6 +286,14 @@ fn rejected() -> UpdateStatus {
     install_failed(InstallError::BadPackage("hash".to_owned()))
 }
 
+/// The plain text the changelog shows.
+fn plain(model: &Model) -> &str {
+    match &model.notes {
+        Some(Notes::Plain(notes)) => notes,
+        other => panic!("not plain notes: {other:?}"),
+    }
+}
+
 /// The headings and texts of `sections`, in order.
 fn headed(sections: &[Section]) -> Vec<(&'static str, &str)> {
     sections
@@ -339,7 +347,7 @@ fn an_available_update_shows_versions_size_install_type_and_notes() {
     };
     assert_eq!(what.heading, "What will happen");
     assert_eq!(steps_of(what).len(), 3, "a portable install");
-    assert_eq!(model.notes.as_deref(), Some("Faster startup"));
+    assert_eq!(plain(&model), "Faster startup");
     assert!(!model.notes_link, "the notes are there");
     assert_eq!(
         model.labels(),
@@ -488,10 +496,10 @@ fn the_release_page_button_is_offered_for_a_release_page_of_either_source() {
 fn missing_notes_say_so() {
     let mut rig = Rig::new(portable());
     let _ = rig.event(available_with(None, None));
-    assert_eq!(rig.model().notes.as_deref(), Some(strings::UPDATE_NO_NOTES));
+    assert_eq!(plain(&rig.model()), strings::UPDATE_NO_NOTES);
     assert!(!rig.model().notes_link, "no page to link to");
     let _ = rig.event(available_with(Some("\x1b\x00"), None));
-    assert_eq!(rig.model().notes.as_deref(), Some(strings::UPDATE_NO_NOTES));
+    assert_eq!(plain(&rig.model()), strings::UPDATE_NO_NOTES);
 }
 
 #[test]
@@ -560,7 +568,7 @@ fn an_update_remembered_from_the_last_run_waits_for_the_check_before_installing(
             ("Download size", strings::UPDATE_SIZE_PENDING),
         ]
     );
-    assert_eq!(model.notes.as_deref(), Some(strings::UPDATE_NOTES_PENDING));
+    assert_eq!(plain(&model), strings::UPDATE_NOTES_PENDING);
     assert!(!model.notes_link);
     assert_eq!(
         model.labels(),
@@ -629,10 +637,7 @@ fn notes_with_control_characters_or_markup_are_plain_text_in_the_dialog() {
         Some("<b>x</b>\x1b[2J [a](https://evil.example)\u{202e}"),
         None,
     ));
-    assert_eq!(
-        rig.model().notes.as_deref(),
-        Some("<b>x</b>[2J [a](https://evil.example)")
-    );
+    assert_eq!(plain(&rig.model()), "<b>x</b>[2J [a](https://evil.example)");
 }
 
 #[test]
@@ -641,7 +646,7 @@ fn maximum_size_notes_render_in_the_dialog() {
     let mut rig = Rig::new(portable());
     let _ = rig.event(available_with(Some(&long), Some(RELEASE_PAGE)));
     let model = rig.model();
-    let notes = model.notes.clone().expect("notes");
+    let notes = plain(&model).to_owned();
     assert!(notes.len() <= MAX_RELEASE_NOTES_BYTES);
     let started = std::time::Instant::now();
     let mut ui = Ui::new(model.into_view());
@@ -1719,9 +1724,19 @@ impl iced::advanced::widget::Operation for Edges {
 fn the_changelog_scroll_area_spans_the_section_whatever_the_notes_say() {
     let tall = "A line of release notes\n".repeat(60);
     let long = "Words that run on and on. ".repeat(80);
-    for notes in ["Fixes\nMore fixes", long.as_str(), tall.as_str()] {
+    for (notes, formatted) in [
+        ("Fixes\nMore fixes", false),
+        (long.as_str(), false),
+        (tall.as_str(), false),
+        (MARKDOWN, true),
+        (long.as_str(), true),
+    ] {
         let mut rig = Rig::new(portable());
-        let _ = rig.event(available_with(Some(notes), None));
+        let _ = rig.event(if formatted {
+            available_markdown(notes, None)
+        } else {
+            available_with(Some(notes), None)
+        });
         let mut probe = crate::panels::focus_probe::Probe::sized(
             rig.model().into_view(),
             iced::Size::new(900.0, 700.0),
@@ -1739,4 +1754,178 @@ fn the_changelog_scroll_area_spans_the_section_whatever_the_notes_say() {
             notes.lines().next()
         );
     }
+}
+
+const MARKDOWN: &str = "## Fixes\n\n- **ssh:** keeps the connection";
+
+fn available_markdown(markdown: &str, plain: Option<&str>) -> UpdateStatus {
+    UpdateStatus::Available {
+        info: Box::new(UpdateInfo {
+            release_notes_markdown: Some(markdown.to_owned()),
+            ..info(plain, Some(RELEASE_PAGE))
+        }),
+        decision: InstallDecision::NotifyOnly,
+    }
+}
+
+/// The formatted document the changelog shows.
+fn document(model: &Model) -> &MarkdownDoc {
+    match &model.notes {
+        Some(Notes::Markdown(doc)) => doc,
+        other => panic!("not formatted notes: {other:?}"),
+    }
+}
+
+/// How far down the changelog is scrolled.
+fn scrolled(ui: &mut Ui<'_, Message>) -> f32 {
+    struct Translation(Arc<Mutex<f32>>);
+
+    impl iced::advanced::widget::Operation for Translation {
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            _: iced::Rectangle,
+            _: iced::Rectangle,
+            translation: iced::Vector,
+            _: &mut dyn iced::advanced::widget::operation::Scrollable,
+        ) {
+            *self.0.lock().expect("lock") = translation.y;
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    let found = Arc::new(Mutex::new(0.0));
+    ui.run(Box::new(Translation(Arc::clone(&found))));
+    *found.lock().expect("lock")
+}
+
+#[test]
+fn markdown_notes_are_drawn_without_their_markup() {
+    let mut rig = Rig::new(portable());
+    let _ = rig.event(available_markdown(MARKDOWN, Some("Fixes plain")));
+    let model = rig.model();
+    assert_eq!(document(&model).text(), "Fixes\nssh: keeps the connection");
+    assert!(!model.notes_link);
+    let _ = Ui::new(model.into_view());
+
+    // A new offer is parsed again, the same one is kept.
+    let _ = rig.event(available_markdown("Other", None));
+    assert_eq!(document(&rig.model()).text(), "Other");
+    let first = rig.updates.ui.markdown.clone().expect("parsed");
+    let _ = rig.event(available_markdown("Other", None));
+    let second = rig.updates.ui.markdown.clone().expect("parsed");
+    assert!(Arc::ptr_eq(&first, &second));
+}
+
+#[test]
+fn without_markdown_the_plain_notes_show_as_before() {
+    let mut rig = Rig::new(portable());
+    let _ = rig.event(available_with(Some("## not a heading **here**"), None));
+    assert_eq!(plain(&rig.model()), "## not a heading **here**");
+}
+
+#[test]
+fn markdown_that_cannot_be_shown_falls_back_to_the_plain_notes() {
+    let over = "a".repeat(MAX_RELEASE_NOTES_BYTES + 1);
+    for markdown in [over.as_str(), "<!-- nothing -->", " \n\n "] {
+        let mut rig = Rig::new(portable());
+        let _ = rig.event(available_markdown(markdown, Some("Plain notes")));
+        assert_eq!(plain(&rig.model()), "Plain notes", "{markdown:.20}");
+        let _ = rig.event(available_markdown(markdown, None));
+        assert_eq!(plain(&rig.model()), strings::UPDATE_NO_NOTES);
+        assert!(rig.model().notes_link);
+    }
+}
+
+#[test]
+fn hostile_markdown_opens_nothing() {
+    let pages = [
+        "https://evil.example/applications/transitus/-/releases/v1.2.0",
+        "http://github.com/rwobig93/Transitus/releases/tag/v1.2.0",
+        "javascript:alert(1)",
+        "https://github.com.evil.example/rwobig93/Transitus/releases/tag/v1.2.0",
+        "https://gitlab.wobig.tech/applications/other/-/releases/v1.2.0",
+        "https://gitlab.wobig.tech/applications/transitus/-/issues/1",
+        "https://gitlab.wobig.tech/applications/transitus/-/releases/../issues/1",
+    ];
+    let markdown: String = pages.map(|page| format!("- [x]({page})\n")).concat();
+    let mut rig = Rig::new(portable());
+    rig.open(available_markdown(&markdown, None));
+    assert!(document(&rig.model()).links().is_empty());
+    assert_eq!(ui(&rig).focusables().len(), rig.model().buttons.len());
+    for page in pages {
+        let _ = rig.send(Message::NotesLink(page.to_owned()));
+    }
+    assert_eq!(rig.opened.opened(), []);
+}
+
+#[test]
+fn an_allowed_release_link_opens_once() {
+    let mut rig = Rig::new(portable());
+    rig.open(available_markdown(
+        &format!("See [the notes]({RELEASE_PAGE})"),
+        None,
+    ));
+    let mut keys = ui(&rig);
+    keys.tab();
+    let messages = keys.tap(Named::Enter);
+    assert_eq!(messages, [Message::NotesLink(RELEASE_PAGE.to_owned())]);
+    for message in messages {
+        let _ = rig.send(message);
+    }
+    assert_eq!(rig.opened.opened(), [Opened::Url(RELEASE_PAGE.to_owned())]);
+}
+
+#[test]
+fn page_keys_scroll_the_changelog() {
+    let tall = "A line of release notes\n\n".repeat(60);
+    for status in [
+        available_markdown(&tall, None),
+        available_with(Some(&tall), None),
+    ] {
+        let mut rig = Rig::new(portable());
+        rig.open(status);
+        let mut shown = ui(&rig);
+        let mut press_and_scroll = |key| {
+            let messages = shown.send(&[press(key, false)], None);
+            let [Message::NotesScroll(scroll)] = messages[..] else {
+                panic!("{key:?}: {messages:?}");
+            };
+            assert_eq!(rig.send(Message::NotesScroll(scroll)).units(), 1);
+            shown.run(Box::new(scroll.operation(Id::new(ids::NOTES_SCROLL))));
+            scrolled(&mut shown)
+        };
+        let page = press_and_scroll(Named::PageDown);
+        assert!(page > 0.0, "{page}");
+        let end = press_and_scroll(Named::End);
+        assert!(end > page, "{end}");
+        let back = press_and_scroll(Named::PageUp);
+        assert!(back < end, "{back}");
+        assert_eq!(press_and_scroll(Named::Home), 0.0);
+    }
+}
+
+#[test]
+fn tab_scrolls_a_focused_link_into_view() {
+    let markdown = format!(
+        "{}[the notes]({RELEASE_PAGE})",
+        "A line of release notes\n\n".repeat(60)
+    );
+    let mut rig = Rig::new(portable());
+    rig.open(available_markdown(&markdown, None));
+    let mut shown = ui(&rig);
+    assert_eq!(scrolled(&mut shown), 0.0);
+    shown.send(&[press(Named::Tab, false)], None);
+    let at = scrolled(&mut shown);
+    assert!(at > 0.0, "{at}");
+
+    // The footer is outside the scroll area: focusing it moves nothing.
+    shown.send(&[press(Named::Tab, false)], None);
+    assert_eq!(scrolled(&mut shown), at);
 }

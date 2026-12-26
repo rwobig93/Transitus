@@ -33,6 +33,7 @@ use iced::{
     mouse, window,
 };
 
+use crate::widgets::reveal_focused;
 use crate::windows::{self, FromWindow};
 
 /// Which way Tab moves keyboard focus.
@@ -45,12 +46,14 @@ pub enum FocusMove {
 }
 
 impl FocusMove {
-    /// The iced operation that performs the move on the focusable widgets of the window.
+    /// The iced operation that performs the move on the focusable widgets of the window, then
+    /// scrolls the newly focused one into view.
     pub fn task<M: Send + 'static>(self) -> Task<M> {
-        match self {
+        let moved: Task<M> = match self {
             Self::Next => iced::widget::operation::focus_next(),
             Self::Previous => iced::widget::operation::focus_previous(),
-        }
+        };
+        moved.chain(reveal_focused::task())
     }
 }
 

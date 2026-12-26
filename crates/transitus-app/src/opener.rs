@@ -1,10 +1,10 @@
 //! Opening a link, a folder or a file with the platform's handler.
 //!
-//! The only link the update UI ever opens is the release page of the signed release, and only
-//! when it is an https link on a release page of the release sources ([`release_page`]; the
-//! engine checks the same when it reads the release, this is the second look at the moment of
-//! use). Release notes are never links. Nothing is run through a shell: the handler is started
-//! with the link or the folder as one plain argument.
+//! The only links the update UI ever opens are release pages of the project ([`is_release_link`]):
+//! the release page of the signed release ([`release_page`]; the engine checks its source when it
+//! reads the release, this is the second look at the moment of use) and such a link in its
+//! formatted release notes. Nothing is run through a shell: the handler is started with the link
+//! or the folder as one plain argument.
 //!
 //! The file browser opens files through [`FileOpener`]: the default application, the platform's
 //! "Open with" chooser (the Windows dialog, the XDG desktop portal on Linux) or a program the
@@ -19,7 +19,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use transitus_ssh::BoxFuture;
-use transitus_update::{ReleaseSource, UpdateInfo};
+use transitus_update::{GitHubReleases, UpdateInfo};
+use url::Url;
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod portal;
@@ -184,13 +185,32 @@ pub fn runs_code(path: &Path) -> bool {
     })
 }
 
-/// The link of the release page of `info`, only when the release source accepts it: https on the
-/// GitHub project's releases, or https on the GitLab release origin.
+/// The GitLab project's host and the path its release pages are under.
+const GITLAB_HOST: &str = "gitlab.wobig.tech";
+const GITLAB_RELEASES_PATH: &str = "/applications/transitus/-/releases/";
+
+/// `url` as it is opened, only when it is a release page of the project: https without port or
+/// credentials, on the GitHub project's releases or the GitLab project's releases. Parsing
+/// resolves `..` first, so the path cannot climb out of them.
+pub fn release_link(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    let gitlab = url.scheme() == "https"
+        && url.host_str() == Some(GITLAB_HOST)
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path().starts_with(GITLAB_RELEASES_PATH);
+    (gitlab || GitHubReleases::accepts_release_page(&url)).then(|| url.into())
+}
+
+/// Whether [`release_link`] accepts `url`.
+pub fn is_release_link(url: &str) -> bool {
+    release_link(url).is_some()
+}
+
+/// The link of the release page of `info`, only when it is a release page of the project.
 pub fn release_page(info: &UpdateInfo) -> Option<String> {
-    let page = info.release_page.as_ref()?;
-    ReleaseSource::official()
-        .accepts_release_page(page)
-        .then(|| page.as_str().to_owned())
+    release_link(info.release_page.as_ref()?.as_str())
 }
 
 /// Whether `url` may be handed to the desktop: https, printable ASCII, no quotes, so it passes as
@@ -514,11 +534,26 @@ mod tests {
         for link in [ProjectLink::Repository, ProjectLink::License] {
             let url = link.url();
             assert!(is_plain_https(&url), "{url}");
-            assert_eq!(
-                release_page(&info(Some(&url))).as_deref(),
-                Some(url.as_str()),
-                "{url} is on the release server"
-            );
+        }
+    }
+
+    #[test]
+    fn only_release_pages_are_release_links() {
+        for accepted in [OFFICIAL, GITHUB_PAGE] {
+            assert!(is_release_link(accepted), "{accepted}");
+        }
+        for refused in [
+            "https://gitlab.wobig.tech/applications/other/-/releases/v1.1.0",
+            "https://gitlab.wobig.tech/applications/transitus/-/issues/1",
+            "https://gitlab.wobig.tech/applications/transitus/-/releases/../issues/1",
+            "https://gitlab.wobig.tech/applications/transitus/-/releases/%2e%2e/issues/1",
+            "https://gitlab.wobig.tech/applications/transitus/-/releases",
+            "https://user@gitlab.wobig.tech/applications/transitus/-/releases/v1.1.0",
+            "http://gitlab.wobig.tech/applications/transitus/-/releases/v1.1.0",
+            "https://github.com/rwobig93/Transitus/releases/../issues/1",
+            "/applications/transitus/-/releases/v1.1.0",
+        ] {
+            assert!(!is_release_link(refused), "{refused}");
         }
     }
 

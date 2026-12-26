@@ -8,7 +8,7 @@ To read what changed in earlier versions, choose **Release notes** under [Update
 
 ## Install an update
 
-1. When a new version exists, the status bar shows a pill `Update 1.2.0 available`. Choose it, click the glowing application name in the title bar (or in the toolbar with the system title bar), or choose **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** (a numbered list of steps) for your install type and the **Changelog** (plain text). When a release has no notes, the changelog links to the release page instead
+1. When a new version exists, the status bar shows a pill `Update 1.2.0 available`. Choose it, click the glowing application name in the title bar (or in the toolbar with the system title bar), or choose **Update now** in [Settings](settings.md#updates), to open the update window. It shows **Current version**, **Available version**, **Download size**, **What will happen** (a numbered list of steps) for your install type and the **Changelog** with its headings, lists and bold text (releases without formatted notes show plain text). **PageUp**, **PageDown**, **Home** and **End** scroll it, and Tab reaches the link buttons of release pages in it. When a release has no notes, the changelog links to the release page instead
 2. Choose **Install now** (**Download now** for a Debian package). Transitus downloads the package, shows the progress in the same window and verifies it. **Close** closes the window and the download goes on. **Cancel download** stops it, and **Resume** continues where it left off
 3. If sessions are open, Transitus asks first, in the same window: **Close N sessions and install**, or **Install on next start**. **Cancel** goes back. The question starts on **Cancel**, so a stray Enter never closes your sessions
 4. Finish as your install type needs, see [what happens per install type](#what-happens-per-install-type)
@@ -152,7 +152,7 @@ For a copy Transitus cannot update itself, or when updates are turned off
 
 - A check asks the project's GitHub releases over https for the latest stable release, and the GitLab release server when GitHub has no release to offer, is rate limiting, failing or unreachable, and sends nothing but a `User-Agent` of `Transitus/<version>` (the GitHub request adds the standard `Accept` and `X-GitHub-Api-Version` headers). Pre-releases are ignored. The default interval is 24 hours
 - Before installing, Transitus verifies the release manifest's signature against keys built into it, refuses any version that is not newer than the one running, and checks the package's size and SHA-256 against the signed manifest. If anything fails, your installed version is left alone
-- Release notes come from the signed manifest and are shown as plain text
+- Release notes come from the signed manifest. They are still treated as untrusted: nothing in them is loaded, HTML shows as text and only links to release pages of the project can be opened
 - Updates use the same proxy as your connections; [Proxy and firewall](../admin/update-check-policy.md#proxy-and-firewall) lists what a network has to allow
 - Downloads, the update state and Windows Installer logs are in the `updates` folder of the data folder ([where files live](settings.md#where-files-live)). Transitus logs are in `logs`
 

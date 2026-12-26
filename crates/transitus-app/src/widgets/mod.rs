@@ -27,10 +27,6 @@ pub mod key_select;
 pub mod key_value_rows;
 pub mod keyed_rows;
 pub mod list_editor;
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, reason = "no window uses it yet")
-)]
 pub mod markdown;
 pub mod menu_key;
 pub mod named_button;
@@ -45,6 +41,7 @@ pub mod readonly_text;
 pub mod remote_display;
 pub mod resizable_text;
 pub mod resize_grip;
+pub mod reveal_focused;
 pub mod script_hold;
 pub mod section_card;
 pub mod selection_cue;

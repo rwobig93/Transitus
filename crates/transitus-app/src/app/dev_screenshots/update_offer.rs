@@ -25,6 +25,17 @@ Fixes
 - Reconnecting an RDP session applies its edited properties
 - VNC sessions that need credentials ask for them before connecting";
 
+const MARKDOWN_NOTES: &str = "\
+## New features
+
+- **Updates:** The update window shows the changelog with its formatting
+- **Workspace:** Session tabs keep their scroll position when they move to another window
+
+## Fixes
+
+- **RDP:** Reconnecting a session applies its edited properties
+- **VNC:** Sessions that need credentials ask for them before connecting";
+
 /// The size of the offered package: 18.4 MiB.
 const DOWNLOAD_SIZE: u64 = 19_293_798;
 
@@ -47,7 +58,7 @@ pub fn offer() -> UpdateStatus {
             running,
             download_size: Some(DOWNLOAD_SIZE),
             release_notes: Some(NOTES.to_owned()),
-            release_notes_markdown: None,
+            release_notes_markdown: Some(MARKDOWN_NOTES.to_owned()),
             release_page: page.parse().ok(),
             remembered: false,
         }),

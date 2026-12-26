@@ -25,7 +25,8 @@
 //!
 //! # Release notes
 //!
-//! The notes are plain text from the signed manifest. They are cleaned once more here
+//! The signed manifest carries the notes as plain text and, from newer releases, as Markdown,
+//! which the window draws with `widgets::markdown`. Plain notes are cleaned once more here
 //! ([`PlainText`]) and drawn as a single text widget: no markup, no links, nothing clickable.
 
 use std::path::Path;

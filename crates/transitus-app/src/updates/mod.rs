@@ -82,6 +82,7 @@ pub use exit::{ExitSlot, finish_exit};
 pub use view::INDICATOR_ID;
 pub use view::{GlowPulse, Offer};
 
+use crate::dialogs::ScrollKey;
 use crate::session_lock::VaultSlot;
 use crate::window_modes::WindowModes;
 
@@ -136,6 +137,10 @@ pub enum Message {
     /// Check again for an update remembered from the previous run, so it can be installed.
     CheckNow,
     ReleasePage,
+    /// A link button in the formatted release notes.
+    NotesLink(String),
+    /// PageUp, PageDown, Home or End in the update window.
+    NotesScroll(ScrollKey),
     OpenLogFolder,
     /// Copy the `sudo apt install` command of a downloaded deb.
     CopyCommand,
@@ -329,6 +334,8 @@ impl Updates {
             | Message::Retry
             | Message::CheckNow
             | Message::ReleasePage
+            | Message::NotesLink(_)
+            | Message::NotesScroll(_)
             | Message::OpenLogFolder
             | Message::CopyCommand
             | Message::DismissNotice

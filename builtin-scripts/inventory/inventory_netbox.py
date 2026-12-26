@@ -109,6 +109,14 @@
 # multiline = true
 # description = "One rule per line: PROTOCOL: keys => values, for example Rdp: role,tag => windows. Regexes match a whole value in any case; the first match wins, no match gives SSH. Empty keeps every protocol."
 # [[parameter]]
+# name = "max_delete_percent"
+# type = "integer"
+# label = "Deletion limit (percent)"
+# description = "Refuse an apply run that would delete more than this share of the managed sessions, or any when the server returns nothing; 100 means no limit, 25 suits scheduled runs"
+# min = 0
+# max = 100
+# default = 100
+# [[parameter]]
 # name = "apply"
 # type = "boolean"
 # label = "Save the changes"
@@ -146,7 +154,7 @@ from urllib.parse import urlencode, urlsplit
 from transitus import ErrorKind, RpcError, TransitusClient
 
 if TYPE_CHECKING:
-	from transitus.api import ResultRow, Session
+	from transitus.api import ResultRow, ResultStatus, Session
 
 # endregion
 
@@ -161,6 +169,10 @@ LABELS_PER_LOOKUP = 256
 LABEL_CHARS = 128
 TAG_CHARS = 256
 MAX_TAGS = 32
+# The longest object id a server gives (a UUID), for the room an ownership tag needs
+ID_CHARS = 36
+# A run with a deletion limit still deletes this many sessions, whatever share they are
+DELETE_FLOOR = 5
 # The scope that lets the run use the credentials it finds
 ASSIGN_SCOPE = "credentials:assign"
 # The folder id of the top level, which the API spells as no folder
@@ -178,6 +190,10 @@ class UsageError(Exception):
 
 class InventoryError(Exception):
 	"""The server could not be read; the run ends with exit code 1."""
+
+
+class RefusedError(Exception):
+	"""The run would delete more than the deletion limit allows; nothing is changed and it ends with exit code 3."""
 
 
 @dataclass(frozen=True)
@@ -287,6 +303,7 @@ class Settings:
 	vault_field: str = "transitus_vault_entry"
 	insecure_http: bool = False
 	protocol_rules: ProtocolRules = ProtocolRules()
+	max_delete_percent: int = 100
 	apply: bool = False
 
 	@classmethod
@@ -315,7 +332,11 @@ class Settings:
 				raise UsageError(f"{name} must not contain /, which separates the folders of a path")
 			return value
 
-		return cls(
+		limit = values.get("max_delete_percent", "").strip() or str(cls.max_delete_percent)
+		if not (limit.isascii() and limit.isdigit() and int(limit) <= 100):
+			raise UsageError("max_delete_percent must be a whole number from 0 to 100")
+
+		settings = cls(
 			url=url.rstrip("/"),
 			auth_file=values.get("auth_file", "").strip(),
 			auth_name=values.get("auth_name", cls.auth_name).strip(),
@@ -334,8 +355,16 @@ class Settings:
 			vault_field=values.get("vault_field", cls.vault_field).strip(),
 			insecure_http=insecure_http,
 			protocol_rules=ProtocolRules.parse(values.get("protocol_rules", "")),
+			max_delete_percent=int(limit),
 			apply=flag("apply", cls.apply),
 		)
+		try:
+			tag = settings.server_tag
+		except ValueError:
+			raise UsageError("url has a port that is not a number from 0 to 65535") from None
+		if len(tag) + len(":device:") + ID_CHARS > TAG_CHARS:
+			raise UsageError("url is too long for the ownership tag of its sessions")
+		return settings
 
 	@staticmethod
 	def __is_loopback(host: str) -> bool:
@@ -355,8 +384,16 @@ class Settings:
 		return (self.root,) if self.root else ()
 
 	@property
-	def server_tag(self) -> str:
+	def legacy_server_tag(self) -> str:
+		"""The tag of earlier versions, which two servers on one host shared."""
 		return f"inventory:{SOURCE}:{self.host}"
+
+	@property
+	def server_tag(self) -> str:
+		url = urlsplit(self.url)
+		port = url.port if url.port is not None else 443 if url.scheme == "https" else 80
+		# A tag holds no comma
+		return f"{self.legacy_server_tag}:{port}{url.path.rstrip('/').replace(',', '%2C')}"
 
 	def device_tag(self, device_id: str) -> str:
 		return f"{self.server_tag}:device:{device_id}"
@@ -489,32 +526,40 @@ class DesiredTree:
 		self.__settings = settings
 		self.devices: list[Device] = []
 		self.skipped: list[str] = []
+		# The objects the server returned that have no session of their own here, with the reason; their sessions are kept
+		self.unusable: dict[tuple[str, str], str] = {}
+		self.returned = 0
 
 	@classmethod
 	def read(cls, settings: Settings, client: InventoryClient) -> Self:
 		tree = cls(settings)
 		locations = {str(row["id"]): row for row in client.rows("/api/dcim/locations/")}
-		query = {"has_primary_ip": "true"} if settings.require_ip else None
 		if settings.sync_devices:
 			racks = {str(row["id"]): row for row in client.rows("/api/dcim/racks/")} if settings.rack_info else {}
-			for row in client.rows("/api/dcim/devices/", query):
+			for row in client.rows("/api/dcim/devices/"):
 				tree.__add(row, "device", locations, racks)
 		if settings.sync_vms:
-			for row in client.rows("/api/virtualization/virtual-machines/", query):
+			for row in client.rows("/api/virtualization/virtual-machines/"):
 				tree.__add(row, "vm", locations, {})
 		return tree
 
 	def __add(self, row: Row, kind: Literal["device", "vm"], locations: Mapping[str, Row], racks: Mapping[str, Row]) -> None:
+		self.returned += 1
+		key = (kind, str(row["id"]))
 		name = (row.get("name") or "").strip()
+		tags = {value.lower() for tag in row.get("tags") or [] for value in (tag.get("name"), tag.get("slug")) if value}
+		filtered = bool((self.__settings.include_tags and not tags & self.__settings.include_tags) or tags & self.__settings.exclude_tags)
 		if not name:
 			self.skipped.append(f"{kind} {row['id']}: it has no name")
+			if not filtered:
+				self.unusable[key] = "it has no name"
 			return
-		tags = {value.lower() for tag in row.get("tags") or [] for value in (tag.get("name"), tag.get("slug")) if value}
-		if (self.__settings.include_tags and not tags & self.__settings.include_tags) or tags & self.__settings.exclude_tags:
+		if filtered:
 			return
 		address = self.__address(row)
 		if address is None and self.__settings.require_ip:
 			self.skipped.append(f"{name}: it has no primary IP")
+			self.unusable[key] = "it has no primary IP"
 			return
 		role = (row.get("role") or row.get("device_role") or {}).get("name")
 		site = (row.get("site") or {}).get("name")
@@ -733,6 +778,7 @@ class Planner:
 	"""Decides, from the desired tree and what the store holds, which sessions and folders a run creates, changes and deletes.
 
 	A session belongs to the run only when it carries the tag of its device or virtual machine. The planner never touches any other session or folder.
+	A session with a tag of an earlier version, without the port, is taken over only when its name and host are those of its object.
 	A kind the run does not read (its sync parameter is off) has no wanted objects, so its sessions are deleted.
 	"""
 
@@ -741,14 +787,69 @@ class Planner:
 		self.__folders = folders
 		self.__sessions = sessions
 		self.__prefixes = {"device": f"{settings.server_tag}:device:", "vm": f"{settings.server_tag}:vm:"}
+		legacy = settings.legacy_server_tag
+		self.__legacy_prefixes = {"device": f"{legacy}:device:", "vm": f"{legacy}:vm:"}
+		# The server tag of this host with a port, on this or another port
+		self.__ported = re.compile(re.escape(legacy) + r":\d+(?:[/:]|$)")
+		# The sessions taken over from an earlier version, by id
+		self.__claims: dict[str, tuple[str, str]] = {}
+		self.__managed = 0
+
+	def __tagged(self, session: Row, prefixes: Mapping[str, str]) -> list[tuple[str, str]]:
+		return [(kind, tag.removeprefix(prefix)) for tag in session["tags"] for kind, prefix in prefixes.items() if tag.startswith(prefix)]
 
 	def __owners(self, session: Row) -> list[tuple[str, str]]:
-		"""The (kind, id) of every object whose tag the session carries."""
-		return [(kind, tag.removeprefix(prefix)) for tag in session["tags"] for kind, prefix in self.__prefixes.items() if tag.startswith(prefix)]
+		"""The (kind, id) of every object whose tag the session carries, or that the run takes it over for."""
+		claim = self.__claims.get(session["id"])
+		return [claim] if claim else self.__tagged(session, self.__prefixes)
 
-	def plan(self, devices: Sequence[Device], progress: Callable[[float, str], None]) -> list[Change]:
+	def __is_legacy(self, tag: str) -> bool:
+		return tag == self.__settings.legacy_server_tag or tag.startswith(tuple(self.__legacy_prefixes.values()))
+
+	def __claim(self, devices: Sequence[Device], managed: dict[tuple[str, str], Row]) -> list[Row]:
+		"""Adds to `managed` the sessions of an earlier version that can be told to be an object's, and returns the others."""
+		wanted = {device.key: device for device in devices}
+		candidates = [
+			(session, owners)
+			for session in self.__sessions
+			if (owners := self.__tagged(session, self.__legacy_prefixes)) and not any(self.__ported.match(tag) for tag in session["tags"])
+		]
+
+		def elsewhere(candidate: tuple[Row, list[tuple[str, str]]]) -> bool:
+			session, owners = candidate
+			device = wanted.get(owners[0])
+			return device is None or (session.get("folder") or TOP) != self.__folders.find(self.__settings.root_path + device.path)
+
+		others: list[Row] = []
+		# Of two sessions with the same tag the one already in its place is taken over
+		for session, owners in sorted(candidates, key=elsewhere):
+			for owner in owners:
+				device = wanted.get(owner)
+				if device and owner not in managed and (session["name"], session["protocol"].get("host")) == (device.name, device.host):
+					managed[owner] = {**session, "tags": [tag for tag in session["tags"] if not self.__is_legacy(tag)]}
+					self.__claims[session["id"]] = owner
+					break
+			else:
+				others.append(session)
+		return others
+
+	def refusal(self, changes: Sequence[Change], returned: int) -> str | None:
+		"""Why the deletion limit does not let the run apply `changes`, when the server `returned` that many objects."""
+		limit, managed = self.__settings.max_delete_percent, self.__managed
+		if limit >= 100 or not managed:
+			return None
+		deletes = sum(1 for change in changes if change.action == "delete" and change.session)
+		if returned and (deletes <= DELETE_FLOOR or deletes * 100 <= limit * managed):
+			return None
+		return f"refused: this run would delete {deletes} of {managed} managed sessions. Check the server answer and the filters, or run once with max_delete_percent=100"
+
+	def plan(self, devices: Sequence[Device], progress: Callable[[float, str], None], unusable: Mapping[tuple[str, str], str]) -> list[Change]:
 		managed = {owner: session for session in self.__sessions for owner in self.__owners(session)}
+		unclaimed = self.__claim(devices, managed)
+		self.__managed = len({session["id"] for session in managed.values()})
 		wanted = {device.key for device in devices}
+		# A kept session holds its name like a wanted one
+		held = wanted | unusable.keys()
 		by_place: dict[tuple[str, str], list[Row]] = {}
 		for session in self.__sessions:
 			by_place.setdefault((session.get("folder") or TOP, session["name"]), []).append(session)
@@ -764,8 +865,8 @@ class Planner:
 			folder = self.__folders.find(path)
 			current = managed.get(device.key)
 			in_place = current is not None and (current.get("folder") or TOP) == folder and current["name"] == device.name
-			others = [session for session in by_place.get((folder, device.name), []) if session is not current] if folder is not None else []
-			if (path, device.name) in claimed or (not in_place and any(self.__blocks(session, wanted) for session in others)):
+			others = [session for session in by_place.get((folder, device.name), []) if current is None or session["id"] != current["id"]] if folder is not None else []
+			if (path, device.name) in claimed or (not in_place and any(self.__blocks(session, held) for session in others)):
 				changes.append(Change("conflict", shown, "another session already has this name in the folder"))
 			else:
 				claimed.add((path, device.name))
@@ -783,19 +884,30 @@ class Planner:
 					changes.append(Change("update", shown, ", ".join(differences), device, current, path=path))
 			progress(position / len(devices), device.name)
 
+		seen: set[str] = set()
 		for owner, session in managed.items():
-			if owner not in wanted:
-				place = session.get("folder") or TOP
-				vacated.add(place)
-				occupancy[place] -= 1
-				changes.append(Change("delete", "/".join((*self.__folders.path_of(place), session["name"])), session=session))
+			owners = self.__owners(session)
+			if owner in wanted or session["id"] in seen or any(other in wanted for other in owners):
+				continue
+			seen.add(session["id"])
+			place = session.get("folder") or TOP
+			subject = "/".join((*self.__folders.path_of(place), session["name"]))
+			if reason := next((unusable[other] for other in owners if other in unusable), None):
+				changes.append(Change("skip", subject, f"kept, {reason}"))
+				continue
+			vacated.add(place)
+			occupancy[place] -= 1
+			changes.append(Change("delete", subject, session=session))
+		for session in unclaimed:
+			subject = "/".join((*self.__folders.path_of(session.get("folder") or TOP), session["name"]))
+			changes.append(Change("skip", subject, "tagged without port, not changed"))
 		changes.extend(self.__emptied(vacated, occupancy, needed))
 		return changes
 
-	def __blocks(self, session: Row, wanted: set[tuple[str, str]]) -> bool:
+	def __blocks(self, session: Row, held: set[tuple[str, str]]) -> bool:
 		"""Whether a session in the place of a device stops the device from using the name."""
 		owners = self.__owners(session)
-		return not owners or any(owner in wanted for owner in owners)
+		return not owners or any(owner in held for owner in owners)
 
 	def __differences(self, device: Device, session: Row) -> list[str]:
 		differences = []
@@ -807,7 +919,9 @@ class Planner:
 			differences.append("description")
 		if device.credential and session["protocol"].get("credential") != device.credential:
 			differences.append("credential")
-		if set(self.__settings.session_tags(device, session["tags"])) != set(session["tags"]):
+		if session["id"] in self.__claims:
+			differences.append("ownership tag")
+		elif set(self.__settings.session_tags(device, session["tags"])) != set(session["tags"]):
 			differences.append("tags")
 		return differences
 
@@ -971,8 +1085,10 @@ class Report:
 		rows.update({f"Credentials {outcome}": number for outcome, number in sorted(self.credentials.items())})
 		return [{"label": label, "value": str(number)} for label, number in rows.items()]
 
-	def publish(self, transitus: TransitusClient, apply: bool) -> None:
-		transitus.run.set_result(summary=self.done_line(apply), status="warning" if self.count("conflict") or self.without_login or self.refused else "success", rows=self.rows())
+	def publish(self, transitus: TransitusClient, apply: bool, status: "ResultStatus | None" = None) -> None:
+		if status is None:
+			status = "warning" if self.count("conflict") or self.without_login or self.refused else "success"
+		transitus.run.set_result(summary=self.done_line(apply), status=status, rows=self.rows())
 
 
 # endregion
@@ -987,7 +1103,11 @@ def sync(settings: Settings, transitus: TransitusClient, client: InventoryClient
 	folders = FolderIndex(cast("list[Row]", transitus.folders.list()))
 	sessions = cast("list[Row]", transitus.sessions.list())
 
-	changes = Planner(settings, folders, sessions).plan(devices, ProgressReporter(transitus))
+	planner = Planner(settings, folders, sessions)
+	changes = planner.plan(devices, ProgressReporter(transitus), tree.unusable)
+	# A refused run is reported like a dry run
+	blocked = planner.refusal(changes, tree.returned)
+	apply = settings.apply and blocked is None
 	applier = Applier(transitus, settings, folders)
 	for line in tree.skipped:
 		print(f"skip {line}")
@@ -999,10 +1119,10 @@ def sync(settings: Settings, transitus: TransitusClient, client: InventoryClient
 		if change.folder in occupied:
 			continue
 		reason = None
-		if settings.apply:
+		if apply:
 			change, reason = applier.attempt(change)
 		if reason is None:
-			print(change.line(settings.apply))
+			print(change.line(apply))
 			done.append(change)
 			continue
 		print(f"skip {change.subject}: {reason}")
@@ -1010,8 +1130,13 @@ def sync(settings: Settings, transitus: TransitusClient, client: InventoryClient
 		if change.session:
 			occupied.update(folders.lineage(change.session.get("folder") or TOP))
 	report = Report(done, tree.skipped, credentials, refused)
-	print(report.done_line(settings.apply))
-	report.publish(transitus, settings.apply)
+	print(report.done_line(apply))
+	report.publish(transitus, apply, None if blocked is None else "error" if settings.apply else "warning")
+	if blocked is None:
+		return
+	if settings.apply:
+		raise RefusedError(blocked)
+	print(f"warning: {blocked}", file=sys.stderr)
 
 
 def main() -> None:
@@ -1026,6 +1151,9 @@ def main() -> None:
 	except InventoryError as error:
 		print(f"error: {error}", file=sys.stderr)
 		sys.exit(1)
+	except RefusedError as error:
+		print(f"error: {error}", file=sys.stderr)
+		sys.exit(3)
 
 
 # endregion

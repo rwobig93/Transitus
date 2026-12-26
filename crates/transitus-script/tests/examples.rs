@@ -459,6 +459,7 @@ const INVENTORY_SYNC_PARAMETERS: &[&str] = &[
     "vault_field",
     "insecure_http",
     "protocol_rules",
+    "max_delete_percent",
     "apply",
 ];
 

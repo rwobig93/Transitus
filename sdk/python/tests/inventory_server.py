@@ -131,6 +131,25 @@ class InventoryServer:
 				device[key] = None
 		return self
 
+	def without_primary_ip(self, name: str) -> Self:
+		"""Clears the primary IP of the device called `name`."""
+		device = next(row for row in self.__tables["devices"] if row["name"] == name)
+		for key in ("primary_ip", "primary_ip4", "primary_ip6"):
+			if key in device:
+				device[key] = None
+		return self
+
+	def without_name(self, name: str) -> Self:
+		"""Clears the name of the device called `name`."""
+		next(row for row in self.__tables["devices"] if row["name"] == name)["name"] = None
+		return self
+
+	def without_objects(self) -> Self:
+		"""Answers the device and virtual machine lists with no rows."""
+		for table in ("devices", "virtual-machines"):
+			self.__tables[table].clear()
+		return self
+
 	def page(self, table: str, query: dict[str, list[str]]) -> dict[str, Any] | None:
 		"""The response body for a table and query, or None when the table is unknown. Raises ValueError for a bad limit or offset."""
 		rows = self.__tables.get(table)

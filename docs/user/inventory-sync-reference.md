@@ -23,13 +23,14 @@ The names are the same for both products. A script declares them in its `transit
 | `unknown_location_folder` | `Unknown` | Name of the folder for a device or virtual machine with no site or location. Empty puts it at the top of the tree |
 | `include_tags` | empty | Comma-separated tags; a device or virtual machine needs at least one. Empty takes everything. |
 | `exclude_tags` | empty | Comma-separated tags; a device or virtual machine with any of them is left out |
-| `require_ip` | on | Leave out devices and virtual machines without a primary IP. Also sent to the server as `has_primary_ip=true` |
+| `require_ip` | on | Leave out devices and virtual machines without a primary IP. A session one of them already has is kept as it is |
 | `rack_info` | on | Keep the session description in step with the device's rack |
 | `copy_tags` | on | Put the tags of the device or virtual machine on the session as `<source>:<tag name>` and keep them in step |
 | `use_vault_field` | on | Assign a vault credential from a custom field of the device or virtual machine |
 | `vault_field` | `transitus_vault_entry` | Key of that custom field, entered exactly as defined on the server - not its label. A dotted path such as `vault.entry` reads a nested value |
 | `insecure_http` | off | Send the API token over an `http://` URL that is not on this machine. The token then travels in clear text. Without it such a URL is refused |
 | `protocol_rules` | empty | One rule per line, `PROTOCOL: keys => values`, that picks the protocol of each session from the fields of its device or virtual machine, see [Protocol rules](#protocol-rules). Empty leaves every protocol as it is |
+| `max_delete_percent` | `100` | Deletion limit: refuse a run that would delete more than this percentage of the managed sessions, see [Deletion limit](#deletion-limit). `100` means no limit; `25` suits scheduled runs |
 | `apply` | off | Off is a dry run that only reports. On saves the changes |
 
 Runs before the `vm_folder` default became empty put virtual machines in `Servers`: the next run with `apply` on moves those sessions once and deletes the emptied `Servers` folders. Set `vm_folder=Servers` to keep that layout
@@ -81,19 +82,30 @@ A folder in the tree is reused when a folder with that name already exists at th
 
 ## Ownership and safety
 
-Every session a script creates carries two tags, where `<source>` is `netbox` or `nautobot`, `<host>` is the host name of `url` and `<id>` is the device id on the server:
+Every session a script creates carries two tags, where `<source>` is `netbox` or `nautobot` and `<id>` is the device id on the server. `<server>` is the host name and port of `url`, followed by its path when it has one, for example `netbox.example.net:443` or `example.net:8443/netbox`. The port is always written, also the default of the scheme; a `,` in the path is written as `%2C`:
 
-- `inventory:<source>:<host>`
-- `inventory:<source>:<host>:device:<id>`
+- `inventory:<source>:<server>`
+- `inventory:<source>:<server>:device:<id>`
 
-The session of a virtual machine carries `inventory:<source>:<host>:vm:<id>` instead of the device tag, with the id of the virtual machine. A device and a virtual machine can have the same id; the two tags keep them apart. Sessions made before virtual machines were supported keep their device tag and stay owned
+The session of a virtual machine carries `inventory:<source>:<server>:vm:<id>` instead of the device tag, with the id of the virtual machine. A device and a virtual machine can have the same id; the two tags keep them apart. A URL too long for a tag of 256 characters is refused with exit code 2. A `url` with another host, port or path is another server: its run does not own the sessions the earlier one made and reports them as a `conflict`
 
 A script changes only what it owns:
 
 - Only a session that carries the device or virtual machine tag is updated, moved or deleted. Turning `sync_devices` or `sync_vms` off makes every session of that kind unwanted, so the next run deletes them and the folders they emptied. The other tags of a managed session are kept, except the copied device tags described in [Tags](#tags)
 - A session without the device tag but with the same name in a folder of the tree is left alone and reported as a `conflict`. It is not adopted
+- A device or virtual machine the server returns without a name, or without a primary IP while `require_ip` is on, keeps the session it has: it is not updated, moved or deleted, and reported as `skip <folder>/<name>: kept, <reason>`. One that `include_tags` or `exclude_tags` leaves out, or whose kind is turned off, stays deletable
 - A folder is deleted only when this run emptied it and it has no subfolders
 - Manual folders and manual sessions are therefore never changed
+
+### Tags of earlier versions
+
+Earlier versions wrote `<host>` alone, without the port, so two servers on one host shared their tags. Such a session is taken over only when the server still returns its device or virtual machine and both the name and the host of the session are those the run would give it. It then gets the new tags, loses the old ones and is listed as `update` with `ownership tag` (or as `move` when it is in another folder). Every other session with an old tag is left as it is, reported as `skip <folder>/<name>: tagged without port, not changed`, and never deleted, also when its device is gone. It holds its name like a session made by hand, so a device with the same name is a `conflict`. A device renamed since the last run of the earlier version gets a new session beside the old one. Delete or rename the old session yourself
+
+### Deletion limit
+
+With `max_delete_percent` below `100`, a run is refused as a whole when it would delete more than 5 sessions and more than that percentage of the managed sessions of this server, or when the server returns no device and no virtual machine while managed sessions exist. Deleted folders are not counted. A refused run prints the plan, changes nothing and ends with exit code 3 and the line `error: refused: this run would delete N of M managed sessions. ...`. A dry run prints the same as a warning and ends with exit code 0. A scheduled run is never asked: `transitus-cli` reports exit code 1 and `the script exited with code 3`
+
+With a limit set, turning `sync_devices` or `sync_vms` off can need `--arg max_delete_percent=100` for that one run. A copy of an earlier version of a script ignores the parameter without an error, so copy the script again before you rely on it
 
 The fields a run owns on a session it manages:
 
@@ -189,6 +201,7 @@ A value without `.*` must equal the whole text: `Rdp: tag => windows` does not m
 Both scripts use the REST API with `GET /api/dcim/devices/`, `/api/dcim/locations/` and `/api/dcim/racks/`, and for NetBox also `/api/dcim/sites/`. With `sync_vms` on they also read `/api/virtualization/virtual-machines/`, and the Nautobot script `/api/virtualization/clusters/` for the location of each cluster. With `sync_devices` off the devices and racks are not read, and with `sync_vms` off the virtual machines and clusters are not
 
 - Every list is read with `limit=200` and an `offset` the script computes. The script never follows the `next` link, because its scheme and host can be wrong behind a proxy
+- Every device and virtual machine is read, those without a primary IP included, so that the script can keep their sessions
 - NetBox custom fields are read as `custom_fields[<name>]`, Nautobot custom fields as `custom_fields[<key>]`
 - Nautobot requests add `?depth=1` and pin no API version, so they work on Nautobot 2.x and 3.x. A choice field such as the rack face arrives as a string or as `{value, label}`, and the script accepts both
 
@@ -203,6 +216,8 @@ done: <c> created, <u> updated, <d> deleted, <k> conflicts
 ```
 
 Without `apply` it starts with `would` and reports what a run would do, with the same counts
+
+The script exits with `0` after a run, `1` when the server cannot be read, `2` for a wrong parameter or token and `3` when the [deletion limit](#deletion-limit) refused the run
 
 ## Test fixtures
 

@@ -101,7 +101,18 @@ class SyncCases(test_client.ServerTestCase):
 	def serve(self, max_limit: int = 1000) -> InventoryServer:
 		server = InventoryServer(self.product, max_limit).start()
 		self.addCleanup(server.stop)
+		self.port = server.url.rpartition(":")[2]
 		return server
+
+	@property
+	def legacy_origin(self) -> str:
+		"""The server tag earlier versions wrote, without the port."""
+		return f"inventory:{self.product.name}:127.0.0.1"
+
+	@property
+	def origin(self) -> str:
+		"""The server tag of the server `serve` started last."""
+		return f"{self.legacy_origin}:{self.port}"
 
 	def run_script(
 		self,
@@ -177,16 +188,12 @@ class SyncCases(test_client.ServerTestCase):
 		return str(number)
 
 	def vm_tags(self, number: int, *names: str) -> set[str]:
-		return {
-			f"inventory:{self.product.name}:127.0.0.1",
-			f"inventory:{self.product.name}:127.0.0.1:vm:{self.vm_id(number)}",
-			*(f"{self.product.name}:{self.tag_name(name)}" for name in names),
-		}
+		return {self.origin, f"{self.origin}:vm:{self.vm_id(number)}", *(f"{self.product.name}:{self.tag_name(name)}" for name in names)}
 
 	def tags_of(self, number: int) -> set[str]:
 		"""The ownership tags and the copied device tags of a fixture device."""
 		copied = {f"{self.product.name}:{self.tag_name(name)}" for name in DEVICE_TAGS[number]}
-		return {f"inventory:{self.product.name}:127.0.0.1", f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(number)}", *copied}
+		return {self.origin, f"{self.origin}:device:{self.device_id(number)}", *copied}
 
 	def tag_name(self, name: str) -> str:
 		"""A fixture tag name as the product spells it."""
@@ -220,7 +227,7 @@ class SyncCases(test_client.ServerTestCase):
 		self.assertEqual(self.view(), self.tree())
 		self.assertEqual(lines[-1], "done: 6 created, 0 updated, 0 deleted, 0 conflicts")
 		self.assertEqual(sorted(line for line in lines if line.startswith("create ")), sorted(f"create {path}" for path in self.tree()))
-		self.assertEqual([line for line in lines if line.startswith("skip")], [f"skip device {self.device_id(7)}: it has no name"])
+		self.assertEqual(sorted(line for line in lines if line.startswith("skip")), [f"skip device {self.device_id(7)}: it has no name", "skip " + self.NO_IP])
 		sessions = self.sessions()
 		self.assertEqual(set(sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw2"]["tags"]), self.tags_of(2))
 		self.assertEqual(set(sessions["Munich/Cage B/Access Switch/lab-sw2"]["tags"]), self.tags_of(8))
@@ -353,7 +360,7 @@ class SyncCases(test_client.ServerTestCase):
 		self.amend(
 			session,
 			description="by hand",
-			tags=["mine", f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(3)}"],
+			tags=["mine", f"{self.origin}:device:{self.device_id(3)}"],
 			protocol={**session["protocol"], "host": "192.0.2.9"},
 		)
 
@@ -426,7 +433,7 @@ class SyncCases(test_client.ServerTestCase):
 
 		tags = self.sessions()["Berlin/Floor 1/Room 101/Core Switch/core-sw1"]["tags"]
 		self.assertEqual(len(tags), 32)
-		self.assertEqual(tags[:2], [f"inventory:{self.product.name}:127.0.0.1", f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(1)}"])
+		self.assertEqual(tags[:2], [self.origin, f"{self.origin}:device:{self.device_id(1)}"])
 		self.assertEqual(tags[2:], [f"{self.product.name}:t{number:02d}" for number in range(30)])
 		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
 
@@ -490,7 +497,7 @@ class SyncCases(test_client.ServerTestCase):
 		lines = self.sync(server, "require_ip=false")
 
 		self.assertNotIn("Munich/Cage B/Access Switch/no-ip-sw1", left_out)
-		self.assertEqual(requested, [["true"]])
+		self.assertEqual(requested, [None])
 		self.assertEqual([request.query.get("has_primary_ip") for request in server.requests if request.path == DEVICE_TABLE], [None])
 		self.assertEqual(self.view()["Munich/Cage B/Access Switch/no-ip-sw1"], ("no-ip-sw1", "", None))
 		self.assertEqual(lines[-1], "done: 1 created, 0 updated, 0 deleted, 0 conflicts")
@@ -529,7 +536,7 @@ class SyncCases(test_client.ServerTestCase):
 		self.assertEqual(set(sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw2"]["tags"]), self.tags_of(2))
 		self.assertEqual(set(sessions[f"{self.vm_place}/Web Server/web-vm1"]["tags"]), self.vm_tags(1, "production"))
 		self.assertEqual(set(sessions["Unknown/Web Server/orphan-vm1"]["tags"]), self.vm_tags(2, "lab"))
-		self.assertEqual([request.query.get("has_primary_ip") for request in server.requests if request.path == VM_TABLE], [["true"]])
+		self.assertEqual([request.query.get("has_primary_ip") for request in server.requests if request.path == VM_TABLE], [None])
 		self.assertEqual(self.sync(server, vms=True)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
 
 	def test_a_virtual_machine_without_an_ip_or_a_role_follows_require_ip(self) -> None:
@@ -618,8 +625,8 @@ class SyncCases(test_client.ServerTestCase):
 		self.assertEqual(self.device_id(1), self.vm_id(1))
 		self.sync(server, vms=True)
 		sessions = self.sessions()
-		self.assertIn(f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(1)}", sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw1"]["tags"])
-		self.assertIn(f"inventory:{self.product.name}:127.0.0.1:vm:{self.vm_id(1)}", sessions[f"{self.vm_place}/Web Server/web-vm1"]["tags"])
+		self.assertIn(f"{self.origin}:device:{self.device_id(1)}", sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw1"]["tags"])
+		self.assertIn(f"{self.origin}:vm:{self.vm_id(1)}", sessions[f"{self.vm_place}/Web Server/web-vm1"]["tags"])
 
 		self.sync(server, "exclude_tags=retired", vms=True)
 
@@ -649,7 +656,7 @@ class SyncCases(test_client.ServerTestCase):
 		server = self.serve()
 		self.sync(server, vms=True)
 		session = self.sessions()["Munich/Access Switch/lab-sw1"]
-		self.assertIn(f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(4)}", session["tags"])
+		self.assertIn(f"{self.origin}:device:{self.device_id(4)}", session["tags"])
 		self.amend(session, protocol={**session["protocol"], "host": "192.0.2.9"})
 
 		updated = self.sync(server, vms=True)
@@ -664,6 +671,163 @@ class SyncCases(test_client.ServerTestCase):
 			line = self.refused(f"{name}=a/b")
 
 			self.assertTrue(line.startswith(f"error: {name} must not contain /"), line)
+
+	# endregion
+
+	# region The deletion limit
+
+	NO_IP = "no-ip-sw1: it has no primary IP"
+
+	def refused_run(self, server: InventoryServer, *arguments: str) -> "subprocess.CompletedProcess[str]":
+		"""Runs with `apply=true`, expects the deletion limit to refuse it and checks that nothing changed."""
+		before = (self.sessions(), self.folders())
+		process = self.run_script(server, "apply=true", *arguments)
+		self.assertEqual(process.returncode, 3, process.stdout + process.stderr)
+		self.assertEqual((self.sessions(), self.folders()), before)
+		return process
+
+	def refusal(self, deletes: int, managed: int) -> str:
+		return f"refused: this run would delete {deletes} of {managed} managed sessions. Check the server answer and the filters, or run once with max_delete_percent=100"
+
+	def test_without_the_parameter_an_empty_answer_and_mass_deletes_apply_as_before(self) -> None:
+		server = self.serve()
+		self.sync(server)
+
+		lines = self.sync(server.without_objects())
+
+		self.assertEqual(self.sessions(), {})
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 16 deleted, 0 conflicts")
+
+	def test_an_empty_answer_deletes_nothing_and_exits_3(self) -> None:
+		server = self.serve()
+		self.sync(server, "include_tags=lab")
+
+		process = self.refused_run(server.without_objects(), "max_delete_percent=99")
+
+		self.assertEqual(process.stderr, f"error: {self.refusal(2, 2)}\n")
+		lines = process.stdout.splitlines()
+		self.assertIn("would delete Munich/Access Switch/lab-sw1", lines)
+		self.assertTrue(lines[-1].startswith("would done: 0 created, 0 updated, "), lines[-1])
+
+	def test_deletes_above_the_limit_refuse_the_whole_run(self) -> None:
+		server = self.serve().add_devices(10)
+		self.sync(server)
+		session = self.sessions()["Munich/Access Switch/lab-sw1"]
+		self.amend(session, description="by hand")
+
+		process = self.refused_run(server, "exclude_tags=production", "max_delete_percent=25")
+
+		self.assertEqual(process.stderr, f"error: {self.refusal(14, 16)}\n")
+		self.assertIn("would update Munich/Access Switch/lab-sw1: description", process.stdout.splitlines())
+
+	def test_max_delete_percent_100_deletes(self) -> None:
+		server = self.serve().add_devices(10)
+		self.sync(server)
+
+		self.sync(server, "exclude_tags=production", "max_delete_percent=100")
+
+		self.assertEqual(len(self.sessions()), 2)
+
+	def test_five_deletes_pass_below_the_floor(self) -> None:
+		server = self.serve()
+		self.sync(server, vms=True)
+
+		self.sync(server, "exclude_tags=production", "max_delete_percent=0", vms=True)
+
+		self.assertEqual(len(self.sessions()), 3)
+
+	def test_a_dry_run_reports_the_refusal_and_exits_0(self) -> None:
+		server = self.serve().add_devices(10)
+		self.sync(server)
+		before = self.sessions()
+
+		process = self.run_script(server, "exclude_tags=production", "max_delete_percent=25")
+
+		self.assertEqual((process.returncode, process.stderr), (0, f"warning: {self.refusal(14, 16)}\n"), process.stdout)
+		self.assertEqual(self.sessions(), before)
+
+	def test_a_limit_that_is_no_percentage_is_a_usage_error(self) -> None:
+		for value in ("101", "-1", "half"):
+			line = self.refused(f"max_delete_percent={value}")
+
+			self.assertEqual(line, "error: max_delete_percent must be a whole number from 0 to 100", value)
+
+	# endregion
+
+	# region Kept objects and the ownership tag
+
+	def test_a_device_that_lost_its_ip_or_name_keeps_its_session(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		before = self.sessions()
+
+		lines = self.sync(server.without_primary_ip("lab-sw1").without_name("spare-sw1"), "max_delete_percent=0")
+
+		self.assertEqual(self.sessions(), before)
+		self.assertIn("skip Munich/Access Switch/lab-sw1: kept, it has no primary IP", lines)
+		self.assertIn("skip Berlin/Floor 1/Access Switch/spare-sw1: kept, it has no name", lines)
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def make_legacy(self) -> None:
+		"""Rewrites every ownership tag to the form without the port."""
+		for session in self.sessions().values():
+			self.amend(session, tags=[tag.replace(self.origin, self.legacy_origin) for tag in session["tags"]])
+
+	def test_a_legacy_tag_is_adopted_without_duplicates(self) -> None:
+		server = self.serve()
+		self.sync(server, vms=True)
+		self.make_legacy()
+		self.amend(self.sessions()["Munich/Access Switch/lab-sw1"], folder=None)
+		before = {session["name"]: session["id"] for session in self.sessions().values()}
+
+		lines = self.sync(server, "max_delete_percent=0", vms=True)
+
+		self.assertEqual(self.view(), {**self.tree(), **self.vm_tree()})
+		self.assertEqual({session["name"]: session["id"] for session in self.sessions().values()}, before)
+		self.assertIn("update Berlin/Firewall/edge-fw1: ownership tag", lines)
+		self.assertIn("move lab-sw1 -> Munich/Access Switch/lab-sw1", lines)
+		self.assertEqual(lines[-1], "done: 0 created, 8 updated, 0 deleted, 0 conflicts")
+		self.assertEqual(set(self.sessions()["Berlin/Firewall/edge-fw1"]["tags"]), self.tags_of(3))
+		self.assertEqual(self.sync(server, vms=True)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_legacy_session_of_another_server_is_not_deleted(self) -> None:
+		server = self.serve()
+		foreign = self.add_manual("Elsewhere", "other-sw")
+		self.amend(foreign, tags=[self.legacy_origin, f"{self.legacy_origin}:device:{self.device_id(1)}"])
+		before = self.sessions()["Elsewhere/other-sw"]
+
+		lines = self.sync(server)
+
+		self.assertEqual(self.sessions()["Elsewhere/other-sw"], before)
+		self.assertIn("skip Elsewhere/other-sw: tagged without port, not changed", lines)
+		self.assertEqual(lines[-1], "done: 6 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_legacy_session_is_claimed_only_when_name_and_host_match(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		self.make_legacy()
+		lab = self.sessions()["Munich/Access Switch/lab-sw1"]
+		self.amend(lab, protocol={**lab["protocol"], "host": "192.0.2.9"})
+		self.amend(self.sessions()["Berlin/Firewall/edge-fw1"], name="old-name")
+
+		lines = self.sync(server)
+
+		sessions = self.sessions()
+		self.assertIn("conflict Munich/Access Switch/lab-sw1: another session already has this name in the folder", lines)
+		self.assertIn("skip Munich/Access Switch/lab-sw1: tagged without port, not changed", lines)
+		self.assertIn("skip Berlin/Firewall/old-name: tagged without port, not changed", lines)
+		self.assertEqual(sessions["Munich/Access Switch/lab-sw1"]["protocol"]["host"], "192.0.2.9")
+		self.assertIn("Berlin/Firewall/old-name", sessions)
+		self.assertIn("Berlin/Firewall/edge-fw1", sessions)
+		self.assertEqual(lines[-1], "done: 1 created, 4 updated, 0 deleted, 1 conflicts")
+
+	def test_a_url_too_long_for_the_ownership_tag_is_a_usage_error(self) -> None:
+		server = self.serve()
+
+		process = self.run_script(server, f"url={server.url}/{'x' * 220}", "apply=true")
+
+		self.assertEqual((process.returncode, process.stderr), (2, "error: url is too long for the ownership tag of its sessions\n"))
+		self.assertEqual(server.requests, [])
 
 	# endregion
 
@@ -1046,6 +1210,8 @@ class SyncCases(test_client.ServerTestCase):
 
 	def matched(self, rules: str, protocol: str = "Rdp", *arguments: str, vms: bool = False) -> list[str]:
 		"""The paths of the sessions that end up with `protocol` after a run with `rules`; a second run must change nothing."""
+		# A new server has a new port and so another ownership tag
+		self.wipe()
 		server = self.serve()
 		self.sync(server, f"protocol_rules={rules}", *arguments, vms=vms)
 		self.assertEqual(self.sync(server, f"protocol_rules={rules}", *arguments, vms=vms)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
@@ -1265,6 +1431,34 @@ class RefusedSessionTests(unittest.TestCase):
 					self.attempt(script, fake, action, detail)
 
 				self.assertEqual((type(raised.exception).__name__, len(fake.sessions.saved)), ("InventoryError", 1), f"{script}: {action}")
+
+
+class ServerTagTests(unittest.TestCase):
+	"""The ownership tag both scripts derive from the URL."""
+
+	SCRIPTS = ("inventory_netbox.py", "inventory_nautobot.py")
+
+	def test_the_tag_always_carries_the_port(self) -> None:
+		cases = {
+			"https://inventory.example": "inventory.example:443",
+			"https://Inventory.example:443/": "inventory.example:443",
+			"https://inventory.example:8443/netbox/": "inventory.example:8443/netbox",
+			"http://127.0.0.1": "127.0.0.1:80",
+			"https://inventory.example/a,b": "inventory.example:443/a%2Cb",
+		}
+		for script in self.SCRIPTS:
+			module = ProtocolRulesTests.module(script)
+			for url, tail in cases.items():
+				settings = module.Settings.from_arguments([f"url={url}"])
+
+				self.assertEqual(settings.server_tag, f"inventory:{module.SOURCE}:{tail}", f"{script}: {url}")
+
+	def test_a_port_that_is_no_number_is_a_usage_error(self) -> None:
+		for script in self.SCRIPTS:
+			module = ProtocolRulesTests.module(script)
+
+			with self.assertRaisesRegex(module.UsageError, "port", msg=script):
+				module.Settings.from_arguments(["url=https://inventory.example:70000"])
 
 
 class PlainHttpTests(unittest.TestCase):

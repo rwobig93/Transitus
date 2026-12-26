@@ -154,10 +154,16 @@ While Transitus is open it can start the sync itself, with no cron or task. The 
 
 This works only while Transitus is open and the vault is unlocked. Use cron or a task, as below, for a sync that must run while you are away
 
+### Limit what a scheduled run may delete
+
+Nobody reads the plan of a scheduled run before it is applied, and a server that answers with an empty or cut-off list would delete the sessions it left out. The examples below pass `--arg max_delete_percent=25`: a run that would delete more is refused as a whole, see [Deletion limit](inventory-sync-reference.md#deletion-limit)
+
+A copy of an earlier version of a script in your library ignores this argument without an error, so copy the script again first
+
 ### Cron
 
 ```text
-0 2 * * * /usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg apply=true --timeout 900 --log "$HOME/.local/share/Transitus/logs/netbox-sync.log"
+0 2 * * * /usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg max_delete_percent=25 --arg apply=true --timeout 900 --log "$HOME/.local/share/Transitus/logs/netbox-sync.log"
 ```
 
 ### systemd user timer
@@ -170,7 +176,7 @@ Description=Sync Transitus sessions from NetBox
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_name=netbox --arg apply=true --timeout 900 --log %h/.local/share/Transitus/logs/netbox-sync.log
+ExecStart=/usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_name=netbox --arg max_delete_percent=25 --arg apply=true --timeout 900 --log %h/.local/share/Transitus/logs/netbox-sync.log
 ```
 
 Save `~/.config/systemd/user/transitus-netbox-sync.timer`:
@@ -199,7 +205,7 @@ Build the action with the paths of your install, then register the task as in [S
 
 ```powershell
 $cli = "$env:LOCALAPPDATA\Programs\Transitus\transitus-cli.exe"
-$action = New-ScheduledTaskAction -Execute $cli -Argument "run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file=`"$env:USERPROFILE\netbox-token.txt`" --arg apply=true --timeout 900 --log `"$env:LOCALAPPDATA\Transitus\logs\netbox-sync.log`""
+$action = New-ScheduledTaskAction -Execute $cli -Argument "run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file=`"$env:USERPROFILE\netbox-token.txt`" --arg max_delete_percent=25 --arg apply=true --timeout 900 --log `"$env:LOCALAPPDATA\Transitus\logs\netbox-sync.log`""
 ```
 
 The `S4U` task of that guide can read the token file. To use a script secret instead, store the account password with the task, turn on unattended unlock for the account and replace the `auth_file` argument with `--arg auth_name=netbox`
@@ -255,6 +261,7 @@ Transitus refuses to save a session with the credential the server names when th
 | Exit code 6 | The local API is off in the settings or by policy | Turn it on under **Settings > Automation**, or ask your administrator, see [Local automation API policy](../admin/local-api-policy.md) |
 | Exit code 5 | `transitus-cli` could not authenticate to the running Transitus | See the [troubleshooting table](cli-reference.md#troubleshooting). `--headless` skips the running Transitus |
 | Exit code 4 | Another headless run is using the store | Space the runs apart or add `--lock-wait 300` |
+| Exit code 1, `the script exited with code 3`, `refused: this run would delete ...` | The run would delete more than `max_delete_percent` allows, or the server returned no objects | Check the server answer and the filters. When the deletions are wanted, run once with `--arg max_delete_percent=100` |
 | Exit code 2 before the script starts | A missing `url`, or an `--arg` that looks like a credential or does not fit its parameter | Read the message, it names the parameter |
 | Exit code 1, `the script exited with code 2`, `API token from auth_file ...` | The token file is missing, unreadable or empty | Check the path and that the account running the job can read the file |
 | Exit code 1, `script secret ... is not listed in this script's manifest` | The `secrets` line of the manifest does not name the secret | Add the name to the `secrets` line |

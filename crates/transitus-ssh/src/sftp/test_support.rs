@@ -41,6 +41,8 @@ struct Knobs {
     real_paths: Vec<(String, String)>,
     /// Runs once, as the next read or write is opened.
     on_open: Option<Box<dyn FnOnce() + Send>>,
+    /// Paths `stat` fails for.
+    unlookable: Vec<String>,
     /// Paths nothing can be renamed to.
     unnameable: Vec<String>,
     rename_replaces: bool,
@@ -134,6 +136,15 @@ impl TestFs {
         knobs.unnameable.retain(|known| known != path);
         if refuse {
             knobs.unnameable.push(path.to_owned());
+        }
+    }
+
+    /// Makes looking at `path` fail, like a server that is busy (or work again).
+    pub fn refuse_looking_at(&self, path: &str, refuse: bool) {
+        let mut knobs = self.knobs();
+        knobs.unlookable.retain(|known| known != path);
+        if refuse {
+            knobs.unlookable.push(path.to_owned());
         }
     }
 
@@ -303,6 +314,9 @@ impl RemoteFs for TestFs {
 
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>, SftpError>> {
         Box::pin(async move {
+            if self.knobs().unlookable.iter().any(|known| known == path) {
+                return Err(SftpError::Protocol("busy".to_owned()));
+            }
             let mut entry = self.inner.stat(path).await?;
             if let (Some(entry), Some(size)) = (&mut entry, self.knobs().size_override)
                 && entry.kind == super::EntryKind::File

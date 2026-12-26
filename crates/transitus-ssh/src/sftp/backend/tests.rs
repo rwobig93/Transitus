@@ -1223,6 +1223,91 @@ async fn trying_a_failed_replace_again_never_risks_the_only_whole_copy() {
 }
 
 #[tokio::test]
+async fn a_failed_look_never_gives_up_the_only_whole_copy() {
+    let h = Harness::new();
+    let job = stranded_upload(&h, b"whole").await;
+    let part = job.remote_part();
+    h.fs.refuse_renaming_to("/srv/f", false);
+
+    for path in ["/srv/f", &part] {
+        h.fs.refuse_looking_at(path, true);
+        h.queue.retry(job.id);
+        let failed = h.queue.wait(job.id).await.unwrap();
+        h.fs.refuse_looking_at(path, false);
+
+        assert!(failure(&failed).contains("busy"), "{failed:?}");
+        assert!(failed.part_is_only_copy, "{path}");
+        assert_eq!(h.fs.inner.contents(&part).unwrap(), b"whole");
+    }
+}
+
+#[tokio::test]
+async fn a_kept_upload_goes_over_a_file_that_took_the_name_since() {
+    let h = Harness::new();
+    let job = stranded_upload(&h, b"whole").await;
+    h.fs.refuse_renaming_to("/srv/f", false);
+    h.fs.inner.add_file("/srv/f", b"half of something");
+    h.fs.fault_writes(Fault::FailAfter(0));
+
+    h.queue.retry(job.id);
+    let failed = h.queue.wait(job.id).await.unwrap();
+
+    assert!(failure(&failed).contains("injected failure"), "{failed:?}");
+    assert!(!failed.part_is_only_copy);
+    assert_eq!(h.fs.inner.contents("/srv/f").unwrap(), b"whole");
+}
+
+#[tokio::test]
+async fn a_kept_upload_that_is_gone_is_an_error_unless_it_is_in_place() {
+    for (there, in_place) in [
+        (None, false),
+        (Some(&b"other"[..]), false),
+        (Some(b"whole!"), true),
+    ] {
+        let h = Harness::new();
+        let job = stranded_upload(&h, b"whole!").await;
+        h.fs.refuse_renaming_to("/srv/f", false);
+        h.fs.inner.remove_file(&job.remote_part()).await.unwrap();
+        if let Some(content) = there {
+            h.fs.inner.add_file("/srv/f", content);
+        }
+
+        h.queue.retry(job.id);
+        let ended = h.queue.wait(job.id).await.unwrap();
+
+        assert_eq!(ended.part_is_only_copy, !in_place, "{there:?}");
+        if in_place {
+            assert_eq!(ended.state, TransferState::Completed, "{ended:?}");
+        } else {
+            assert!(failure(&ended).contains("upload the file again"));
+            assert_eq!(h.fs.inner.contents("/srv/f").as_deref(), there);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_mode_never_removes_the_only_whole_copy() {
+    let h = Harness::new();
+    with_mode(&h, 0o600).await;
+    h.fs.refuse_removing("/srv/f", true);
+    let options = TransferOptions::default().agreed_to_replace();
+    let request = TransferRequest::upload(TransferProtocol::Sftp, h.local("f"), "/srv/f");
+    let job = h.finish(request.with_options(options)).await;
+    assert!(job.part_is_only_copy, "{job:?}");
+    let part = job.remote_part();
+    h.fs.inner.set_permissions(&part, 0o644).await.unwrap();
+    h.fs.refuse_permissions(0o644);
+
+    h.queue.retry(job.id);
+    let refused = h.queue.wait(job.id).await.unwrap();
+
+    assert!(failure(&refused).contains("would expose it"), "{refused:?}");
+    assert!(failure(&refused).contains(&part), "{refused:?}");
+    assert!(refused.part_is_only_copy);
+    assert_eq!(h.fs.inner.contents(&part).unwrap(), pattern(300_000));
+}
+
+#[tokio::test]
 async fn resuming_a_failed_replace_puts_the_kept_file_in_place() {
     for source_changed in [false, true] {
         let h = Harness::new();

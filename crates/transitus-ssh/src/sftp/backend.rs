@@ -92,7 +92,7 @@ impl TransferBackend for FsTransferBackend {
     ) -> BoxFuture<'_, Result<TransferOutcome, TransferError>> {
         Box::pin(async move {
             match job.direction {
-                TransferDirection::Upload => self.upload(&job, &ctx).await,
+                TransferDirection::Upload => self.upload(job, &ctx).await,
                 TransferDirection::Download => self.download(&job, &ctx).await,
             }
         })
@@ -345,13 +345,18 @@ impl FsTransferBackend {
 
     async fn upload(
         &self,
-        job: &TransferJob,
+        mut job: TransferJob,
         ctx: &TransferContext,
     ) -> Result<TransferOutcome, TransferError> {
+        paths::check_local_target(&job.local_path)?;
+        let rescued = job.part_is_only_copy;
+        if rescued {
+            self.rescue(&job, ctx).await?;
+            job.part_is_only_copy = false;
+        }
+        let job = &job;
         let source = job.local_path.as_path();
-        paths::check_local_target(source)?;
         let dest = job.remote_path.as_str();
-        let rescued = job.part_is_only_copy && self.rescue(job, ctx).await?;
         let meta = tokio::fs::metadata(source)
             .await
             .map_err(|err| TransferError::local("cannot read the local file", &err))?;
@@ -371,10 +376,10 @@ impl FsTransferBackend {
                 return Ok(TransferOutcome::Skipped);
             }
             if conflict == ConflictPolicy::Resume && existing.size == Some(total) {
-                if !job.part_is_only_copy {
+                if !rescued {
                     return Ok(TransferOutcome::Skipped);
                 }
-                if rescued && self.upload_tail_matches(job, ctx, dest, total).await? {
+                if self.upload_tail_matches(job, ctx, dest, total).await? {
                     return Ok(TransferOutcome::Completed);
                 }
             }
@@ -425,7 +430,7 @@ impl FsTransferBackend {
 
     /// Gives the complete upload at `part` the mode and, if the server lets it, the owner of
     /// `old`, the file at the destination it is about to replace. Fails, with the upload
-    /// removed, when it would be more open than `old`.
+    /// removed unless it may be the only whole copy, when it would be more open than `old`.
     async fn take_over(
         &self,
         job: &TransferJob,
@@ -461,34 +466,80 @@ impl FsTransferBackend {
             }
             return Ok(());
         }
-        let _ = self.fs.remove_file(part).await;
+        if !job.part_is_only_copy {
+            let _ = self.fs.remove_file(part).await;
+        }
         Err(TransferError::Remote(format!(
             "the server does not allow setting permissions ({refused}), so replacing this file \
              would expose it; delete it on the server first"
         )))
     }
 
-    /// After an attempt that ended [`TransferError::Stranded`]: when nothing has the real name,
-    /// gives it to the whole file of that attempt, so the server holds a whole file under it
-    /// before this attempt writes anything. Returns whether it did.
-    async fn rescue(
+    /// After an attempt that ended [`TransferError::Stranded`]: gives the whole file of that
+    /// attempt its real name, so the server holds a whole file under it before this attempt
+    /// writes anything. Until the file is seen there, its temporary name stays untouched and
+    /// protected.
+    async fn rescue(&self, job: &TransferJob, ctx: &TransferContext) -> Result<(), TransferError> {
+        let dest = job.remote_path.as_str();
+        let part = job.remote_part();
+        let kept = |err: TransferError| match err {
+            TransferError::Stranded(_) => err,
+            err => TransferError::Stranded(format!("{err}; {}", complete_upload_at(&part))),
+        };
+        let found = async {
+            let whole = self.fs.stat(&part).await?;
+            if whole.is_some() {
+                match self.at_destination(job).await? {
+                    None => self.fs.rename(&part, dest).await?,
+                    Some(_) if !job.options.may_replace() => {
+                        return Err(TransferError::Exists(display_safe(dest)));
+                    }
+                    old => self.replace_with(job, ctx, &part, old.as_ref()).await?,
+                }
+            }
+            Ok((whole, self.fs.stat(dest).await?))
+        };
+        let (whole, there) = found.await.map_err(kept)?;
+        // Without the temporary file the last attempt may have worked although its answer was
+        // lost: then the destination has the size of the upload.
+        let in_place = there.is_some_and(|there| match &whole {
+            Some(whole) => there.size == whole.size,
+            None => there.size.is_some() && there.size == job.bytes_total,
+        });
+        if in_place {
+            ctx.progress.release_only_copy();
+            return Ok(());
+        }
+        Err(TransferError::Other(format!(
+            "neither `{}` nor `{}` is the complete upload now; check the folder on the server, \
+             then remove this transfer and upload the file again",
+            display_safe(dest),
+            display_safe(&part)
+        )))
+    }
+
+    /// Puts the complete upload at `part` over `old`, or over what took the name since.
+    async fn replace_with(
         &self,
         job: &TransferJob,
         ctx: &TransferContext,
-    ) -> Result<bool, TransferError> {
-        let part = job.remote_part();
-        let placed = async {
-            if self.fs.stat(&job.remote_path).await?.is_some()
-                || self.fs.stat(&part).await?.is_none()
-            {
-                return Ok(false);
-            }
-            self.fs.rename(&part, &job.remote_path).await?;
-            Ok(true)
+        part: &str,
+        old: Option<&FileEntry>,
+    ) -> Result<(), TransferError> {
+        // SFTP v3 renames do not replace, so without an atomic replace the old file goes
+        // first; from then on `part` can be the only whole copy.
+        if let Some(old) = old {
+            self.take_over(job, ctx, part, old).await?;
+        }
+        let dest = job.remote_path.as_str();
+        let Err(err) = self.fs.replace(part, dest).await else {
+            return Ok(());
         };
-        let placed = placed.await.map_err(|err| stranded(err, &part))?;
-        ctx.progress.release_only_copy();
-        Ok(placed)
+        // With the old file gone, `part` keeps the mode that goes with the real name.
+        if old.is_some() && matches!(self.fs.stat(dest).await, Ok(Some(_))) {
+            let _ = self.fs.set_permissions(part, PRIVATE_MODE).await;
+        }
+        Err(stranded(err, part))
     }
 
     /// Gives the complete upload at `part` its real name. The destination is looked at again:
@@ -519,19 +570,8 @@ impl FsTransferBackend {
             }
         }
         if job.options.may_replace() {
-            // SFTP v3 renames do not replace, so without an atomic replace the old file goes
-            // first; from then on `part` can be the only whole copy.
-            if let Some(old) = &old {
-                self.take_over(job, ctx, part, old).await?;
-            }
-            let Err(err) = self.fs.replace(part, dest).await else {
-                return Ok(TransferOutcome::Completed);
-            };
-            // With the old file gone, `part` keeps the mode that goes with the real name.
-            if old.is_some() && matches!(self.fs.stat(dest).await, Ok(Some(_))) {
-                let _ = self.fs.set_permissions(part, PRIVATE_MODE).await;
-            }
-            return Err(stranded(err, part));
+            self.replace_with(job, ctx, part, old.as_ref()).await?;
+            return Ok(TransferOutcome::Completed);
         }
         if job.options.conflict == ConflictPolicy::Skip {
             let _ = self.fs.remove_file(part).await;

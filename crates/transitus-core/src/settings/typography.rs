@@ -3,9 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The terminal and interface font sizes the app accepts, in pixels.
+/// The terminal font sizes the app accepts, in pixels.
 pub const MIN_FONT_SIZE: f32 = 6.0;
 pub const MAX_FONT_SIZE: f32 = 72.0;
+
+/// The interface font sizes the app accepts, in pixels. Narrower than the terminal's, because
+/// the whole interface is scaled by the size.
+pub const MIN_UI_FONT_SIZE: f32 = 9.0;
+pub const MAX_UI_FONT_SIZE: f32 = 24.0;
 
 /// The interface text size the shared text size constants are written for.
 pub const DEFAULT_UI_FONT_SIZE: f32 = 13.0;
@@ -64,8 +69,8 @@ impl TypographySettings {
             ui_font_family: self.ui_font_family.trim().to_owned(),
             ui_font_size: bound(
                 self.ui_font_size,
-                MIN_FONT_SIZE,
-                MAX_FONT_SIZE,
+                MIN_UI_FONT_SIZE,
+                MAX_UI_FONT_SIZE,
                 DEFAULT_UI_FONT_SIZE,
             ),
             terminal_font_family: self.terminal_font_family.trim().to_owned(),
@@ -146,10 +151,25 @@ mod tests {
         };
         let clamped = wild.clamped();
         assert_eq!(clamped.ui_font_family, "Inter");
-        assert_eq!(clamped.ui_font_size, MAX_FONT_SIZE);
+        assert_eq!(clamped.ui_font_size, MAX_UI_FONT_SIZE);
         assert_eq!(clamped.terminal_font_size, MIN_FONT_SIZE);
         assert_eq!(clamped.terminal_line_height, MAX_LINE_HEIGHT);
         assert_eq!(clamped.terminal_letter_spacing, MIN_LETTER_SPACING);
+    }
+
+    #[test]
+    fn the_ui_font_has_a_narrower_range_than_the_terminal_font() {
+        let sizes = |ui, terminal| {
+            let clamped = TypographySettings {
+                ui_font_size: ui,
+                terminal_font_size: terminal,
+                ..TypographySettings::default()
+            }
+            .clamped();
+            (clamped.ui_font_size, clamped.terminal_font_size)
+        };
+        assert_eq!(sizes(500.0, 72.0), (24.0, 72.0));
+        assert_eq!(sizes(1.0, 6.0), (9.0, 6.0));
     }
 
     #[test]

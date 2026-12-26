@@ -71,13 +71,16 @@ mod window_state;
 mod windows;
 mod workspace;
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 
 use console::{ConsoleFlags, GpuLossGuard, PanicReport, ParentConsole, StartupFailure};
 use transitus_core::build_info::VersionFlag;
 use transitus_core::logging::{self, AppLogRetention, GraphicsSignals};
 use transitus_core::paths::AppPaths;
-use transitus_core::settings::{GraphicsBackend, LoadedSettings, TypographySettings};
+use transitus_core::settings::{
+    DEFAULT_UI_FONT_SIZE, GraphicsBackend, LoadedSettings, TypographySettings,
+};
 use transitus_gpu_recovery::backend::{BackendChoice, BackendPlan};
 #[cfg(target_os = "linux")]
 use transitus_gpu_recovery::display::{DisplayBackend, DisplayEnv};
@@ -120,9 +123,35 @@ fn startup_use_x11(loaded: &LoadedSettings) -> bool {
     loaded.effective.use_x11
 }
 
-/// The typography to start with: the effective one.
-fn startup_typography(loaded: &LoadedSettings) -> TypographySettings {
-    loaded.effective.typography.clone()
+/// The `--default-ui-font` start-up flag: draw this run with the bundled interface font at its
+/// default size, so an unreadable choice can be changed back. Nothing is written.
+struct DefaultUiFontFlag {
+    requested: bool,
+}
+
+impl DefaultUiFontFlag {
+    /// Whether the first argument after the program name asks for the default font.
+    fn parse(args: impl IntoIterator<Item = OsString>) -> Self {
+        Self {
+            requested: args
+                .into_iter()
+                .nth(1)
+                .is_some_and(|arg| arg == "--default-ui-font"),
+        }
+    }
+
+    fn apply(&self, mut typography: TypographySettings) -> TypographySettings {
+        if self.requested {
+            typography.ui_font_family = String::new();
+            typography.ui_font_size = DEFAULT_UI_FONT_SIZE;
+        }
+        typography
+    }
+}
+
+/// The typography to start with: the effective one, with the default interface font on request.
+fn startup_typography(loaded: &LoadedSettings, flag: &DefaultUiFontFlag) -> TypographySettings {
+    flag.apply(loaded.effective.typography.clone())
 }
 
 fn main() -> ExitCode {
@@ -167,7 +196,8 @@ fn run() -> ExitCode {
     let loaded = LoadedSettings::load(paths.config_dir());
     let startup_backend = startup_graphics_backend(&loaded);
     let use_x11 = startup_use_x11(&loaded);
-    let startup_typography = startup_typography(&loaded);
+    let startup_typography =
+        startup_typography(&loaded, &DefaultUiFontFlag::parse(std::env::args_os()));
     let app_log_retention = startup_app_log_retention(&loaded);
     let startup_level = startup_log_level(&loaded);
     let (_log_guard, graphics, log) = match logging::init(paths.log_dir(), startup_level) {
@@ -383,9 +413,41 @@ mod tests {
         let loaded = resolved(&AdminPolicy::default(), &user);
 
         assert_eq!(
-            startup_typography(&loaded).ui_font_size,
-            transitus_core::settings::MAX_FONT_SIZE,
+            startup_typography(&loaded, &flags(&["transitus"])).ui_font_size,
+            transitus_core::settings::MAX_UI_FONT_SIZE,
             "clamped"
+        );
+    }
+
+    fn flags(args: &[&str]) -> DefaultUiFontFlag {
+        DefaultUiFontFlag::parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn the_default_ui_font_flag_drops_family_and_size_only() {
+        let user = UserSettings {
+            typography: TypographySettings {
+                ui_font_family: "Wingdings".to_owned(),
+                ui_font_size: 24.0,
+                terminal_font_family: "Fira Code".to_owned(),
+                terminal_font_size: 20.0,
+                ..TypographySettings::default()
+            },
+            ..UserSettings::default()
+        };
+        let loaded = resolved(&AdminPolicy::default(), &user);
+
+        assert_eq!(
+            startup_typography(&loaded, &flags(&["transitus", "--default-ui-font"])),
+            TypographySettings {
+                ui_font_family: String::new(),
+                ui_font_size: DEFAULT_UI_FONT_SIZE,
+                ..user.typography.clone()
+            }
+        );
+        assert_eq!(
+            startup_typography(&loaded, &flags(&["transitus"])),
+            user.typography
         );
     }
 
@@ -403,6 +465,9 @@ mod tests {
         );
         assert_eq!(startup_graphics_backend(&loaded), GraphicsBackend::Auto);
         assert!(!startup_use_x11(&loaded));
-        assert_eq!(startup_typography(&loaded), TypographySettings::default());
+        assert_eq!(
+            startup_typography(&loaded, &flags(&["transitus"])),
+            TypographySettings::default()
+        );
     }
 }

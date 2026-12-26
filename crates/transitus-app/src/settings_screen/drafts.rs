@@ -95,7 +95,8 @@ impl NumberField {
     /// The smallest and largest value the field accepts.
     pub(super) fn range(self) -> (f32, f32) {
         match self {
-            Self::UiFontSize | Self::TerminalFontSize => (MIN_FONT_SIZE, MAX_FONT_SIZE),
+            Self::UiFontSize => (MIN_UI_FONT_SIZE, MAX_UI_FONT_SIZE),
+            Self::TerminalFontSize => (MIN_FONT_SIZE, MAX_FONT_SIZE),
             Self::LineHeight => (MIN_LINE_HEIGHT, MAX_LINE_HEIGHT),
             Self::LetterSpacing => (MIN_LETTER_SPACING, MAX_LETTER_SPACING),
             Self::ZoomMinPx | Self::ZoomMaxPx => (MIN_ZOOM_PX, MAX_ZOOM_PX),
@@ -139,7 +140,8 @@ impl NumberField {
 
     pub(super) fn invalid_note(self) -> &'static str {
         match self {
-            Self::UiFontSize | Self::TerminalFontSize => strings::NOTE_FONT_SIZE_INVALID,
+            Self::UiFontSize => strings::NOTE_UI_FONT_SIZE_INVALID,
+            Self::TerminalFontSize => strings::NOTE_FONT_SIZE_INVALID,
             Self::LineHeight => strings::NOTE_LINE_HEIGHT_INVALID,
             Self::LetterSpacing => strings::NOTE_LETTER_SPACING_INVALID,
             Self::ZoomMinPx | Self::ZoomMaxPx => strings::NOTE_ZOOM_SIZE_INVALID,
@@ -149,7 +151,8 @@ impl NumberField {
 
     pub(super) fn placeholder(self) -> &'static str {
         match self {
-            Self::UiFontSize | Self::TerminalFontSize | Self::ZoomMinPx | Self::ZoomMaxPx => {
+            Self::UiFontSize => strings::UI_FONT_SIZE_PLACEHOLDER,
+            Self::TerminalFontSize | Self::ZoomMinPx | Self::ZoomMaxPx => {
                 strings::FONT_SIZE_PLACEHOLDER
             }
             Self::LineHeight => strings::LINE_HEIGHT_PLACEHOLDER,

@@ -1294,3 +1294,23 @@ fn the_next_edit_after_the_lock_is_free_saves_and_clears_the_error() {
     assert_eq!(model.effective().log_level, LogLevel::Trace);
     assert!(settings_file_exists(&dir));
 }
+
+#[test]
+fn the_ui_font_field_refuses_sizes_outside_its_range() {
+    let (mut model, dir) = saving_model();
+    for bad in ["25", "8"] {
+        model.update(Message::NumberEdited(
+            NumberField::UiFontSize,
+            bad.to_owned(),
+        ));
+        model.update(Message::NumberSubmitted(NumberField::UiFontSize));
+
+        let row = find(&model, RowId::UiFontSize);
+        assert_eq!(
+            row.status,
+            Some(strings::NOTE_UI_FONT_SIZE_INVALID),
+            "{bad}"
+        );
+        assert!(!settings_file_exists(&dir), "{bad}");
+    }
+}

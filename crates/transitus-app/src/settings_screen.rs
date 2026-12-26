@@ -54,11 +54,11 @@ use transitus_core::settings::{
     self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LoadedSettings,
     LockedFields, LogLevel, MAX_CONNECT_CONFIRM_ABOVE, MAX_FONT_SIZE, MAX_HISTORY_MAX,
     MAX_KEEPALIVE_MISS_LIMIT, MAX_LETTER_SPACING, MAX_LINE_HEIGHT, MAX_SESSION_LOG_RETENTION_DAYS,
-    MAX_TOOLTIP_DELAY_MS, MAX_ZOOM_PERCENT_PER_NOTCH, MAX_ZOOM_PX, MIN_FONT_SIZE,
-    MIN_LETTER_SPACING, MIN_LINE_HEIGHT, MIN_ZOOM_PERCENT_PER_NOTCH, MIN_ZOOM_PX, Osc52Policy,
-    Pkcs11ModuleSetting, Pkcs11PathProblem, PolicyIssue, PolicyTightening, ProxyKind, ProxyMode,
-    ResultWindowSetting, SettingsError, ThemeChoice, Tightened, TimeWindow, TitleBarStyle,
-    UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
+    MAX_TOOLTIP_DELAY_MS, MAX_UI_FONT_SIZE, MAX_ZOOM_PERCENT_PER_NOTCH, MAX_ZOOM_PX, MIN_FONT_SIZE,
+    MIN_LETTER_SPACING, MIN_LINE_HEIGHT, MIN_UI_FONT_SIZE, MIN_ZOOM_PERCENT_PER_NOTCH, MIN_ZOOM_PX,
+    Osc52Policy, Pkcs11ModuleSetting, Pkcs11PathProblem, PolicyIssue, PolicyTightening, ProxyKind,
+    ProxyMode, ResultWindowSetting, SettingsError, ThemeChoice, Tightened, TimeWindow,
+    TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::{Loaded, LockError, StoreError};
 use transitus_proto::restriction::{RestrictedSetting, Restriction};

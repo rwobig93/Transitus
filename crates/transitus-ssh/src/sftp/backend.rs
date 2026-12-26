@@ -185,7 +185,11 @@ impl FsTransferBackend {
                 ConflictPolicy::Fail => return Err(TransferError::Exists(shown(dest))),
                 ConflictPolicy::Skip => return Ok(TransferOutcome::Skipped),
                 ConflictPolicy::Overwrite => {}
-                ConflictPolicy::Resume if total == Some(len) => {
+                // While its own temporary file waits, this download has not been put in place.
+                ConflictPolicy::Resume
+                    if total == Some(len)
+                        && matches!(local_kind(&job.local_part()).await?, Local::Missing) =>
+                {
                     return Ok(TransferOutcome::Skipped);
                 }
                 ConflictPolicy::Resume if job.options.may_replace() => {}
@@ -376,11 +380,13 @@ impl FsTransferBackend {
                 return Ok(TransferOutcome::Skipped);
             }
             if conflict == ConflictPolicy::Resume && existing.size == Some(total) {
-                if !rescued {
+                if rescued {
+                    if self.upload_tail_matches(job, ctx, dest, total).await? {
+                        return Ok(TransferOutcome::Completed);
+                    }
+                } else if self.fs.stat(&job.remote_part()).await?.is_none() {
+                    // While its own temporary file waits, this upload has not been put in place.
                     return Ok(TransferOutcome::Skipped);
-                }
-                if self.upload_tail_matches(job, ctx, dest, total).await? {
-                    return Ok(TransferOutcome::Completed);
                 }
             }
             if !job.options.may_replace() {

@@ -1128,6 +1128,60 @@ async fn an_upload_does_not_replace_a_file_created_while_it_ran() {
     }
 }
 
+/// Resuming a transfer that stopped part way, over an old file as large as the new one: it is
+/// not there already.
+#[tokio::test]
+async fn a_resume_goes_on_when_the_old_file_has_the_size_of_the_new_one() {
+    let new = pattern(300_000);
+    let old = vec![b'o'; new.len()];
+    let keeping = TransferOptions::default().keeping_partial_on_failure();
+    for upload in [true, false] {
+        for agreed in [true, false] {
+            let h = Harness::new();
+            let request = if upload {
+                h.write_local("f", &new);
+                h.fs.inner.add_dir("/srv");
+                h.fs.fault_writes(Fault::FailAfter(CHUNK as u64));
+                TransferRequest::upload(TransferProtocol::Sftp, h.local("f"), "/srv/f")
+            } else {
+                h.fs.inner.add_file("/srv/f", &new);
+                h.fs.fault_reads(Fault::FailAfter(CHUNK as u64));
+                TransferRequest::download(TransferProtocol::Sftp, "/srv/f", h.local("f"))
+            };
+            let options = if agreed {
+                keeping.agreed_to_replace()
+            } else {
+                keeping
+            };
+            let cut = h.finish(request.with_options(options)).await;
+            assert!(failure(&cut).contains("injected failure"), "{cut:?}");
+            h.fs.fault_writes(Fault::None);
+            h.fs.fault_reads(Fault::None);
+            if upload {
+                h.fs.inner.add_file("/srv/f", &old);
+            } else {
+                h.write_local("f", &old);
+            }
+
+            h.queue.retry_with(cut.id, ConflictPolicy::Resume);
+            let job = h.queue.wait(cut.id).await.unwrap();
+
+            let there = if upload {
+                h.fs.inner.contents("/srv/f").unwrap()
+            } else {
+                std::fs::read(h.local("f")).unwrap()
+            };
+            if agreed {
+                assert_eq!(job.state, TransferState::Completed, "{job:?}");
+                assert_eq!(there, new);
+            } else {
+                assert!(failure(&job).contains("already exists"), "{job:?}");
+                assert_eq!(there, old);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn overwrite_and_an_agreed_resume_still_replace() {
     let agreed = TransferOptions::default().agreed_to_replace();

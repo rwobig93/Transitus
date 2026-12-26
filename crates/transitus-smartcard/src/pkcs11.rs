@@ -9,8 +9,9 @@
 //! decoupled from `transitus-core` settings means it stays usable without
 //! pulling in the whole settings/policy stack.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use cryptoki::error::RvError;
@@ -73,9 +74,42 @@ pub enum Pkcs11Error {
     NotAbsolute(PathBuf),
 }
 
+/// How many sessions of this process use the login of each token. PKCS#11 keeps a login per
+/// application and token, not per session, so a logout ends it for every other session too.
+///
+/// A session counts from right before its login. The last one to go logs out; that happens under
+/// the mutex, so a session that starts to log in meanwhile finds the token either still logged in
+/// and counted, or logged out.
+#[derive(Default)]
+struct TokenLogins(Mutex<HashMap<Slot, usize>>);
+
+impl TokenLogins {
+    fn reserve(&self, slot: Slot) {
+        *self.counts().entry(slot).or_default() += 1;
+    }
+
+    /// Takes one use of `slot` back and runs `end`, which logs out when it is told that this was
+    /// the last one.
+    fn release(&self, slot: Slot, end: impl FnOnce(bool)) {
+        let mut counts = self.counts();
+        let left = counts.get(&slot).map_or(0, |count| count.saturating_sub(1));
+        if left == 0 {
+            counts.remove(&slot);
+        } else {
+            counts.insert(slot, left);
+        }
+        end(left == 0);
+    }
+
+    fn counts(&self) -> MutexGuard<'_, HashMap<Slot, usize>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// A loaded and initialized PKCS#11 module.
 pub struct Pkcs11Module {
     context: Pkcs11,
+    logins: Arc<TokenLogins>,
 }
 
 impl Pkcs11Module {
@@ -86,7 +120,10 @@ impl Pkcs11Module {
         }
         let context = Pkcs11::new(path)?;
         context.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))?;
-        Ok(Self { context })
+        Ok(Self {
+            context,
+            logins: Arc::default(),
+        })
     }
 
     /// Loads the module at `path` once per process and hands out shared references to it.
@@ -155,10 +192,13 @@ impl Pkcs11Module {
 
     /// Opens a read-only session against `slot` without logging in: enough to enumerate the
     /// public objects (public keys, certificates) a token exposes before any PIN is asked
-    /// for. Closes on drop like an authenticated [`Pkcs11Session`].
+    /// for. Closes on drop like an authenticated [`Pkcs11Session`], and never logs out.
     pub fn open_public_session(&self, slot: Slot) -> Result<Pkcs11Session, Pkcs11Error> {
         let session = self.context.open_ro_session_no_drop(slot)?;
-        Ok(Pkcs11Session::new(session))
+        Ok(Pkcs11Session {
+            session: Some(session),
+            lease: None,
+        })
     }
 
     /// Opens a read/write session against `slot` and logs the PKCS#11 user
@@ -188,13 +228,18 @@ impl Pkcs11Module {
                 }
             }
         };
-        match session.login(UserType::User, pin.as_ref()) {
-            Ok(()) => Ok(Pkcs11Session::new(session)),
-            Err(err) if is_already_logged_in(&err) => Ok(Pkcs11Session::new(session)),
-            Err(err) => {
-                let _ = session.close();
-                Err(err.into())
-            }
+        // Not before the prompt: a PIN pad or a user can take minutes, and nothing is logged in yet.
+        self.logins.reserve(slot);
+        let session = Pkcs11Session {
+            session: Some(session),
+            lease: Some((self.logins.clone(), slot)),
+        };
+        match session.inner().login(UserType::User, pin.as_ref()) {
+            Ok(()) => Ok(session),
+            Err(err) if is_already_logged_in(&err) => Ok(session),
+            // Dropping the session gives its use back. When it was the last one that logs out:
+            // a session closed during this login left the logout to it.
+            Err(err) => Err(err.into()),
         }
     }
 }
@@ -206,21 +251,17 @@ fn is_already_logged_in(err: &cryptoki::error::Error) -> bool {
     )
 }
 
-/// An authenticated PKCS#11 session. Logs out and closes on drop, so an
-/// authenticated session can never outlive its owner (dropping a
-/// half-authenticated connection between reconnects would otherwise leak an
-/// authenticated session on the token).
+/// A PKCS#11 session. Closes on drop, and logs out when it was the last one of this process that
+/// used the token's login, so an authenticated session can never outlive its owner (dropping a
+/// half-authenticated connection between reconnects would otherwise leak an authenticated session
+/// on the token).
 pub struct Pkcs11Session {
     session: Option<Session>,
+    /// The use of the token's login; `None` for a session that never logged in.
+    lease: Option<(Arc<TokenLogins>, Slot)>,
 }
 
 impl Pkcs11Session {
-    fn new(session: Session) -> Self {
-        Self {
-            session: Some(session),
-        }
-    }
-
     /// The underlying `cryptoki` session, for callers (the signer) that
     /// need to issue `C_Sign`/object-lookup calls this crate does not
     /// itself wrap.
@@ -228,16 +269,26 @@ impl Pkcs11Session {
         self.session.as_ref().expect("session dropped")
     }
 
-    /// Logs out and closes the session explicitly. Idempotent: calling this
+    /// Closes the session explicitly, logging out like a drop does. Idempotent: calling this
     /// and then letting the value drop is safe, `Drop` becomes a no-op.
     pub fn close(mut self) {
         self.close_inner();
     }
 
     fn close_inner(&mut self) {
-        if let Some(session) = self.session.take() {
-            let _ = session.logout();
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        // The errors are ignored: a removed token refuses both calls, and the count still falls.
+        let end = |last: bool| {
+            if last {
+                let _ = session.logout();
+            }
             let _ = session.close();
+        };
+        match self.lease.take() {
+            Some((logins, slot)) => logins.release(slot, end),
+            None => end(false),
         }
     }
 }
@@ -251,6 +302,65 @@ impl Drop for Pkcs11Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether giving back one use of `slot` logs out.
+    fn released(logins: &TokenLogins, slot: Slot) -> bool {
+        let mut last = None;
+        logins.release(slot, |is_last| last = Some(is_last));
+        last.expect("the session always ends")
+    }
+
+    fn slot(id: u64) -> Slot {
+        Slot::try_from(id).expect("slot id")
+    }
+
+    #[test]
+    fn the_last_lease_logs_out_and_an_earlier_one_does_not() {
+        let logins = TokenLogins::default();
+        logins.reserve(slot(1));
+        logins.reserve(slot(1));
+
+        assert!(!released(&logins, slot(1)));
+        assert!(released(&logins, slot(1)));
+        assert!(logins.counts().is_empty());
+    }
+
+    #[test]
+    fn a_failed_login_gives_its_reservation_back() {
+        let logins = TokenLogins::default();
+        logins.reserve(slot(1));
+
+        // A second session whose login fails.
+        logins.reserve(slot(1));
+        assert!(!released(&logins, slot(1)), "the first one still uses it");
+
+        assert!(
+            released(&logins, slot(1)),
+            "the count did not stay too high"
+        );
+    }
+
+    #[test]
+    fn a_failed_login_that_was_the_last_reservation_logs_out() {
+        let logins = TokenLogins::default();
+        logins.reserve(slot(1));
+        // A session that starts to log in, and the first one closes meanwhile.
+        logins.reserve(slot(1));
+        assert!(!released(&logins, slot(1)));
+
+        assert!(released(&logins, slot(1)), "the failed login is the last");
+    }
+
+    #[test]
+    fn slots_are_counted_apart() {
+        let logins = TokenLogins::default();
+        logins.reserve(slot(1));
+        logins.reserve(slot(2));
+
+        assert!(released(&logins, slot(1)));
+        assert_eq!(logins.counts().get(&slot(2)), Some(&1));
+        assert!(released(&logins, slot(2)));
+    }
 
     #[test]
     fn override_path_wins_even_when_the_file_does_not_exist() {

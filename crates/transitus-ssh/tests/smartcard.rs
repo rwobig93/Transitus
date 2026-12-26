@@ -634,6 +634,65 @@ async fn softhsm_logout_and_session_close_follow_auth_finished_and_drop() {
     assert_eq!(hsm.observe(&token, &probe).0, SessionState::RoPublic);
 }
 
+/// Signs once with the first key of `signer`.
+async fn signs(signer: &SmartCardSigner, prompter: &ScriptedPrompter) -> Result<(), SignerError> {
+    let context = SignerContext {
+        host: "host",
+        port: 22,
+        username: "alice",
+        prompter,
+    };
+    let identities = signer.identities(&context).await?;
+    signer
+        .sign(&context, &identities[0], None, b"data")
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+async fn closing_one_session_keeps_the_other_logged_in() {
+    let (hsm, _serial) = hsm!();
+    let token = hsm.provision(
+        "p5-two-users",
+        "112233",
+        &[KeySpec::new(KeyKind::P256, "auth", 1, Exposure::PublicKey)],
+    );
+    let pin = || ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["112233"])]);
+    let (first, first_prompter) = (token_signer(hsm, &token), pin());
+    let (second, second_prompter) = (token_signer(hsm, &token), pin());
+    signs(&first, &first_prompter).await.unwrap();
+    signs(&second, &second_prompter).await.unwrap();
+
+    first.auth_finished().await;
+    signs(&second, &second_prompter)
+        .await
+        .expect("the second connection is still logged in");
+    assert_eq!(pin_prompts(&second_prompter).len(), 1);
+
+    second.auth_finished().await;
+    assert_eq!(hsm.session_state(&token), SessionState::RoPublic);
+}
+
+#[tokio::test]
+async fn a_public_session_does_not_log_out() {
+    let (hsm, _serial) = hsm!();
+    let token = hsm.provision(
+        "p5-public",
+        "112233",
+        &[KeySpec::new(KeyKind::P256, "auth", 1, Exposure::PublicKey)],
+    );
+    let signer = token_signer(hsm, &token);
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["112233"])]);
+    signs(&signer, &prompter).await.unwrap();
+
+    hsm.module.open_public_session(token.slot).unwrap().close();
+
+    signs(&signer, &prompter)
+        .await
+        .expect("listing keys does not log the signer out");
+    assert_eq!(pin_prompts(&prompter).len(), 1);
+}
+
 #[tokio::test]
 async fn a_wrong_pin_costs_one_attempt_across_all_keys_of_the_token() {
     let (hsm, _serial) = hsm!();

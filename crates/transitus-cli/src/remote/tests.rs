@@ -258,12 +258,51 @@ async fn a_lease_prefers_the_value_that_fits_and_otherwise_takes_the_newest() {
 #[test]
 fn the_wire_label_is_always_one_the_server_accepts() {
     let long = format!("{}\n", "x".repeat(300));
-    let params = Link::origin_params(&CallOrigin::new(long, false));
+    let params = Link::origin_params(&CallOrigin::new(long, false), ApiVersion::CURRENT);
 
     let label = params["label"].as_str().expect("label");
     assert!(RunClaims::label_is_valid(label), "{label:?}");
     assert_eq!(params["attended"], json!(false));
     assert!(params.get("run").is_none());
+}
+
+fn assigning(entries: &[CredentialRef], assign: bool) -> CallOrigin {
+    CallOrigin::new("sync.lua", false)
+        .with_credential_access(CredentialAccess::limited(entries.iter().copied(), assign))
+}
+
+#[test]
+fn origin_params_omit_credential_access_when_there_is_none() {
+    let entry = CredentialRef::random();
+    let none = Link::origin_params(&assigning(&[], false), ApiVersion::CURRENT);
+    let some = Link::origin_params(&assigning(&[entry], true), ApiVersion::CURRENT);
+
+    assert!(none.get("credentials").is_none(), "{none}");
+    assert!(none.get("assign_credentials").is_none(), "{none}");
+    assert_eq!(some["credentials"], json!([entry]));
+    assert_eq!(some["assign_credentials"], json!(true));
+}
+
+#[test]
+fn origin_params_omit_credential_access_for_a_window_older_than_1_8() {
+    let origin = assigning(&[CredentialRef::random()], true);
+    let older = Link::origin_params(&origin, ApiVersion { major: 1, minor: 7 });
+
+    assert!(older.get("credentials").is_none(), "{older}");
+    assert!(older.get("assign_credentials").is_none(), "{older}");
+}
+
+#[test]
+fn no_more_assignable_entries_are_sent_than_the_window_takes() {
+    let entries: Vec<_> = (0..CallOrigin::MAX_CREDENTIALS + 1)
+        .map(|_| CredentialRef::random())
+        .collect();
+    let params = Link::origin_params(&assigning(&entries, false), ApiVersion::CURRENT);
+
+    assert_eq!(
+        params["credentials"].as_array().map(Vec::len),
+        Some(CallOrigin::MAX_CREDENTIALS)
+    );
 }
 
 impl Served {
@@ -332,7 +371,10 @@ fn an_issued_token_carries_the_runs_tab_to_the_gui() {
 #[test]
 fn the_wire_origin_says_which_tabs_the_run_may_reach() {
     let params = |access: TabAccess| {
-        Link::origin_params(&CallOrigin::new("job.lua", false).with_tab_access(access))
+        Link::origin_params(
+            &CallOrigin::new("job.lua", false).with_tab_access(access),
+            ApiVersion::CURRENT,
+        )
     };
 
     let bound = params(TabAccess::Bound(transitus_script::api::TabId(7)));
@@ -356,10 +398,15 @@ fn the_wire_origin_names_the_script_only_for_the_secrets_it_lists() {
     let (script, name) = netbox_sync();
     let origin = CallOrigin::new("netbox_sync.lua", false);
 
-    let plain = Link::origin_params(&origin);
-    let identified = Link::origin_params(&origin.clone().with_script(Some(script.clone())));
-    let scripted =
-        Link::origin_params(&origin.with_script(Some(script)).with_script_secrets([name]));
+    let plain = Link::origin_params(&origin, ApiVersion::CURRENT);
+    let identified = Link::origin_params(
+        &origin.clone().with_script(Some(script.clone())),
+        ApiVersion::CURRENT,
+    );
+    let scripted = Link::origin_params(
+        &origin.with_script(Some(script)).with_script_secrets([name]),
+        ApiVersion::CURRENT,
+    );
 
     assert_eq!((plain.get("script"), plain.get("secrets")), (None, None));
     assert_eq!(
@@ -459,8 +506,11 @@ fn an_issued_token_carries_the_script_identity_and_the_listed_secrets_to_the_gui
 #[test]
 fn the_wire_origin_says_whether_the_run_may_reach_local_shells() {
     let origin = CallOrigin::new("job.lua", false);
-    let refused = Link::origin_params(&origin.clone().with_local_shells(LocalShellAccess::Refused));
-    let allowed = Link::origin_params(&origin);
+    let refused = Link::origin_params(
+        &origin.clone().with_local_shells(LocalShellAccess::Refused),
+        ApiVersion::CURRENT,
+    );
+    let allowed = Link::origin_params(&origin, ApiVersion::CURRENT);
 
     assert_eq!(refused.get("local_shells"), None);
     assert_eq!(allowed["local_shells"], json!(true));

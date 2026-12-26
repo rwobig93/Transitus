@@ -255,11 +255,42 @@ impl SecretGrant for VaultAccess {
     }
 }
 
+/// The vault entries a caller may make the login of a session or profile it saves. Apart from
+/// [`VaultAccess`], so a caller that may assign an entry does not gain having it typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialAccess {
+    /// Every entry, without a check: the owner and anonymous callers.
+    Any,
+    /// The caller of a scoped token: a Python run or another program, which has no `vault` list.
+    Scoped {
+        /// The token holds `credentials:assign`, which covers every entry.
+        assign: bool,
+    },
+    /// A run whose manifest can list entries.
+    Limited {
+        /// The entries the script's manifest lists under `vault`, each once.
+        entries: Vec<CredentialRef>,
+        /// The run holds `credentials:assign`, which covers every entry.
+        assign: bool,
+    },
+}
+
+impl CredentialAccess {
+    /// The access of a run with the `vault` list `entries`, and with `credentials:assign` when
+    /// `assign`.
+    pub fn limited(entries: impl IntoIterator<Item = CredentialRef>, assign: bool) -> Self {
+        Self::Limited {
+            entries: VaultAccess::only(entries).entries,
+            assign,
+        }
+    }
+}
+
 /// Who makes an API call, as the caller's trusted side knows it (the script host, a token's
 /// claims), never as a request says: a label that names the caller to the user, whether
 /// anyone is there to answer a dialog, the run it belongs to, the tabs it may act on, whether
-/// it may reach local shells, the vault entries the host may type for it, and the script's
-/// identity and the script secrets its manifest lists.
+/// it may reach local shells, the vault entries the host may type for it and the ones it may
+/// assign, and the script's identity and the script secrets its manifest lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallOrigin {
     label: String,
@@ -268,6 +299,7 @@ pub struct CallOrigin {
     tab: TabAccess,
     local_shells: LocalShellAccess,
     vault: VaultAccess,
+    credentials: CredentialAccess,
     script: Option<ScriptIdentity>,
     /// Sorted, each name once.
     script_secrets: Vec<ScriptSecretName>,
@@ -277,9 +309,13 @@ impl CallOrigin {
     /// The most script secret names one caller may list, as many as a vault holds.
     pub const MAX_SCRIPT_SECRETS: usize = 256;
 
-    /// A caller that may act on every tab, local shells included, until
-    /// [`CallOrigin::with_tab_access`] and [`CallOrigin::with_local_shells`] say otherwise. It
-    /// is no script, lists no script secret and has no vault entry typed for it.
+    /// The most vault entries an owner connection may name as assignable for its run.
+    pub const MAX_CREDENTIALS: usize = 256;
+
+    /// A caller that may act on every tab, local shells included, and assign every vault entry,
+    /// until [`CallOrigin::with_tab_access`], [`CallOrigin::with_local_shells`] and
+    /// [`CallOrigin::with_credential_access`] say otherwise. It is no script, lists no script
+    /// secret and has no vault entry typed for it.
     pub fn new(label: impl Into<String>, attended: bool) -> Self {
         Self {
             label: label.into(),
@@ -288,6 +324,7 @@ impl CallOrigin {
             tab: TabAccess::Any,
             local_shells: LocalShellAccess::Allowed,
             vault: VaultAccess::none(),
+            credentials: CredentialAccess::Any,
             script: None,
             script_secrets: Vec::new(),
         }
@@ -355,6 +392,18 @@ impl CallOrigin {
     /// The vault entries the host may type for the caller.
     pub fn vault(&self) -> &VaultAccess {
         &self.vault
+    }
+
+    /// The same caller allowed to assign the vault entries `access` says.
+    #[must_use]
+    pub fn with_credential_access(mut self, access: CredentialAccess) -> Self {
+        self.credentials = access;
+        self
+    }
+
+    /// The vault entries the caller may make the login of what it saves.
+    pub fn credential_access(&self) -> &CredentialAccess {
+        &self.credentials
     }
 
     /// The same caller as a run of the script `script`, as the host derived it from the file

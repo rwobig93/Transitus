@@ -228,6 +228,7 @@ fn reads_and_writes_need_different_scopes() {
             "tabs:exec",
             "vault:list",
             "credentials:write",
+            "credentials:assign",
             "secrets:read",
             "secrets:write",
             "export:write",
@@ -450,7 +451,7 @@ fn every_ui_method_needs_ui_prompt() {
 
 #[test]
 fn every_scope_round_trips_through_its_wire_name() {
-    assert_eq!(Scope::ALL.len(), 16);
+    assert_eq!(Scope::ALL.len(), 17);
     assert_eq!(
         serde_json::from_value::<Scope>(serde_json::json!("tabs:local")).expect("parse"),
         Scope::TabsLocal
@@ -502,6 +503,7 @@ fn a_scoped_token_yields_the_origin_it_was_issued_for_until_it_is_revoked() {
                 .with_run(run)
                 .with_tab_access(TabAccess::Unbound)
                 .with_local_shells(LocalShellAccess::Refused)
+                .with_credential_access(CredentialAccess::Scoped { assign: false })
         )
     );
     auth.revoke(token.id());

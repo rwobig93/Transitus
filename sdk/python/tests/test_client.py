@@ -137,6 +137,7 @@ class ApiRoundTripTests(ServerTestCase):
 				"tabs:exec",
 				"vault:list",
 				"credentials:write",
+				"credentials:assign",
 				"secrets:read",
 				"secrets:write",
 				"export:write",
@@ -147,7 +148,7 @@ class ApiRoundTripTests(ServerTestCase):
 				"tabs:local",
 			],
 		)
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 7})
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 8})
 
 	def test_vault_find_maps_labels_to_ids_or_a_reason(self) -> None:
 		client = self.connect()
@@ -241,7 +242,7 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual((missing.exception.code, missing.exception.kind), (-32003, "not_found"))
 		self.assertEqual(unknown.exception.code, -32601)
 		self.assertEqual(invalid.exception.code, -32602)
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 7}, "the connection survives a method error")
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 8}, "the connection survives a method error")
 
 	def test_wait_for_requires_a_timeout(self) -> None:
 		client = self.connect()
@@ -776,7 +777,7 @@ class DefaultClientTests(DefaultEnvironmentTestCase):
 
 		self.assertEqual(sorted(session["name"] for session in sessions), ["core-sw1", "core-sw2"])
 		self.assertEqual([folder["name"] for folder in folders], ["Lab"])
-		self.assertEqual(version, {"major": 1, "minor": 7})
+		self.assertEqual(version, {"major": 1, "minor": 8})
 		self.assertEqual(connect.call_count, 1)
 		self.assertTrue(DefaultClient.is_connected())
 
@@ -803,7 +804,7 @@ class DefaultClientTests(DefaultEnvironmentTestCase):
 		DefaultClient.close()
 
 		self.assertEqual(len(Sessions.list()), 2, "the shared client connects again after it was closed")
-		self.assertEqual(self.connect().api.version(), {"major": 1, "minor": 7})
+		self.assertEqual(self.connect().api.version(), {"major": 1, "minor": 8})
 
 	def test_threads_share_one_connection_on_first_use(self) -> None:
 		self.use_environment()

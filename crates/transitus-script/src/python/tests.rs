@@ -997,6 +997,7 @@ fn an_attended_run_asks_as_its_script_through_its_token() {
         .with_run(origin.run)
         .with_tab_access(crate::api::TabAccess::Unbound)
         .with_local_shells(crate::api::LocalShellAccess::Refused)
+        .with_credential_access(crate::api::CredentialAccess::Scoped { assign: false })
         .with_script(Some(
             transitus_core::model::ScriptIdentity::parse("deploy.py").expect("id"),
         ));

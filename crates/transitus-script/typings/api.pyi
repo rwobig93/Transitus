@@ -1,4 +1,4 @@
-# Transitus automation API 1.7 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+# Transitus automation API 1.8 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 import builtins
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
@@ -22,7 +22,7 @@ class ApiError(TypedDict):
 	message: str
 
 class ApiVersion(TypedDict):
-	"""The version of the automation API. Adding a method, an optional parameter or an event bumps `minor`, and so does a result that was empty (null) gaining fields, since no client could read anything from it; removing or changing anything else that exists bumps `major`, which also renames the checked-in schema file (`api.v<major>.json`). The number counts releases: any number of additions between two releases share one minor bump."""
+	"""The version of the automation API. Adding a method, an optional parameter or an event bumps `minor`, and so does a result that was empty (null) gaining fields, since no client could read anything from it; removing or changing anything else that exists bumps `major`, which also renames the checked-in schema file (`api.v<major>.json`). The number counts releases: any number of additions between two releases share one minor bump. A security fix is the exception: it may refuse a call that an earlier minor accepted, without a major bump."""
 
 	major: int
 	minor: int

@@ -43,8 +43,8 @@ const PYTHON_EXTENSIONS: [&str; 5] = ["py", "pyw", "pyc", "pyd", "so"];
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
 /// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `credentials:write`,
-/// `secrets:read`, `secrets:write`, `export:write`, `import:write`, `tabs:forward`, `ui:prompt`,
-/// `tabs:any`, `tabs:local`); every method but `api.version`,
+/// `credentials:assign`, `secrets:read`, `secrets:write`, `export:write`, `import:write`,
+/// `tabs:forward`, `ui:prompt`, `tabs:any`, `tabs:local`); every method but `api.version`,
 /// `run.info`, `run.set_progress` and `run.set_result` needs the scope
 /// [`Scope::required_for`] names.
 /// No `api` key grants no scope. The decision, and what the scopes do not contain:
@@ -63,6 +63,9 @@ const PYTHON_EXTENSIONS: [&str; 5] = ["py", "pyw", "pyc", "pyd", "so"];
 ///   `sessions:write`, `profiles:write` and of the admin `SessionPolicy` lock. A share the
 ///   server may write must also neither lie in nor contain a folder whose scripts the run
 ///   cannot write.
+/// - A saved login goes to the host the session names, so storing one in a session or profile is
+///   reach as well: the entry must be in `vault`, or the run holds `credentials:assign`
+///   ([`crate::api::CredentialAccess`]).
 /// - `sessions.connect` is not matched against `network`: saved sessions are endpoints the
 ///   user (or a script holding `sessions:write`) chose, and a folder-wide run must reach them.
 ///   So `sessions:write` with `tabs:write` amounts to network reach through saved sessions

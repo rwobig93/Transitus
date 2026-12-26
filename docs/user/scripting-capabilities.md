@@ -19,7 +19,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 | Key | Grants | Through |
 | --- | --- | --- |
-| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `credentials:write`, `secrets:read`, `secrets:write`, `export:write`, `import:write`, `tabs:forward`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](scripting-api.md#the-api) groups |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `credentials:write`, `credentials:assign`, `secrets:read`, `secrets:write`, `export:write`, `import:write`, `tabs:forward`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](scripting-api.md#the-api) groups |
 | `secrets` | Name the listed [script secrets](scripting-secrets.md#script-secrets), exactly; each secret must also allow the script, and reading or writing needs `secrets:read` or `secrets:write` | `transitus.secrets.get`, `set` |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder. Script files in the script's folder, the script library and the built-in scripts cannot be written | `transitus.fs.read`, `write`, `list`, and the file of `export.write` and `import.apply` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
@@ -38,7 +38,7 @@ A manifest is part of the script, so it says what the script asks for, not what 
 
 - `exec`, `network` and `vault`, whatever they list
 - `filesystem` entries outside the script's own folder
-- the API scopes `tabs:exec`, `tabs:any`, `tabs:local`, `secrets:read`, `secrets:write` and `import:write`
+- the API scopes `tabs:exec`, `tabs:any`, `tabs:local`, `tabs:forward`, `credentials:assign`, `secrets:read`, `secrets:write` and `import:write`
 
 The first time you run such a script from the Scripts panel or a button bar, a dialog lists what it asks for. **Allow** runs it and remembers your answer for exactly that manifest; **Don't allow** stops the run before the script starts. Any change to the manifest, even one more entry, asks again. In the Scripts panel a script that has not been allowed yet is marked **Asks on first run** and one you allowed is marked **Allowed**; a script with no such grants has no marker, and neither has a Python script, because a Python run never asks. The marker and the script's **Properties** window offer **Review and allow**, which lists the same grants and records your answer without running the script. Once a script is allowed, its **Properties** window shows **Revoke**, which takes the consent back at once without asking and returns the script to **Asks on first run**; Settings lists every allowed script with the same button under **Automation**, see [Revoke an allowed script](settings.md#revoke-an-allowed-script). A grant from `script-grants.toml` is asked for the same way
 

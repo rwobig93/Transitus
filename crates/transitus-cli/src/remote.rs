@@ -17,8 +17,8 @@ use tokio::task::JoinHandle;
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, ScriptIdentity, ScriptSecretName};
 use transitus_script::api::{
-    ApiError, CallOrigin, CancelToken, ErrorKind, Request, RunKey, SecretGrant, SecretValue,
-    SendResult, TabAccess,
+    ApiError, ApiVersion, CallOrigin, CancelToken, CredentialAccess, ErrorKind, Request, RunKey,
+    SecretGrant, SecretValue, SendResult, TabAccess,
 };
 use transitus_script::host::{ApiBackend, BackendFuture, RunSecrets};
 use transitus_script::python::{IssuedToken, TokenIssuer};
@@ -44,7 +44,13 @@ pub struct GuiConnection {
     runtime: Handle,
     pool: LinkPool<Link>,
     lost: AtomicBool,
+    /// The API the running Transitus serves.
+    version: ApiVersion,
 }
+
+/// The API version from which a window knows `credentials:assign` and the vault entries an owner
+/// connection may assign; an older one refuses the parameters.
+const ASSIGNS_CREDENTIALS: ApiVersion = ApiVersion { major: 1, minor: 8 };
 
 /// How many connections one run uses at once; the server accepts 16 for all its clients.
 const POOL_SIZE: usize = 4;
@@ -126,17 +132,18 @@ impl Link {
         method: &'static str,
         params: Value,
         origin: &CallOrigin,
+        window: ApiVersion,
     ) -> Result<Value, RpcError> {
         if self.origin != *origin {
             self.client
-                .call(SET_ORIGIN, Self::origin_params(origin))
+                .call(SET_ORIGIN, Self::origin_params(origin, window))
                 .await?;
             self.origin = origin.clone();
         }
         self.client.call(method, params).await
     }
 
-    fn origin_params(origin: &CallOrigin) -> Value {
+    fn origin_params(origin: &CallOrigin, window: ApiVersion) -> Value {
         let mut params = json!({
             "label": RunClaims::clean_label(origin.label()),
             "attended": origin.attended(),
@@ -157,6 +164,17 @@ impl Link {
         }
         if !origin.script_secrets().is_empty() {
             params["secrets"] = json!(origin.script_secrets());
+        }
+        if window.supports(ASSIGNS_CREDENTIALS)
+            && let CredentialAccess::Limited { entries, assign } = origin.credential_access()
+        {
+            if !entries.is_empty() {
+                let most = entries.len().min(CallOrigin::MAX_CREDENTIALS);
+                params["credentials"] = json!(entries[..most]);
+            }
+            if *assign {
+                params["assign_credentials"] = json!(true);
+            }
         }
         params
     }
@@ -189,11 +207,21 @@ impl GuiConnection {
                     "the running Transitus did not accept the connection: {err}"
                 )),
             })?;
+        let version = runtime
+            .block_on(client.call("api.version", Value::Null))
+            .map_err(|err| err.to_string())
+            .and_then(|version| serde_json::from_value(version).map_err(|err| err.to_string()))
+            .map_err(|err| {
+                Failure::connection(format!(
+                    "the running Transitus did not say which API it serves: {err}"
+                ))
+            })?;
         Ok(Some(Arc::new(Self {
             endpoint: endpoint.clone(),
             runtime: runtime.handle().clone(),
             pool: LinkPool::new(POOL_SIZE, vec![Link::new(client)]),
             lost: AtomicBool::new(false),
+            version,
         })))
     }
 
@@ -228,7 +256,7 @@ impl GuiConnection {
                     .map_err(|err| self.lose(&err))?,
             ),
         };
-        match link.send(method, params, &origin).await {
+        match link.send(method, params, &origin, self.version).await {
             Ok(result) => {
                 lease.release(link);
                 Ok(result)
@@ -454,6 +482,12 @@ impl TokenIssuer for RemoteIssuer {
         ttl: Duration,
         claims: &RunClaims,
     ) -> Result<IssuedToken, ApiError> {
+        // An older window checks no assigned credential and refuses a scope it does not know.
+        let known = self.0.version.supports(ASSIGNS_CREDENTIALS);
+        let scopes: Vec<&Scope> = scopes
+            .iter()
+            .filter(|scope| known || **scope != Scope::CredentialsAssign)
+            .collect();
         let mut params = json!({
             "scopes": scopes,
             "ttl_secs": ttl.as_secs().max(1),

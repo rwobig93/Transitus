@@ -13,7 +13,7 @@ use tokio::io::{
 };
 use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
-use transitus_core::model::{ScriptIdentity, ScriptSecretName};
+use transitus_core::model::{CredentialRef, ScriptIdentity, ScriptSecretName};
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use zeroize::Zeroizing;
 
@@ -25,7 +25,8 @@ use super::protocol::{self, Frame, Incoming, RpcErrorCode, RpcFault};
 use super::redact::TokenRedactor;
 use super::{Endpoint, Listener, RpcError, peer_process};
 use crate::api::{
-    Api, CallOrigin, CancelToken, LocalShellAccess, Request, RunKey, TabAccess, TabId,
+    Api, CallOrigin, CancelToken, CredentialAccess, LocalShellAccess, Request, RunKey, TabAccess,
+    TabId,
 };
 
 /// Whether the local API may run, from the effective settings: the admin policy's
@@ -495,6 +496,13 @@ where
             /// The script secret names the script's manifest lists.
             #[serde(default)]
             secrets: Vec<ScriptSecretName>,
+            /// The vault entries the run may make the login of what it saves (its manifest's
+            /// `vault` list).
+            #[serde(default)]
+            credentials: Vec<CredentialRef>,
+            /// The run may assign every vault entry (its manifest holds `credentials:assign`).
+            #[serde(default)]
+            assign_credentials: bool,
         }
 
         owner_only(principal, "the origin of a connection")?;
@@ -502,6 +510,15 @@ where
         self.admit_script_claim(params.script.as_ref())?;
         check_label(&params.label)?;
         check_secrets(&params.secrets)?;
+        if params.credentials.len() > CallOrigin::MAX_CREDENTIALS {
+            return Err(RpcFault::new(
+                RpcErrorCode::InvalidParams,
+                format!(
+                    "credentials holds more than {} entries",
+                    CallOrigin::MAX_CREDENTIALS
+                ),
+            ));
+        }
         if params.any_tab && params.tab.is_some() {
             return Err(RpcFault::new(
                 RpcErrorCode::InvalidParams,
@@ -511,6 +528,10 @@ where
         let mut origin = CallOrigin::new(params.label, params.attended)
             .with_tab_access(TabAccess::for_run(params.any_tab, params.tab))
             .with_local_shells(LocalShellAccess::for_run(params.local_shells))
+            .with_credential_access(CredentialAccess::limited(
+                params.credentials,
+                params.assign_credentials,
+            ))
             .with_script(params.script)
             .with_script_secrets(params.secrets);
         if let Some(text) = params.run {

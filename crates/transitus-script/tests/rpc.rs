@@ -16,9 +16,10 @@ use transitus_core::model::{
 };
 use transitus_core::settings::{AdminPolicy, LockedFields, UserSettings, resolve_settings};
 use transitus_script::api::{
-    Api, ApiError, ApiVersion, BroadcastCaller, CallOrigin, ErrorKind, Host, HostFuture,
-    LocalShellAccess, ReadTextSpec, RunKey, RunUpdate, ScreenText, SecretHandle, SecretValue,
-    SendResult, TabAccess, TabId, TabInfo, TextPage, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
+    Api, ApiError, ApiVersion, BroadcastCaller, CallOrigin, CredentialAccess, ErrorKind, Host,
+    HostFuture, LocalShellAccess, ReadTextSpec, RunKey, RunUpdate, ScreenText, SecretHandle,
+    SecretValue, SendResult, TabAccess, TabId, TabInfo, TextPage, UiAnswer, UiPrompt, WaitMatch,
+    WaitPattern,
 };
 use transitus_script::rpc::{
     Authenticator, BearerToken, Clock, Endpoint, LocalApiState, OwnerHandoff, RateLimit, RpcClient,
@@ -992,6 +993,7 @@ async fn a_token_issued_for_an_attended_run_asks_as_its_script_and_run() {
             .with_run(key)
             .with_tab_access(TabAccess::Unbound)
             .with_local_shells(LocalShellAccess::Refused)
+            .with_credential_access(CredentialAccess::Scoped { assign: false })
     );
     let generated = prompts[1].run().expect("a key is generated");
     let anonymous = prompts[2].run().expect("a key is generated");
@@ -1083,8 +1085,84 @@ async fn only_the_owner_sets_the_origin_of_its_own_connection() {
             CallOrigin::anonymous(),
             CallOrigin::new("cron.lua", true)
                 .with_tab_access(TabAccess::Unbound)
-                .with_local_shells(LocalShellAccess::Refused),
-            CallOrigin::new("shell.lua", true).with_tab_access(TabAccess::Unbound)
+                .with_local_shells(LocalShellAccess::Refused)
+                .with_credential_access(CredentialAccess::limited([], false)),
+            CallOrigin::new("shell.lua", true)
+                .with_tab_access(TabAccess::Unbound)
+                .with_credential_access(CredentialAccess::limited([], false))
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_origin_without_credentials_may_assign_none() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut owner = f.owner().await;
+    let entry = CredentialRef::random();
+    let origin = |extra: Value| {
+        let mut params = json!({ "label": "sync.lua", "attended": true });
+        params
+            .as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("extra").clone());
+        params
+    };
+
+    for extra in [
+        json!({}),
+        json!({ "credentials": [entry] }),
+        json!({ "assign_credentials": true }),
+    ] {
+        owner
+            .call("rpc.set_origin", origin(extra))
+            .await
+            .expect("set");
+        owner.call("ui.confirm", json!({})).await.expect("asked");
+    }
+    let too_many: Vec<_> = (0..=CallOrigin::MAX_CREDENTIALS)
+        .map(|_| CredentialRef::random())
+        .collect();
+    let refused = owner
+        .call("rpc.set_origin", origin(json!({ "credentials": too_many })))
+        .await;
+
+    assert_eq!(code(refused), RpcErrorCode::InvalidParams);
+    let access: Vec<_> = f
+        .prompts()
+        .iter()
+        .map(|origin| origin.credential_access().clone())
+        .collect();
+    assert_eq!(
+        access,
+        [
+            CredentialAccess::limited([], false),
+            CredentialAccess::limited([entry], false),
+            CredentialAccess::limited([], true),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scoped_token_assigns_only_with_the_scope() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut without = f.issue(json!({ "scopes": ["ui:prompt"] })).await;
+    let mut with = f
+        .issue(json!({ "scopes": ["ui:prompt", "credentials:assign"] }))
+        .await;
+
+    without.call("ui.confirm", json!({})).await.expect("asked");
+    with.call("ui.confirm", json!({})).await.expect("asked");
+
+    let access: Vec<_> = f
+        .prompts()
+        .iter()
+        .map(|origin| origin.credential_access().clone())
+        .collect();
+    assert_eq!(
+        access,
+        [
+            CredentialAccess::Scoped { assign: false },
+            CredentialAccess::Scoped { assign: true },
         ]
     );
 }

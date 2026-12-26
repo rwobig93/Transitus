@@ -46,7 +46,7 @@
       "type": "object"
     },
     "ApiVersion": {
-      "description": "The version of the automation API. Adding a method, an optional parameter or an event bumps\n`minor`, and so does a result that was empty (null) gaining fields, since no client could\nread anything from it; removing or changing anything else that exists bumps `major`, which\nalso renames the checked-in schema file (`api.v<major>.json`). The number counts releases:\nany number of additions between two releases share one minor bump.",
+      "description": "The version of the automation API. Adding a method, an optional parameter or an event bumps\n`minor`, and so does a result that was empty (null) gaining fields, since no client could\nread anything from it; removing or changing anything else that exists bumps `major`, which\nalso renames the checked-in schema file (`api.v<major>.json`). The number counts releases:\nany number of additions between two releases share one minor bump. A security fix is the\nexception: it may refuse a call that an earlier minor accepted, without a major bump.",
       "properties": {
         "major": {
           "format": "uint16",
@@ -8974,7 +8974,7 @@
   "title": "Transitus automation API",
   "x-api-version": {
     "major": 1,
-    "minor": 7
+    "minor": 8
   },
   "x-errors": {
     "api": {

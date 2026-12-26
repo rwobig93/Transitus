@@ -186,7 +186,8 @@ fn a_backend_receives_the_scripts_name_attendance_and_run_key() {
         [CallOrigin::new("remote.lua", false)
             .with_run(origin.run)
             .with_tab_access(TabAccess::Unbound)
-            .with_local_shells(LocalShellAccess::Refused)]
+            .with_local_shells(LocalShellAccess::Refused)
+            .with_credential_access(CredentialAccess::limited([], false))]
     );
 }
 
@@ -315,7 +316,8 @@ fn an_attended_run_asks_the_host_as_its_script_and_run() {
         [CallOrigin::new("ask.lua", true)
             .with_run(origin.run)
             .with_tab_access(TabAccess::Unbound)
-            .with_local_shells(LocalShellAccess::Refused)]
+            .with_local_shells(LocalShellAccess::Refused)
+            .with_credential_access(CredentialAccess::limited([], false))]
     );
 }
 
@@ -718,6 +720,56 @@ fn only_a_manifest_with_risky_grants_needs_consent() {
         ErrorKind::PermissionDenied
     );
     assert_eq!(backend.asked(), 0);
+}
+
+#[test]
+fn a_forward_only_script_fails_unattended_until_approved() {
+    let fixture = Fixture::new();
+    let backend = Consenting::new(true);
+    let script = write_script(
+        fixture.dir.path(),
+        "forward.lua",
+        "-- transitus:capabilities\n-- api = [\"tabs:forward\"]\nprint('ran')",
+    );
+    let run = |origin| consented_run(&fixture, backend.clone(), &script, origin);
+
+    let (refused, _) = run(RunOrigin::unattended());
+    let (approved, _) = run(RunOrigin::default());
+    let (unattended, log) = run(RunOrigin::unattended());
+
+    let refused = refused.expect_err("nobody allowed it");
+    assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+    assert!(refused.message.contains("tabs:forward"), "{refused}");
+    approved.expect("allowed");
+    unattended.expect("allowed for triggers too");
+    assert!(ran(&log));
+    assert_eq!(backend.asked(), 1);
+}
+
+#[test]
+fn a_run_may_assign_its_vault_list_and_any_entry_only_with_the_scope() {
+    let entry = transitus_core::model::CredentialRef::random();
+    let access = |source: String| {
+        let manifest = Manifest::parse(&source, "--").expect("manifest");
+        let capabilities = Capabilities::grant(&manifest, Path::new(".")).expect("granted");
+        let script = Script::new(Path::new("sync.lua"), source);
+        RunOrigin::default()
+            .call_origin(&script, &capabilities, None)
+            .credential_access()
+            .clone()
+    };
+
+    assert_eq!(
+        access(format!(
+            "-- transitus:capabilities\n-- api = [\"sessions:write\"]\n-- vault = [\"{}\"]",
+            entry.0
+        )),
+        CredentialAccess::limited([entry], false)
+    );
+    assert_eq!(
+        access("-- transitus:capabilities\n-- api = [\"credentials:assign\"]".to_owned()),
+        CredentialAccess::limited([], true)
+    );
 }
 
 #[test]

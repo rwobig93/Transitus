@@ -10,7 +10,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 | Group | Calls |
 | --- | --- |
-| `transitus.api` | `version`: `{ major, minor }`, 1.7 in this release. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
+| `transitus.api` | `version`: `{ major, minor }`, 1.8 in this release. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number. A security fix is the exception: it may refuse a call that an earlier minor number accepted |
 | `transitus.run` | `info`: the run's own binding, see [Tab binding](scripting-capabilities.md#tab-binding); `set_progress` and `set_result`: how far the run is and what it found, see [Show progress and a result](#show-progress-and-a-result) |
 | `transitus.sessions` | `list`, `get` (what the session stores), `get_effective` (what a connect resolves, with where each value comes from, see [Profiles](#profiles)), `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |

@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 /// `minor`, and so does a result that was empty (null) gaining fields, since no client could
 /// read anything from it; removing or changing anything else that exists bumps `major`, which
 /// also renames the checked-in schema file (`api.v<major>.json`). The number counts releases:
-/// any number of additions between two releases share one minor bump.
+/// any number of additions between two releases share one minor bump. A security fix is the
+/// exception: it may refuse a call that an earlier minor accepted, without a major bump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ApiVersion {
     pub major: u16,
@@ -16,7 +17,7 @@ pub struct ApiVersion {
 
 impl ApiVersion {
     /// The version this build serves.
-    pub const CURRENT: Self = Self { major: 1, minor: 7 };
+    pub const CURRENT: Self = Self { major: 1, minor: 8 };
 
     /// Whether a client written against `required` can use this version: same major, and
     /// nothing newer than this version's minor.

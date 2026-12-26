@@ -171,5 +171,5 @@ async fn the_api_reports_version_1_4() {
 
     let version = f.call("api.version", Value::Null).await.expect("version");
 
-    assert_eq!(version, json!({ "major": 1, "minor": 7 }));
+    assert_eq!(version, json!({ "major": 1, "minor": 8 }));
 }

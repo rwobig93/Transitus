@@ -134,7 +134,7 @@ Run `transitus-cli run-script --help` for the same list
 
 ## Approve a script for unattended runs
 
-A Lua or JavaScript script whose manifest asks for grants that reach beyond its folder and tab (`exec`, `network`, `vault`, files outside its folder and the API scopes `tabs:exec`, `tabs:any`, `tabs:local`, `secrets:read`, `secrets:write` and `import:write`) runs only with your consent to that exact manifest, see [Grants that need your consent](scripting-capabilities.md#grants-that-need-your-consent). Python scripts are not held to it
+A Lua or JavaScript script whose manifest asks for grants that reach beyond its folder and tab (`exec`, `network`, `vault`, files outside its folder and the API scopes `tabs:exec`, `tabs:any`, `tabs:local`, `tabs:forward`, `credentials:assign`, `secrets:read`, `secrets:write` and `import:write`) runs only with your consent to that exact manifest, see [Grants that need your consent](scripting-capabilities.md#grants-that-need-your-consent). Python scripts are not held to it
 
 | Run | Without your consent to the manifest |
 | --- | --- |

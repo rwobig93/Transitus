@@ -19,8 +19,8 @@ use crate::rpc::Scope;
 
 /// The grants of a manifest that reach beyond the script's own folder and the tab it runs on:
 /// programs, files outside its folder, network endpoints, vault entries and the API scopes that
-/// run commands, reach every tab or a local shell, read or write script secrets or apply an
-/// import. A manifest is the script's own text, so it says what the script asks for, not what
+/// run commands, reach every tab or a local shell, open port forwards, assign vault entries,
+/// read or write script secrets or apply an import. A manifest is the script's own text, so it says what the script asks for, not what
 /// the user allowed: these grants hold only with the user's consent ([`ScriptConsents`]);
 /// everything else in a manifest is least privilege against mistakes, not a boundary. A script
 /// cannot write script files in its own folder or the library
@@ -36,10 +36,12 @@ pub struct RiskyGrants {
 
 impl RiskyGrants {
     /// The API scopes that need consent.
-    pub const SCOPES: [Scope; 6] = [
+    pub const SCOPES: [Scope; 8] = [
         Scope::TabsExec,
         Scope::TabsAny,
         Scope::TabsLocal,
+        Scope::TabsForward,
+        Scope::CredentialsAssign,
         Scope::SecretsRead,
         Scope::SecretsWrite,
         Scope::ImportWrite,
@@ -124,7 +126,27 @@ impl RiskyGrants {
             "uses these API scopes",
             self.scopes.iter().map(ToString::to_string).collect(),
         );
+        lines.extend(
+            self.scopes
+                .iter()
+                .filter_map(|scope| Self::explained(*scope))
+                .map(|what| format!("- {what}")),
+        );
         lines
+    }
+
+    /// What a scope allows, for one whose name does not say where it reaches.
+    fn explained(scope: Scope) -> Option<&'static str> {
+        match scope {
+            Scope::TabsForward => {
+                Some("opens port forwards on SSH tabs, which other programs or computers may use")
+            }
+            Scope::CredentialsAssign => Some(
+                "uses any saved credential for the sessions and profiles it saves, which sends it \
+                 to the hosts it names",
+            ),
+            _ => None,
+        }
     }
 }
 
@@ -660,12 +682,47 @@ mod tests {
             ("-- api = [\"tabs:exec\"]", "tabs:exec"),
             ("-- api = [\"tabs:any\"]", "tabs:any"),
             ("-- api = [\"tabs:local\"]", "tabs:local"),
+            ("-- api = [\"tabs:forward\"]", "tabs:forward"),
+            ("-- api = [\"credentials:assign\"]", "credentials:assign"),
             ("-- api = [\"secrets:read\"]", "secrets:read"),
             ("-- api = [\"secrets:write\"]", "secrets:write"),
             ("-- api = [\"import:write\"]", "import:write"),
         ] {
             assert_eq!(risky(&library, source).kinds(), [kind], "{source}");
         }
+    }
+
+    #[test]
+    fn the_question_says_what_forwards_and_assigned_credentials_reach() {
+        let dir = tempfile::tempdir().expect("dir");
+        let lines = risky(
+            dir.path(),
+            "-- api = [\"tabs:forward\", \"credentials:assign\"]",
+        )
+        .lines();
+
+        assert_eq!(
+            lines,
+            [
+                "- uses these API scopes: credentials:assign, tabs:forward",
+                "- uses any saved credential for the sessions and profiles it saves, which sends \
+                 it to the hosts it names",
+                "- opens port forwards on SSH tabs, which other programs or computers may use",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_scope_leaves_the_digest_of_other_manifests_unchanged() {
+        let recorded = ManifestDigest::of(&manifest(
+            "-- api = [\"sessions:write\", \"credentials:write\", \"secrets:read\", \
+             \"tabs:any\"]\n-- exec = [\"ping\"]",
+        ));
+
+        assert_eq!(
+            recorded.as_str(),
+            "8513005e77b91d7f4dd2189bffd888b2818ff40c40cd300710d824fc06375256"
+        );
     }
 
     #[test]

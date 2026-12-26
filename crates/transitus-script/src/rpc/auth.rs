@@ -14,7 +14,9 @@ use subtle::ConstantTimeEq;
 use transitus_core::logging::Secret;
 use transitus_core::model::{ScriptIdentity, ScriptSecretName};
 
-use crate::api::{CallOrigin, LocalShellAccess, Request, RunKey, TabAccess, TabId};
+use crate::api::{
+    CallOrigin, CredentialAccess, LocalShellAccess, Request, RunKey, TabAccess, TabId,
+};
 use crate::host::RunSecrets;
 
 use super::process_image;
@@ -83,6 +85,12 @@ pub enum Scope {
     /// signs in with; it never reads or writes a secret, a label or a user name.
     #[serde(rename = "credentials:write")]
     CredentialsWrite,
+    /// Use any vault entry as the login of the sessions and profiles the caller saves. A modifier
+    /// like `tabs:any`: no method needs it, it widens what `sessions:write` and `profiles:write`
+    /// may store (see [`crate::api::CredentialAccess`]). It never reads a secret, and an entry's
+    /// allowed scripts still apply.
+    #[serde(rename = "credentials:assign")]
+    CredentialsAssign,
     /// Read script secrets (`secrets.get`): only those the run's manifest lists under `secrets`
     /// and whose allowed scripts name the run's script.
     #[serde(rename = "secrets:read")]
@@ -121,7 +129,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 16] = [
+    pub const ALL: [Scope; 17] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
@@ -130,6 +138,7 @@ impl Scope {
         Scope::TabsExec,
         Scope::VaultList,
         Scope::CredentialsWrite,
+        Scope::CredentialsAssign,
         Scope::SecretsRead,
         Scope::SecretsWrite,
         Scope::ExportWrite,
@@ -141,8 +150,9 @@ impl Scope {
     ];
 
     /// The scope a request needs. Exhaustive on purpose: a new API method does not compile until
-    /// it is given a scope here. The modifiers [`Scope::TabsAny`] and [`Scope::TabsLocal`] are
-    /// never the answer: the tab binding and the local shell check apply them instead.
+    /// it is given a scope here. The modifiers [`Scope::TabsAny`], [`Scope::TabsLocal`] and
+    /// [`Scope::CredentialsAssign`] are never the answer: the tab binding, the local shell check
+    /// and the credential check apply them instead.
     pub fn required_for(request: &Request) -> Option<Scope> {
         use Request as R;
         match request {
@@ -206,6 +216,7 @@ impl Scope {
             Scope::TabsExec => "tabs:exec",
             Scope::VaultList => "vault:list",
             Scope::CredentialsWrite => "credentials:write",
+            Scope::CredentialsAssign => "credentials:assign",
             Scope::SecretsRead => "secrets:read",
             Scope::SecretsWrite => "secrets:write",
             Scope::ExportWrite => "export:write",
@@ -423,6 +434,9 @@ impl RunClaims {
             .with_local_shells(LocalShellAccess::for_run(
                 scopes.contains(&Scope::TabsLocal),
             ))
+            .with_credential_access(CredentialAccess::Scoped {
+                assign: scopes.contains(&Scope::CredentialsAssign),
+            })
             .with_script(self.script.clone())
             .with_script_secrets(self.secrets.iter().cloned())
     }

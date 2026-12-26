@@ -14,8 +14,8 @@ use super::limits::{Budget, Limits};
 use super::log::{LogSink, RunLog};
 use super::registry::{Dispatch, EngineRegistry, ExternalRun};
 use crate::api::{
-    Api, CallOrigin, CancelToken, EngineId, ErrorKind, LocalShellAccess, RunKey, ScriptError,
-    TabAccess, TabId, VaultAccess,
+    Api, CallOrigin, CancelToken, CredentialAccess, EngineId, ErrorKind, LocalShellAccess, RunKey,
+    ScriptError, TabAccess, TabId, VaultAccess,
 };
 use crate::rpc::Scope;
 
@@ -50,8 +50,8 @@ impl RunOrigin {
 
     /// What the API sees of the run of `script`, whose identity is `identity`, granted
     /// `capabilities`: its scopes decide the tabs and local shells it reaches, its `vault`
-    /// grant the vault entries a button it invokes may type, and its manifest's `secrets` list
-    /// the script secrets it may name.
+    /// grant the vault entries a button it invokes may type and, with `credentials:assign`, the
+    /// ones it may assign, and its manifest's `secrets` list the script secrets it may name.
     pub fn call_origin(
         &self,
         script: &Script,
@@ -67,6 +67,10 @@ impl RunOrigin {
                 scopes.contains(&Scope::TabsLocal),
             ))
             .with_vault(VaultAccess::only(capabilities.vault().iter().copied()))
+            .with_credential_access(CredentialAccess::limited(
+                capabilities.vault().iter().copied(),
+                scopes.contains(&Scope::CredentialsAssign),
+            ))
             .with_script(identity)
             .with_script_secrets(capabilities.script_secrets().iter().cloned())
     }

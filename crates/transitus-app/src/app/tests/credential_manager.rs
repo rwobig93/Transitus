@@ -14,7 +14,7 @@ pub(super) fn app_with_unlocked_vault(dir: &tempfile::TempDir) -> App {
     ))
     .expect("kek");
     let vault_dir = dir.path().join("vault");
-    let vault = Vault::create(&vault_dir, &kek).expect("create vault");
+    let vault = transitus_vault::Vault::create(&vault_dir, &kek).expect("create vault");
     app.session_lock = SessionLock::new(Some(vault));
     app.session_lock.set_dirs(
         dir.path(),

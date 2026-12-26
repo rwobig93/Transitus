@@ -84,7 +84,6 @@ use transitus_script::api::Event as StoreEvent;
 use transitus_ssh::jump::ChainConnector;
 use transitus_term::security_gate::SharedEscapePolicy;
 use transitus_term::session_log::SessionLogPolicy;
-use transitus_vault::Vault;
 
 use crate::automation::drops::ScriptDrops;
 use crate::automation::panel::{RunId, ScriptsPanel};

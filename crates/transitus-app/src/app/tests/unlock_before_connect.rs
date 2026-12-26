@@ -4,7 +4,7 @@ use transitus_core::model::{
     TerminalSettings, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_core::storage::TypedStore;
-use transitus_vault::{EntryKind, MasterPasswordKek, VaultEntry};
+use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 
 use super::*;
 use crate::rdp_session::{RdpKey, prompt};

@@ -57,6 +57,7 @@ The **New** and **Edit** form has three tabs, **Details**, **Custom fields** and
 - A script with the `credentials:write` scope can set and clear an entry's tags, never its password, key, name or user name, see [Tag a vault entry](scripting-api.md#tag-a-vault-entry)
 - An entry's **Scripts** page limits which scripts read the entry and which make it the login of a session or profile, see [Scripts that assign credentials](scripting-capabilities.md#scripts-that-assign-credentials)
 - Tags are encrypted with the entry like its name. Transitus reads them when the vault unlocks and keeps them in memory, never on disk, until it closes, so they still apply while the vault is locked again. Before the first unlock after Transitus starts it cannot know them: connecting a tagged session that has no credential of its own asks to unlock the vault once, and a session restored at start waits for the unlock. If you skip the unlock the session connects as it would without the tag. A script run or the local API never asks, so it uses the profile's credential until the vault was unlocked once
+- When there is a vault that Transitus cannot open, because it is damaged or a newer version wrote it, a tagged session that has no credential of its own does not connect, and neither does a session that uses one as its jump host: Transitus cannot know which login it should use and does not pick another. Give the session a credential of its own or **None**, use **One-time connect with...** and type a credential, or restore or update and start Transitus again. Telnet and serial sessions are not affected
 - An entry with tags is saved in a newer file format that older versions of Transitus refuse to read instead of dropping its tags; an entry without tags is saved as before. A [native export](import-export.md) with credentials carries the tags, and importing it brings them back
 
 ### Host and custom fields
@@ -206,7 +207,7 @@ When a connection needs a stored credential while the vault is locked, the dialo
 
 If several connections wait at once, one dialog answers all of them
 
-If the vault cannot be opened, for example because `vault.toml` is damaged or comes from a newer version of Transitus, a message says why and Transitus runs without the vault. Nothing in the vault folder is changed or deleted
+If the vault cannot be opened, for example because `vault.toml` is damaged or comes from a newer version of Transitus, a message says why and Transitus runs without the vault. Tagged sessions that may take their credential from it do not connect, see [Credentials applied by tag](#credentials-applied-by-tag). Nothing in the vault folder is changed or deleted
 
 ## How the vault protects secrets
 

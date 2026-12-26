@@ -289,7 +289,13 @@ impl VncSessions {
             return None;
         }
         let target = match &plan.target {
-            PlanTarget::Session(session) => Self::saved_target(session.id, env),
+            PlanTarget::Session(session) => env.profiles.one_time_target(
+                env.data_dir,
+                session.id,
+                &plan.login,
+                env.proxy,
+                env.locked_proxy,
+            ),
             PlanTarget::Quick { request, .. } => {
                 Self::quick_target(request, request.port_typed, env)
             }

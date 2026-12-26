@@ -589,9 +589,13 @@ impl RdpSessions {
         }
         self.remember_policy(effective, locked);
         let target = match &plan.target {
-            PlanTarget::Session(session) => {
-                self.saved_target(session.id, &effective.proxy, locked.proxy)
-            }
+            PlanTarget::Session(session) => self.profiles.one_time_target(
+                self.data_dir.as_deref(),
+                session.id,
+                &plan.login,
+                &effective.proxy,
+                locked.proxy,
+            ),
             PlanTarget::Quick { request, .. } => {
                 self.quick_target(request, request.port_typed, &effective.proxy)
             }

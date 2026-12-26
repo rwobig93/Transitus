@@ -596,3 +596,19 @@ async fn saving_the_vnc_default_updates_the_action_bar_and_title_of_the_open_tab
     assert!(tab_action_bar(&mut windows, tab), "the built-in");
     assert_eq!(label_of(&windows, tab).0, "desktop");
 }
+
+#[test]
+fn a_vault_that_cannot_be_opened_stops_a_tagged_session() {
+    let data = Data::new();
+    let slot = crate::session_lock::VaultSlot::default();
+    slot.mark_unopened();
+    let mut tagged = bare("tagged");
+    tagged.tags = vec!["lab".to_owned()];
+    data.save_bare(&tagged);
+
+    let target = ProfileInputs::with_vault(slot)
+        .saved_target::<VncTarget>(Some(data.dir.path()), tagged.id, &ProxyMode::System, false)
+        .expect("a VNC session");
+
+    assert_eq!(target.expect_err("refused"), strings::VAULT_TAGS_UNREADABLE);
+}

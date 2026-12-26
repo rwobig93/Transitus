@@ -91,7 +91,7 @@ use crate::widgets::terminal::{InputConfig, LEGACY_WORD_DELIMITERS};
 mod one_time;
 pub use self::one_time::{
     ConnectOverride, OneTimeConnect, OneTimeLogin, OneTimeOrigin, OneTimePlan, OneTimeQueue,
-    OneTimeSubject, PlanTarget,
+    OneTimeSubject, PlanTarget, with_chosen_login,
 };
 
 /// SSH settings of a connection.
@@ -412,7 +412,7 @@ impl ConnectSpec {
         proxy: &ProxyMode,
         locked_proxy: bool,
     ) -> Result<Self, SpecError> {
-        if let Some(reason) = profiles.newer_version_block(session) {
+        if let Some(reason) = profiles.connect_block(session) {
             return Err(SpecError::Chain(reason.to_owned()));
         }
         let effective = profiles.resolve(session);
@@ -1305,7 +1305,7 @@ impl<L: SessionLookup + ?Sized> SessionLookup for ResolvingLookup<'_, L> {
         let Some(session) = self.inner.session(id)? else {
             return Ok(None);
         };
-        if let Some(reason) = self.profiles.newer_version_block(&session) {
+        if let Some(reason) = self.profiles.connect_block(&session) {
             return Err(ChainError::Store(reason.to_owned()));
         }
         Ok(Some(self.profiles.materialise(&session)))

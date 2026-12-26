@@ -4,8 +4,8 @@
 
 use tokio::net::TcpListener;
 use transitus_core::model::{
-    ClipboardSharing, CredentialRef, GatewayCredential, ProfileProtocol, ProxyChoice,
-    RdpBarPosition, RdpDriveShare, RdpGateway, RdpGatewayChoice, RdpMonitorChoice,
+    ClipboardSharing, CredentialChoice, CredentialRef, GatewayCredential, ProfileProtocol,
+    ProxyChoice, RdpBarPosition, RdpDriveShare, RdpGateway, RdpGatewayChoice, RdpMonitorChoice,
     RdpProtocolProfile, RdpShare, RdpSmartCardShare,
 };
 use transitus_core::profiles::Profiles;
@@ -13,6 +13,8 @@ use transitus_rdp::{Refreshed, RetryRefresh as _};
 
 use super::*;
 use crate::remote_profiles::QuickProfile;
+use crate::session::prompt::EnteredCredential;
+use crate::session::spec::OneTimeLogin;
 
 /// An RDP session that sets nothing but its host.
 fn bare(host: &str) -> Session {
@@ -1025,4 +1027,48 @@ fn a_gateway_that_may_be_bypassed_is_refused_where_the_server_would_be_proxied()
             "{usage:?} would dial the proxied server directly"
         );
     }
+}
+
+#[test]
+fn a_vault_that_cannot_be_opened_stops_a_tagged_session_unless_a_login_is_chosen_for_the_connect() {
+    let mut desk = Desk::new();
+    let slot = VaultSlot::default();
+    slot.mark_unopened();
+    desk.rdp.open_system(desk.dir.path(), slot, false);
+    desk.default_profile(|profile| {
+        profile.login.credential = Some(CredentialChoice::Use(CredentialRef::random()));
+    });
+    let mut tagged = bare("tagged");
+    tagged.tags = vec!["lab".to_owned()];
+    let plain = bare("plain");
+    desk.save_bare(&tagged);
+    desk.save_bare(&plain);
+    let one_time = |credential| {
+        let login = OneTimeLogin {
+            credential,
+            transient: true,
+            unsaved: None,
+        };
+        desk.rdp
+            .profiles
+            .one_time_target::<RdpTarget>(
+                Some(desk.dir.path()),
+                tagged.id,
+                &login,
+                &ProxyMode::System,
+                false,
+            )
+            .expect("an RDP session")
+    };
+
+    let refused = desk.target_with(&tagged, &ProxyMode::System, false);
+
+    assert_eq!(
+        refused.expect_err("refused"),
+        strings::VAULT_TAGS_UNREADABLE
+    );
+    assert!(desk.target(&plain).credential.is_some());
+    assert!(one_time(None).is_err());
+    let chosen = EnteredCredential::Saved(CredentialRef::random());
+    assert!(one_time(Some(chosen)).is_ok());
 }

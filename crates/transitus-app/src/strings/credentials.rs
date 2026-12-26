@@ -264,6 +264,13 @@ pub fn vault_open_failed(reason: &str) -> String {
     format!("The credential vault could not be opened, so Transitus runs without it: {reason}")
 }
 
+/// Why a tagged session without a credential of its own is not connected while the vault cannot be
+/// opened.
+pub const VAULT_TAGS_UNREADABLE: &str = "the vault could not be opened, so the credential the \
+     session's tags choose is not known. Give the session a credential of its own or None, use \
+     One-time connect with a credential you type, or make the vault readable and start Transitus \
+     again";
+
 // Vault creation and the credential manager
 pub const VAULT_CREATE_BUTTON: &str = "Create vault";
 pub const VAULT_MANAGE_BUTTON: &str = "Credentials";

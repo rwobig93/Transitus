@@ -649,7 +649,7 @@ fn only_a_logging_default_locked_off_locks_the_editors_logging_row() {
         let app = App::with_parts(
             settings,
             ThemeCatalog::builtin(),
-            None,
+            VaultAtStart::default(),
             ChildWindows::default(),
         )
         .0;

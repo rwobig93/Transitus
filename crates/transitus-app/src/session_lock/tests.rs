@@ -319,6 +319,12 @@ fn a_vault_that_cannot_be_opened_is_reported_and_left_alone() {
 
     assert!(start.vault.is_none());
     assert!(start.problem.is_some());
+    let lock = SessionLock::at_start(start);
+    assert!(lock.vault_slot().is_unopened());
+    assert_eq!(
+        lock.vault_slot().tag_credentials(),
+        TagCredentials::unknown()
+    );
     assert_eq!(
         std::fs::read_to_string(&file).expect("still there"),
         "schema_version = 99\nnot a vault"

@@ -8,17 +8,22 @@ use std::collections::HashMap;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     CredentialChoice, CredentialRef, ProtocolConfig, ProxyChoice, ProxyRef, Session, SessionId,
-    SshProtocolProfile, SshSessionConfig,
+    SshProtocolProfile, SshSessionConfig, TelnetSessionConfig,
 };
 use transitus_core::profiles::protocol::{TagCredentials, TaggedCredential};
 use transitus_core::settings::ProxyMode;
 use transitus_ssh::jump::JumpHop;
-use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
+use transitus_vault::{EntryKind, MasterPasswordKek, VAULT_FILE, Vault, VaultEntry};
+use zeroize::Zeroizing;
 
 use super::protocol_profiles::{bare_ssh, ssh_target, store_profile, store_unpinned};
 use super::{ConnectSpec, Harness, Message, Recording, RecordingTransport, saved};
-use crate::session::spec::profiles_in;
-use crate::session_lock::SessionLock;
+use crate::session::prompt::EnteredCredential;
+use crate::session::spec::{
+    ConnectOverride, OneTimeConnect, OneTimeOrigin, SpecError, profiles_in,
+};
+use crate::session_lock::{SessionLock, VaultAtStart};
+use crate::strings;
 
 fn tagged(name: &str, tags: &[&str], protocol: ProtocolConfig) -> Session {
     Session {
@@ -202,4 +207,120 @@ async fn a_skipped_unlock_is_not_asked_again_and_the_connect_goes_on_without_the
         h.sessions.has_prompt(),
         "the username prompt, no second unlock"
     );
+}
+
+/// What the app finds at start in a folder whose vault file is damaged.
+fn unopened_vault() -> SessionLock {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join(VAULT_FILE), "not a vault").expect("write");
+    SessionLock::at_start(VaultAtStart::open(dir.path()))
+}
+
+#[test]
+fn a_vault_that_cannot_be_opened_stops_the_connects_its_tags_may_decide() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.sessions.vault = unopened_vault().vault_slot();
+    let mut profile = SshProtocolProfile::empty("Servers".into());
+    profile.login.credential = Some(CredentialChoice::Use(CredentialRef::random()));
+    store_profile(&dir, &profile, true);
+    let lab = tagged("lab", &["lab"], ProtocolConfig::Ssh(bare_ssh("lab")));
+    let own = |credential| SshSessionConfig {
+        credential: Some(credential),
+        ..bare_ssh("own")
+    };
+    let behind_lab = SshSessionConfig {
+        proxy: Some(ProxyChoice::Via(ProxyRef::Session(lab.id))),
+        ..bare_ssh("inner")
+    };
+    let telnet = TelnetSessionConfig {
+        connect_timeout_secs: None,
+        connect_attempts: None,
+        host: "switch".into(),
+        port: None,
+        terminal_type: None,
+        credential: None,
+        proxy: None,
+        allow_cleartext_credential: None,
+    };
+    let sessions = [
+        (true, lab.clone()),
+        (
+            true,
+            tagged("files", &["lab"], ProtocolConfig::Sftp(bare_ssh("files"))),
+        ),
+        (true, saved("inner", ProtocolConfig::Ssh(behind_lab))),
+        (false, saved("plain", ProtocolConfig::Ssh(bare_ssh("p")))),
+        (
+            false,
+            tagged(
+                "none",
+                &["lab"],
+                ProtocolConfig::Ssh(own(CredentialChoice::None)),
+            ),
+        ),
+        (
+            false,
+            tagged("switch", &["lab"], ProtocolConfig::Telnet(telnet)),
+        ),
+    ];
+    for (_, session) in &sessions {
+        store_unpinned(&dir, session, &[]);
+    }
+
+    for (refused, session) in &sessions {
+        let spec = h.sessions.saved_spec(session.id, &h.effective, &h.locked);
+        match spec {
+            Err(SpecError::Chain(reason)) => assert!(
+                *refused && reason.contains(strings::VAULT_TAGS_UNREADABLE),
+                "{}: {reason}",
+                session.name
+            ),
+            Err(other) => panic!("{}: {other:?}", session.name),
+            Ok(_) => assert!(!refused, "{} connects", session.name),
+        }
+    }
+
+    let _ = h
+        .sessions
+        .connect_saved(lab.id, &h.effective, &h.locked, &mut h.windows);
+    assert_eq!(h.sessions.tabs().count(), 0);
+}
+
+#[test]
+fn a_one_time_login_connects_a_tagged_session_over_a_vault_that_cannot_be_opened() {
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.sessions.vault = unopened_vault().vault_slot();
+    let lab = tagged("lab", &["lab"], ProtocolConfig::Ssh(bare_ssh("lab")));
+    store_unpinned(&dir, &lab, &[]);
+    let request = |credential| OneTimeConnect {
+        origin: OneTimeOrigin::Saved(lab.id),
+        with: ConnectOverride {
+            protocol: None,
+            credential,
+        },
+    };
+    let typed = EnteredCredential::Password {
+        username: "root".to_owned(),
+        password: Zeroizing::new("typed".to_owned()),
+    };
+
+    let refused = h
+        .sessions
+        .one_time_plan(&request(None), &h.effective, &h.locked);
+    let plan = h
+        .sessions
+        .one_time_plan(&request(Some(typed)), &h.effective, &h.locked)
+        .expect("plan");
+    let spec = h
+        .sessions
+        .one_time_spec(plan, &h.effective, &h.locked)
+        .expect("spec");
+
+    assert!(matches!(refused, Err(SpecError::Chain(_))));
+    assert_eq!(spec.username(), Some("root"));
+    assert_eq!(spec.credential(), None);
 }

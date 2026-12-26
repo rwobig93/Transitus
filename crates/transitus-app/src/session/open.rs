@@ -24,7 +24,7 @@ use super::key_mappings::KeyMappings;
 use super::pump::{InputQueue, Pump, PumpEvent};
 use super::spec::{
     ConnectSpec, CredentialUsername, FileProtocol, OneTimeConnect, OneTimePlan, OneTimeSubject,
-    PlanTarget, SavedSession, SessionKey, SpecError, TabLook,
+    PlanTarget, SavedSession, SessionKey, SpecError, TabLook, with_chosen_login,
 };
 use super::status_bar::{SessionStatus, Warning};
 use super::{
@@ -137,14 +137,18 @@ impl Sessions {
                 let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
                 // The jump hosts resolve through the store, which holds the session's own.
                 let SavedSession { store, .. } = SavedSession::read(dir, session.id)?;
+                let mut session = session.as_ref().clone();
+                if plan.login.credential.is_some() {
+                    session = with_chosen_login(session, &profiles);
+                }
                 let mut spec = ConnectSpec::from_session(
-                    session,
+                    &session,
                     &profiles,
                     &store,
                     &effective.proxy,
                     locked.proxy,
                 )?;
-                spec.folder = spec::folder_for_title(dir, &profiles.materialise(session));
+                spec.folder = spec::folder_for_title(dir, &profiles.materialise(&session));
                 spec
             }
             PlanTarget::Quick { request, scp } => {
@@ -164,8 +168,11 @@ impl Sessions {
         effective: &EffectiveSettings,
         locked: &LockedFields,
     ) -> ProtocolProfileSet {
-        spec::protocol_profiles(self.data_dir.as_deref(), effective, locked)
-            .with_tag_credentials(self.vault.tag_credentials())
+        self.vault.apply_tags(spec::protocol_profiles(
+            self.data_dir.as_deref(),
+            effective,
+            locked,
+        ))
     }
 
     /// Whether the saved session of `spec` may sign in with a vault credential one of its tags

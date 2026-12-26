@@ -78,7 +78,8 @@ impl App {
         // Read before the main window opens, which reopens where it was.
         let mut window_states = ChildWindows::default();
         let window_notice = window_states.load(paths.config_dir());
-        let (mut app, open) = Self::with_parts(settings, themes, vault.vault, window_states);
+        let vault_problem = vault.problem.clone();
+        let (mut app, open) = Self::with_parts(settings, themes, vault, window_states);
         app.settings.set_paths(paths.clone());
         app.graphics = graphics;
         app.log = log;
@@ -89,7 +90,7 @@ impl App {
                 app.graphics = dev_screenshots::graphics_signals();
             }
         }
-        app.notify_start_problems(vault.problem, &migration);
+        app.notify_start_problems(vault_problem, &migration);
         // Before the session tree reads the store: an empty store starts with an example.
         ExampleSeed::run_at(
             paths.data_dir(),
@@ -338,7 +339,7 @@ impl App {
     pub(super) fn with_parts(
         mut settings: SettingsModel,
         themes: ThemeCatalog,
-        vault: Option<Vault>,
+        vault: VaultAtStart,
         mut window_states: ChildWindows,
     ) -> (Self, Task<Message>) {
         window_states.set_remembered(&settings.effective().windows_not_remembered);
@@ -379,7 +380,7 @@ impl App {
         TipDelay::set_global(settings.effective().tooltip_delay_ms);
         MarkOfTheWeb::set_user_downloads(settings.effective().mark_downloads);
         chrome_keys::ConnectBarChordSetting::set_global(settings.effective().connect_bar_chord);
-        let mut session_lock = SessionLock::new(vault);
+        let mut session_lock = SessionLock::at_start(vault);
         session_lock.apply_settings(settings.effective());
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());

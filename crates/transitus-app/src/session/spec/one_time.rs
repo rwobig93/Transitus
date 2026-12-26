@@ -221,7 +221,12 @@ impl OneTimeConnect {
         profiles: &ProtocolProfileSet,
     ) -> Result<(PlanTarget, Option<Session>), SpecError> {
         // Before the units are copied to another protocol, which forgets the profile.
-        if let Some(reason) = profiles.newer_version_block(&saved) {
+        let block = if self.with.credential.is_some() {
+            profiles.newer_version_block(&saved)
+        } else {
+            profiles.connect_block(&saved)
+        };
+        if let Some(reason) = block {
             return Err(SpecError::Chain(reason.to_owned()));
         }
         let own = ProfileProtocol::of(&saved.protocol);
@@ -311,6 +316,17 @@ impl OneTimeConnect {
         }
         Some(session)
     }
+}
+
+/// `session` for a connect that brings its own login. Where only the login its tags may give stops
+/// the connect ([`ProtocolProfileSet::connect_block`]), it sets none, since that one is not used.
+pub fn with_chosen_login(mut session: Session, profiles: &ProtocolProfileSet) -> Session {
+    if profiles.connect_block(&session).is_some()
+        && let Some(slot @ None) = session.protocol.credential_mut()
+    {
+        *slot = Some(CredentialChoice::None);
+    }
+    session
 }
 
 impl OneTimePlan {

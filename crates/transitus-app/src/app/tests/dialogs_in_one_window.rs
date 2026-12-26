@@ -433,7 +433,9 @@ async fn a_notice_goes_to_the_window_used_last_and_the_unlock_follows_the_same_r
     ))
     .expect("kek");
     let vault_dir = dir.path().join("vault");
-    app.session_lock = SessionLock::new(Some(Vault::create(&vault_dir, &kek).expect("vault")));
+    app.session_lock = SessionLock::new(Some(
+        transitus_vault::Vault::create(&vault_dir, &kek).expect("vault"),
+    ));
     app.session_lock.set_dirs(
         dir.path(),
         dir.path(),

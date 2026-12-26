@@ -899,6 +899,8 @@ pub struct ProtocolProfileSet {
     /// The tagged vault credentials a session's unset credential resolves to by its tags,
     /// ahead of any profile's credential.
     tag_credentials: TagCredentials,
+    /// Why no unlock will name the vault's tags: the vault cannot be opened.
+    unreadable_vault: Option<String>,
     newer: NewerFiles,
 }
 
@@ -918,6 +920,7 @@ impl ProtocolProfileSet {
             policy: policy.layer(),
             app_settings: policy.app_settings_layer(),
             tag_credentials: TagCredentials::none(),
+            unreadable_vault: None,
             newer: NewerFiles::default(),
         };
         set.provide(provided);
@@ -977,6 +980,17 @@ impl ProtocolProfileSet {
         }
     }
 
+    /// This set over a vault that is there but cannot be opened: its tags stay
+    /// [`unknown`](TagCredentials::unknown), and [`connect_block`](Self::connect_block) answers
+    /// `reason` for the sessions they may give a credential.
+    #[must_use]
+    pub fn with_unreadable_vault(self, reason: impl Into<String>) -> Self {
+        Self {
+            unreadable_vault: Some(reason.into()),
+            ..self.with_tag_credentials(TagCredentials::unknown())
+        }
+    }
+
     pub fn tag_credentials(&self) -> &TagCredentials {
         &self.tag_credentials
     }
@@ -1027,6 +1041,22 @@ impl ProtocolProfileSet {
             (!session.tags.is_empty())
                 .then(|| self.newer.profile_of(protocol))
                 .flatten()
+        })
+    }
+
+    /// Why `session` must not be connected as it is stored: its
+    /// [`newer_version_block`](Self::newer_version_block), or its tags may give it a credential of
+    /// a vault that [cannot be opened](Self::with_unreadable_vault), so it would sign in with
+    /// another login than its own. Telnet and serial sessions sign in with no stored credential.
+    pub fn connect_block(&self, session: &Session) -> Option<&str> {
+        self.newer_version_block(session).or_else(|| {
+            let signs_in = !matches!(
+                ProfileProtocol::of(&session.protocol),
+                ProfileProtocol::Telnet | ProfileProtocol::Serial
+            );
+            self.unreadable_vault
+                .as_deref()
+                .filter(|_| signs_in && self.waits_for_tag_credentials(session))
         })
     }
 

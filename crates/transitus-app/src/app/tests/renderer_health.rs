@@ -340,7 +340,7 @@ fn a_strict_policy_loaded_at_start_reaches_the_shared_escape_policy() {
     let (app, _) = App::with_parts(
         settings,
         ThemeCatalog::builtin(),
-        None,
+        VaultAtStart::default(),
         ChildWindows::default(),
     );
 

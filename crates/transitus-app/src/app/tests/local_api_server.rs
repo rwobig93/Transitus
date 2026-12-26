@@ -17,7 +17,7 @@ fn app_serving(dir: &tempfile::TempDir, enabled: bool, locked: bool, local_api: 
     let mut app = App::with_parts(
         settings,
         ThemeCatalog::builtin(),
-        None,
+        VaultAtStart::default(),
         ChildWindows::default(),
     )
     .0;

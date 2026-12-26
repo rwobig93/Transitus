@@ -11,7 +11,7 @@ pub(in crate::app) fn app_in(dir: &tempfile::TempDir, locked: LockedFields) -> A
     let mut app = App::with_parts(
         settings,
         ThemeCatalog::builtin(),
-        None,
+        VaultAtStart::default(),
         ChildWindows::default(),
     )
     .0;

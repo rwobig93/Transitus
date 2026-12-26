@@ -419,7 +419,8 @@ impl VaultAtStart {
     }
 
     fn open_with(dir: &Path, keyring: impl FnOnce(Uuid) -> KeyringKek) -> Self {
-        if !dir.join(VAULT_FILE).is_file() {
+        // Anything there is a vault to report, also one that cannot be looked at.
+        if matches!(dir.join(VAULT_FILE).try_exists(), Ok(false)) {
             return Self::default();
         }
         let mut vault = match Vault::open(dir) {
@@ -714,6 +715,16 @@ pub struct SessionLock {
 }
 
 impl SessionLock {
+    /// The lock over what was found at start. A vault that could not be opened is not taken for
+    /// no vault ([`VaultSlot::is_unopened`]).
+    pub fn at_start(found: VaultAtStart) -> Self {
+        let lock = Self::new(found.vault);
+        if found.problem.is_some() {
+            lock.vault.mark_unopened();
+        }
+        lock
+    }
+
     pub fn new(vault: Option<Vault>) -> Self {
         let method = vault
             .as_ref()

@@ -16,7 +16,9 @@ use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitle;
 
 use crate::credential_origin::{InheritedCredentialPolicy, InheritedLogin, Transport};
-use crate::session::spec::{ResolvingLookup, SavedSession, SavedStop, folder_for_title};
+use crate::session::spec::{
+    OneTimeLogin, ResolvingLookup, SavedSession, SavedStop, folder_for_title, with_chosen_login,
+};
 use crate::session_lock::VaultSlot;
 use crate::vnc::connect::SecurityChoice;
 
@@ -47,11 +49,10 @@ impl ProfileInputs {
 
     /// The profiles under `dir` as they are now; the built-ins alone without a data directory.
     pub fn load(&self, dir: Option<&Path>) -> ProtocolProfileSet {
-        match dir {
+        self.vault.apply_tags(match dir {
             Some(dir) => ProtocolProfileSet::load(dir, &PolicyBaseline::default()),
             None => ProtocolProfileSet::new(&PolicyBaseline::default()),
-        }
-        .with_tag_credentials(self.vault.tag_credentials())
+        })
     }
 
     /// Whether connecting RDP or VNC `session` over `profiles` reads a stored credential, its own
@@ -93,6 +94,7 @@ impl ProfileInputs {
         let effective = profiles.resolve(&saved.session);
         let action_bar = action_bar(effective.remote_desktop.as_ref());
         let bar_position = bar_position(effective.rdp.as_ref());
+        let block = profiles.connect_block(&saved.session).map(str::to_owned);
         let session = profiles.materialise(&saved.session);
         let inherited_login = InheritedLogin::of(&effective);
         let inherited_gateway = InheritedLogin::of_gateway(&effective);
@@ -105,6 +107,7 @@ impl ProfileInputs {
             bar_position,
             inherited_login,
             inherited_gateway,
+            block,
             profiles,
         }
     }
@@ -149,8 +152,36 @@ impl ProfileInputs {
         proxy: &ProxyMode,
         locked_proxy: bool,
     ) -> Option<Result<T, String>> {
+        self.target_of(dir, id, false, proxy, locked_proxy)
+    }
+
+    /// [`saved_target`](Self::saved_target) for a one-time connect of the session that signs in
+    /// as `login` says.
+    pub fn one_time_target<T: RemoteTarget>(
+        &self,
+        dir: Option<&Path>,
+        id: SessionId,
+        login: &OneTimeLogin,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<T, String>> {
+        self.target_of(dir, id, login.credential.is_some(), proxy, locked_proxy)
+    }
+
+    fn target_of<T: RemoteTarget>(
+        &self,
+        dir: Option<&Path>,
+        id: SessionId,
+        login_chosen: bool,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<T, String>> {
         let dir = dir?;
         let saved = match SavedSession::read(dir, id) {
+            Ok(saved) if login_chosen => SavedSession {
+                session: with_chosen_login(saved.session, &self.load(Some(dir))),
+                ..saved
+            },
             Ok(saved) => saved,
             // Not a missing session: the tab says why.
             Err(SavedStop::Newer(reason)) => return Some(Err(reason)),
@@ -215,6 +246,8 @@ pub struct ResolvedSession {
     /// The vault entry a protocol profile chose to sign in to the RD Gateway (RDP), read the same
     /// way.
     pub inherited_gateway: Option<InheritedLogin>,
+    /// Read before the session was materialised, too.
+    block: Option<String>,
     profiles: ProtocolProfileSet,
 }
 
@@ -224,9 +257,9 @@ impl ResolvedSession {
         ResolvingLookup::new(&self.saved.store, &self.profiles)
     }
 
-    /// Why the session must not be connected ([`ProtocolProfileSet::newer_version_block`]).
-    pub fn newer_version_block(&self) -> Option<&str> {
-        self.profiles.newer_version_block(&self.saved.session)
+    /// Why the session must not be connected ([`ProtocolProfileSet::connect_block`]).
+    pub fn connect_block(&self) -> Option<&str> {
+        self.block.as_deref()
     }
 }
 

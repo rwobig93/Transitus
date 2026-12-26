@@ -400,7 +400,7 @@ impl RemoteTarget for VncTarget {
             proxy,
             locked_proxy,
         )?;
-        if let Some(reason) = resolved.newer_version_block() {
+        if let Some(reason) = resolved.connect_block() {
             return Some(Err(reason.to_owned()));
         }
         Some(target.map(|target| target.inheriting(resolved.inherited_login.clone())))

@@ -820,6 +820,9 @@ impl GuiHost {
     ) -> Result<(), ApiError> {
         self.unlocked_vault(origin).await.map_err(|err| {
             let message = match err {
+                VaultError::NotInitialized if self.vault.is_unopened() => {
+                    "the vault could not be opened"
+                }
                 VaultError::NotInitialized => "there is no vault",
                 _ => "the vault is locked or cannot be read",
             };

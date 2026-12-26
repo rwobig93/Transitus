@@ -1,14 +1,18 @@
 //! The app's vault handle as connections, button bars and scripts hold it: a shared slot that
-//! is empty without a vault and is filled once when a vault is created while the app runs.
+//! is empty without a vault and is filled once when a vault is created while the app runs. A vault
+//! that is there but could not be opened leaves it empty too, and the slot says so.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use transitus_core::profiles::ProtocolProfileSet;
 use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::sync::{MutexExt, RwLockExt};
 use transitus_vault::Vault;
 
 use super::sources::ExternalSources;
+use crate::strings;
 
 /// Where the app's vault is, if it has one. Cheap to clone; clones share the slot, so a vault
 /// created after a holder was built is read by that holder's next lookup. Never hold the slot
@@ -17,6 +21,8 @@ use super::sources::ExternalSources;
 #[derive(Clone, Default)]
 pub struct VaultSlot {
     vault: Arc<RwLock<Option<Arc<Mutex<Vault>>>>>,
+    /// The app found a vault at start and could not open it.
+    unopened: Arc<AtomicBool>,
     sources: ExternalSources,
 }
 
@@ -25,6 +31,7 @@ impl VaultSlot {
     pub fn with_sources(vault: Option<Arc<Mutex<Vault>>>, sources: ExternalSources) -> Self {
         Self {
             vault: Arc::new(RwLock::new(vault)),
+            unopened: Arc::default(),
             sources,
         }
     }
@@ -55,18 +62,43 @@ impl VaultSlot {
         true
     }
 
+    /// Records that there is a vault which could not be opened, for every clone of the slot.
+    pub fn mark_unopened(&self) {
+        self.unopened.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the slot is empty because the vault could not be opened, not because there is
+    /// none.
+    pub fn is_unopened(&self) -> bool {
+        self.unopened.load(Ordering::Relaxed) && !self.is_filled()
+    }
+
     /// The vault's tagged credentials, as connects resolve a session's unset credential by its
     /// tags: none without a vault, [`TagCredentials::unknown`] while it was never unlocked in
-    /// this process or cannot be read. Reads no secret.
+    /// this process, could not be opened or cannot be read. Reads no secret.
     pub fn tag_credentials(&self) -> TagCredentials {
         let Some(vault) = self.get() else {
-            return TagCredentials::none();
+            return if self.is_unopened() {
+                TagCredentials::unknown()
+            } else {
+                TagCredentials::none()
+            };
         };
         let vault = vault.lock_recover();
         vault.tag_credentials().unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the vault's tags could not be read");
             TagCredentials::unknown()
         })
+    }
+
+    /// `profiles` as connects resolve sessions over it, with this vault's
+    /// [`tag_credentials`](Self::tag_credentials).
+    pub fn apply_tags(&self, profiles: ProtocolProfileSet) -> ProtocolProfileSet {
+        if self.is_unopened() {
+            profiles.with_unreadable_vault(strings::VAULT_TAGS_UNREADABLE)
+        } else {
+            profiles.with_tag_credentials(self.tag_credentials())
+        }
     }
 
     pub fn is_filled(&self) -> bool {
@@ -137,6 +169,23 @@ mod tests {
         assert!(holder.is_filled());
         assert!(Arc::ptr_eq(&holder.get().expect("vault"), &vault));
         assert!(!holder.fill(vault), "clones share one slot");
+    }
+
+    #[test]
+    fn an_unopened_vault_has_unknown_tags_until_a_vault_takes_its_place() {
+        let slot = VaultSlot::default();
+        let holder = slot.clone();
+        assert_eq!(holder.tag_credentials(), TagCredentials::none());
+
+        slot.mark_unopened();
+
+        assert!(holder.is_unopened() && holder.get().is_none());
+        assert_eq!(holder.tag_credentials(), TagCredentials::unknown());
+
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(slot.fill(vault(dir.path())));
+        assert!(!holder.is_unopened());
+        assert!(holder.tag_credentials().is_known());
     }
 
     #[test]

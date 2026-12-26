@@ -163,8 +163,8 @@ impl<'a> CredentialCheck<'a> {
         }
         Err(ApiError::new(
             ErrorKind::Unavailable,
-            "the vault is locked, so the credential the session's tags choose is not known; \
-             unlock it or give the session `credential = \"none\"`",
+            "the vault is locked or cannot be opened, so the credential the session's tags choose \
+             is not known; unlock it or give the session `credential = \"none\"`",
         ))
     }
 

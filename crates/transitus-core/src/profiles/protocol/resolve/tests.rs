@@ -115,6 +115,24 @@ pub(in crate::profiles::protocol) fn blank(protocol: ProfileProtocol) -> Session
     }
 }
 
+impl ProfileLayer {
+    /// This profile, under the same id, with the units `edit` sets.
+    pub(in crate::profiles::protocol) fn edited(mut self, edit: impl FnOnce(&mut Layer)) -> Self {
+        edit(&mut self.layer);
+        self
+    }
+
+    pub(in crate::profiles::protocol) fn named(mut self, name: &str) -> Self {
+        name.clone_into(&mut self.name);
+        self
+    }
+
+    pub(in crate::profiles::protocol) fn tagged(mut self, tags: &[&str]) -> Self {
+        self.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        self
+    }
+}
+
 fn forward(n: u16) -> PortForwardSpec {
     PortForwardSpec::Local {
         bind_addr: "127.0.0.1".into(),

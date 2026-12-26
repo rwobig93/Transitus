@@ -431,6 +431,36 @@ fn a_pinned_ms_logon_ii_registers_only_that_type() {
 }
 
 #[test]
+fn every_vnc_security_preference_checks_the_server_as_its_registry_does() {
+    use transitus_rfb::security::VENCRYPT_ID;
+
+    for security in VncSecurityPreference::ALL {
+        for allow_plaintext_credentials in [false, true] {
+            let settings = VncDisplaySettings {
+                security,
+                allow_plaintext_credentials,
+                ..VncDisplaySettings::default()
+            };
+            let choice = SecurityChoice(&settings);
+            let registry = choice.registry();
+            let every_type_checks =
+                (0..=u8::MAX)
+                    .filter(|id| registry.contains(*id))
+                    .all(|id| match id {
+                        VENCRYPT_ID => !allow_plaintext_credentials,
+                        id => Ra2Variant::from_id(id).is_some(),
+                    });
+
+            assert_eq!(
+                choice.authenticates_server(),
+                every_type_checks,
+                "{security:?}, plaintext {allow_plaintext_credentials}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_inherited_password_reaches_the_negotiator_only_where_every_type_checks_the_server() {
     use crate::credential_origin::Verdict;
     use VncSecurityPreference as Preference;

@@ -1019,6 +1019,15 @@ impl ProtocolProfileSet {
         self.profiles.insert(profile.id, profile);
     }
 
+    /// Without profile `id`, as it is about to be deleted; a default that names it is cleared.
+    pub(super) fn remove(&mut self, id: ProtocolProfileId) {
+        if let Some(profile) = self.profiles.remove(&id)
+            && self.default_id(profile.protocol) == Some(id)
+        {
+            self.set_default(profile.protocol, None);
+        }
+    }
+
     /// `id` as the default of `protocol`, as it is about to be saved.
     pub(super) fn set_default(&mut self, protocol: ProfileProtocol, id: Option<ProtocolProfileId>) {
         self.defaults.set(protocol, id);
@@ -1087,6 +1096,16 @@ impl ProtocolProfileSet {
     /// connect, a new session): the protocol default profile over the lower layers.
     pub fn resolve_new(&self, protocol: ProfileProtocol) -> Effective<'static> {
         self.fold(protocol, None, None, self.default_parent(protocol).as_ref())
+    }
+
+    /// The settings `profile` gives a session that sets nothing itself.
+    pub(super) fn resolve_profile(&self, profile: &ProfileLayer) -> Effective<'static> {
+        let parent = ParentPick {
+            source: Source::Profile,
+            profile,
+            tag: None,
+        };
+        self.fold(profile.protocol, None, None, Some(&parent))
     }
 
     /// `session` with every unit its protocol uses set to its effective value, so the stored-or-

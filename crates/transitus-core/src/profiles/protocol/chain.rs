@@ -99,6 +99,10 @@ impl SessionSnapshot {
         Self(read_sessions(sessions))
     }
 
+    pub(super) fn sessions(&self) -> &HashMap<SessionId, Session> {
+        &self.0
+    }
+
     /// Takes note of `session` as written, so the next check sees it.
     pub fn record(&mut self, session: &Session) {
         self.0.insert(session.id, session.clone());

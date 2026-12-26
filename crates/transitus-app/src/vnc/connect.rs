@@ -25,7 +25,7 @@ use transitus_rfb::security::BoxFuture;
 use transitus_rfb::security::{
     ArdSecurity, Credentials, IdentityPrompter, MsLogonIiSecurity, NoneSecurity, PinStore,
     Ra2Security, Ra2Variant, SecurityNegotiator, SecurityRegistry, ServerTrust, TightSecurity,
-    VENCRYPT_ID, VencryptSecurity, VncAuthSecurity,
+    VencryptSecurity, VncAuthSecurity,
 };
 use transitus_rfb::session::{
     Connect, ConnectionTask, DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent,
@@ -123,17 +123,11 @@ impl SecurityChoice<'_> {
     }
 
     /// Whether every security type the session may negotiate checks the server's identity
-    /// before credentials cross: VeNCrypt over TLS (its certificate) and RA2 (its key). VeNCrypt
-    /// Plain, allowed by `allow_plaintext_credentials`, does not.
+    /// before credentials cross ([`VncSecurityPreference::authenticates_server`]).
     pub fn authenticates_server(&self) -> bool {
-        let registry = self.registry();
-        let authenticates = |id: u8| match id {
-            VENCRYPT_ID => !self.0.allow_plaintext_credentials,
-            id => Ra2Variant::from_id(id).is_some(),
-        };
-        (0..=u8::MAX)
-            .filter(|id| registry.contains(*id))
-            .all(authenticates)
+        self.0
+            .security
+            .authenticates_server(self.0.allow_plaintext_credentials)
     }
 
     /// Whether the negotiation guards against downgrades

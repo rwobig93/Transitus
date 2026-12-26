@@ -85,6 +85,32 @@ pub enum VncSecurityPreference {
     MsLogonIi,
 }
 
+impl VncSecurityPreference {
+    pub const ALL: [Self; 8] = [
+        Self::Auto,
+        Self::None,
+        Self::VncAuth,
+        Self::VeNCrypt,
+        Self::Tight,
+        Self::Ra2,
+        Self::Ard,
+        Self::MsLogonIi,
+    ];
+
+    /// Whether every security type a session with this preference may negotiate checks the
+    /// server's identity before credentials cross: VeNCrypt over TLS (its certificate) and RA2
+    /// (its key). VeNCrypt Plain, allowed by `allow_plaintext_credentials`, does not.
+    pub fn authenticates_server(self, allow_plaintext_credentials: bool) -> bool {
+        match self {
+            Self::Ra2 => true,
+            Self::VeNCrypt => !allow_plaintext_credentials,
+            Self::Auto | Self::None | Self::VncAuth | Self::Tight | Self::Ard | Self::MsLogonIi => {
+                false
+            }
+        }
+    }
+}
+
 /// How the remote desktop is scaled into the tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]

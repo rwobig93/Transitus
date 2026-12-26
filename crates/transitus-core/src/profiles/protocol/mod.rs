@@ -12,10 +12,13 @@
 //! - [`tag_match`] picks the tagged profile or vault credential a session's tags apply
 //!   ([`TagMatcher`], [`TagCredentials`]).
 //! - [`chain`] is [`check_connect_through`], the save-time check for connect-through loops.
+//! - [`credential_reach`] is [`CredentialReach`], which vault entries a write newly uses and
+//!   where they would be sent.
 //! - [`ProtocolStores`] reads and rewrites the stored profiles of every kind, which the delete
 //!   guard of the profiles they point at needs, and edits one profile of any kind.
 
 pub mod chain;
+pub mod credential_reach;
 pub mod defaults;
 pub mod kinds;
 pub mod migrate;
@@ -33,6 +36,10 @@ use std::path::Path;
 pub use chain::{
     ChainStep, ConnectChange, ConnectLoop, MAX_CHAIN_HOPS, SessionSnapshot, check_connect_through,
     check_connect_through_in,
+};
+pub use credential_reach::{
+    Added, CredentialHolder, CredentialReach, CredentialUse, Destination, Protection, ReachChange,
+    Service,
 };
 pub use defaults::{ProtocolDefaults, ProtocolDefaultsStore};
 pub use kinds::ProtocolKind;

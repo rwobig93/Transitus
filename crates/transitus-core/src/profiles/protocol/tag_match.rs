@@ -128,6 +128,16 @@ impl TagCredentials {
         }
     }
 
+    /// These with the tags of `entry` as given; nothing changes while they are unknown.
+    #[must_use]
+    pub(super) fn with_entry(&self, entry: &TaggedCredential) -> Self {
+        let Some(known) = &self.known else {
+            return Self::unknown();
+        };
+        let others = known.iter().filter(|other| other.id != entry.id);
+        Self::known(others.chain([entry]).cloned().collect())
+    }
+
     pub fn is_known(&self) -> bool {
         self.known.is_some()
     }

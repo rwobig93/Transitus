@@ -7,7 +7,7 @@
 # (`needs: []`, so nothing waits for an earlier stage). A merge therefore lands only what an MR
 # pipeline already proved, and the `main` push pipeline runs nothing but the release jobs of
 # ci/release.yml - nothing is left there that could fail after a merge. `deny:advisories` is the
-# one job that also runs on schedules, because the RustSec database changes without any push.
+# one job here that also runs on schedules, because the RustSec database changes without any push.
 #
 # GitLab Secret Detection is included below.
 

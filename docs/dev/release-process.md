@@ -36,10 +36,11 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `plan-release`, `tag-release` | - | yes | - | - |
 | `release-notes`, `release-sbom`, `merge-sha256sums`, `sign-manifest`, `publish-release`, `publish-github` | - | - | protected `vX.Y.Z` only | - |
 | `fuzz:scheduled` | - | - | - | unless `SCHEDULE_KIND` is `advisories` |
+| `release:sources-agree` | - | - | - | yes |
 
 - **Why `main` runs no checks** - a check that can fail on `main` blocks nothing it could still prevent, it only reports a broken release path after the fact. Advisories are the clearest case: `cargo deny check advisories` gives a different answer tomorrow for the same tree, so it runs on every MR and on the schedules, never on `main` or tags
 - **Fast-forward merges** - GitLab CE has no merged-results pipelines or merge trains, so only a fast-forward merge guarantees that `main` is exactly the tree the MR pipeline tested; with merge commits, two MRs that pass separately can still break together. See setting 11 of the [one-time setup](#one-time-setup)
-- **Schedules** - the weekly `fuzz` schedule (no variable) runs `fuzz:scheduled` and `deny:advisories`; a daily schedule with the variable `SCHEDULE_KIND=advisories` runs `deny:advisories` alone. A failed scheduled pipeline means a new advisory or a fuzz finding against `main`: fix it in a merge request
+- **Schedules** - every schedule runs `deny:advisories` and `release:sources-agree`; the weekly `fuzz` schedule (no variable) also runs `fuzz:scheduled`, the daily schedule with the variable `SCHEDULE_KIND=advisories` does not. A failed scheduled pipeline means a new advisory or a fuzz finding against `main`, fixed in a merge request, or that GitHub and GitLab name different latest releases (see [Troubleshooting](#troubleshooting))
 - **Test-server images** - a merge request that changes `ci/vnc-*.Dockerfile`, `ci/rdp-xrdp.Dockerfile` or `ci/rdp-xrdp-gfx.Dockerfile` builds and pushes that image and prints its digest; pin the digest in the same MR so its interop jobs test the new image
 - **Package artifacts** expire after 7 days on both MR and tag pipelines (one shared job definition); the Generic Package Registry upload by `publish-release` is the durable copy of a release
 - **Heavy Linux compiles** - `lint:linux`, `test:linux` and `package:linux` each compile the whole workspace on the shared Linux runners, and running them all at once exceeds the runner capacity and hits the 1 h timeout. `package:linux` waits for `lint:linux` (on MRs only), so one pipeline runs at most two of them at a time, and each has its own `resource_group`, so overlapping pipelines run at most one of each. Explicit timeouts at about 2-2.5x the healthy duration (lint 20 min, test 25 min, `package:linux` 45 min, Windows 15, 25 and 35 min) surface an overloaded runner early. Each of the three Linux jobs prints one `runner capacity:` line (CPUs, memory, load average) at its start; [`ci/quality.yml`](../../ci/quality.yml) explains the numbers
@@ -332,6 +333,8 @@ Steps, with B the bad version and G the last known-good one:
 | `publish-github: error: tag ... names <sha>, not <sha>` | The mirror holds a different commit under the tag | Stop: do not publish; investigate the mirror before any retry |
 | `publish-github: error: GitHub answered HTTP 401/403` | `WT_GITHUB_MIRROR_TOKEN` expired, revoked or lacks contents write on the mirror | Rotate the token and update the variable (scope `release-github`) |
 | `publish-github: error: required variable WT_GITHUB_MIRROR_TOKEN is missing or empty` | Variable missing, unprotected or not scoped to `release-github` | Check the variable scope |
+| `release:sources-agree`: `check_latest: error: GitHub's latest release is ...` | `publish-github` of the newest release failed or its release lacks the manifest, and clients ask GitHub first | Retry `publish-github`, or run `scripts/release/backfill-github.sh --only <tag>` |
+| `release:sources-agree`: `check_latest: error: cannot read <url>` | GitHub or GitLab did not answer in 3 attempts (GitHub limits unauthenticated requests per address) | Retry the job |
 
 ## Sources
 

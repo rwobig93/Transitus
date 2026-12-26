@@ -65,6 +65,7 @@ cargo-deny runs as two merge request jobs, and the pipeline sources are split so
 | `deny:policy` | `cargo xtask deny --only policy` | Merge requests | Bans, licenses and sources depend only on the lockfiles and `deny.toml`, so a passing merge request stays passing after the merge |
 | `deny:advisories` | `cargo xtask deny --only advisories` | Merge requests and every schedule | The RustSec database changes without a push. A new advisory against `main` fails a scheduled pipeline instead of a merge or a release |
 | `fuzz:scheduled` | `cargo xtask fuzz` (30 targets) | Schedules, unless the schedule sets `SCHEDULE_KIND=advisories` | Long-running and independent of any one change |
+| `release:sources-agree` | `python3 scripts/release/check_latest.py` | Every schedule | Fails while the latest GitHub release differs from the latest GitLab release or lacks the signed manifest, once the GitLab release is 2 hours old. It needs no token or variable |
 
 `main` push pipelines run only `plan-release` and `tag-release`. Every lint, test, interop, SAST, secret detection, cargo-deny and packaging job runs on the merge request pipeline. With fast-forward merges the merged tree is the tree that pipeline tested. The protected `v*` tag pipeline runs the same package scripts as `package:windows:release` and `package:linux:release` on the same runners, then the release jobs. The job matrix is in [release-process.md](release-process.md#pipelines)
 

@@ -17,7 +17,8 @@
 #                  already proved (with fast-forward merges, the identical tree), so nothing
 #                  here can fail on code or on time-dependent data such as advisories
 #   v* tag         packaging (the same jobs as on the MR), then manifest, signing and publishing
-#   schedule       deny:advisories always; fuzz:scheduled unless SCHEDULE_KIND is `advisories`
+#   schedule       deny:advisories and release:sources-agree always; fuzz:scheduled unless
+#                  SCHEDULE_KIND is `advisories`
 #   cancellation   a newer commit to the same ref cancels the older pipeline's interruptible jobs
 #                  (`workflow:` auto_cancel); release jobs are `interruptible: false` and finish
 
@@ -53,13 +54,13 @@ variables:
   # Built and pushed by the `ci-linux-image` job (ci/linux-image.yml) on 2026-11-22.
   CI_LINUX_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/ci-linux@sha256:6663871b2d6030bcd9320521d7e97b7697355461261b1a8b5fca1cdca774a594" # Ubuntu 24.04, Rust 1.99.1, built 2026-11-22
   # Selects what a schedule pipeline runs; set it as a variable of the pipeline schedule (CI/CD >
-  # Schedules), which overrides this empty default. Read by ci/fuzz.yml only: deny:advisories
-  # runs on every schedule, and nothing else runs on schedules at all.
-  #   advisories   deny:advisories only (the daily schedule)
-  #   unset/other  fuzz:scheduled and deny:advisories (the weekly `fuzz` schedule)
+  # Schedules), which overrides this empty default. Read by ci/fuzz.yml only: deny:advisories and
+  # release:sources-agree run on every schedule, and nothing else runs on schedules at all.
+  #   advisories   deny:advisories and release:sources-agree (the daily schedule)
+  #   unset/other  fuzz:scheduled and the two above (the weekly `fuzz` schedule)
   SCHEDULE_KIND:
     value: ""
-    description: "Schedule pipelines only: 'advisories' runs deny:advisories alone; empty or anything else also runs fuzz:scheduled."
+    description: "Schedule pipelines only: 'advisories' skips fuzz:scheduled; empty or anything else runs it too."
 
 stages:
   - lint

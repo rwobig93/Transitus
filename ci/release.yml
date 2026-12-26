@@ -25,6 +25,9 @@
 #   publish-github    GitHub release of the public mirror (REST API, WT_GITHUB_MIRROR_TOKEN) with the
 #                     same verified assets; waits for the mirror to carry the tag
 #
+# Schedule pipelines: release:sources-agree fails while GitHub and GitLab name different latest
+# releases.
+#
 # Secret scoping. Protected variables reach *every* job on a protected ref, including the
 # package jobs that compile third-party crates. So each secret is additionally limited to
 # a GitLab environment scope, and only the one job that needs it declares that environment
@@ -107,6 +110,20 @@ tag-release:
     GIT_DEPTH: "0"
   script:
     - bash scripts/release/tag-release.sh target/release/next-version.txt
+
+# --- schedules: the release sources ----------------------------------------------------------
+
+# Clients ask GitHub first, so a publish-github that failed and was not retried keeps them on the
+# older release. Fails every scheduled pipeline until GitHub and GitLab name the same release.
+release:sources-agree:
+  extends: .linux_release_job
+  stage: release
+  needs: []
+  timeout: 10m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  script:
+    - python3 scripts/release/check_latest.py
 
 # --- protected tag: build the release --------------------------------------------------------
 

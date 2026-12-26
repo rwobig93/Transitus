@@ -49,6 +49,13 @@
         "crates/transitus-update/src/relaunch.rs": 2
       }
     },
+    "dynamic-urllib-use-detected": {
+      "disposition": "false positive",
+      "reason": "the scheduled release comparison opens only the two https URL constants of the file (the GitHub and GitLab latest release); no input reaches the URL",
+      "files": {
+        "scripts/release/check_latest.py": 1
+      }
+    },
     "insecure-hashes": {
       "disposition": "accept",
       "reason": "SHA-1 is mandated by the RA2 VNC security type (RFB RSA-AES); it is not used for integrity or signatures elsewhere",

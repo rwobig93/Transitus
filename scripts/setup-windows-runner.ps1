@@ -7,6 +7,9 @@ Installs (or repairs) the Rust toolchain pinned by rust-toolchain.toml, the Visu
 Build Tools C++ workload, the .NET SDK, WiX v5 with its UI extension and cargo-about, then reports what the gitlab-runner service sees on
 PATH. When that service runs as another account than the current user (SYSTEM by default), the
 per-user rustup install is exposed to it through machine-level RUSTUP_HOME, CARGO_HOME and PATH.
+Before any tool is installed, the tools folder (and the transitus-ci folder above it) is made
+writable by SYSTEM and Administrators only, and tool folders holding files of another account
+are removed so that they are installed again.
 Every step checks current state before acting, so re-running this script on an
 already provisioned host is a no-op except for version drift (in which case the drifted
 tool is brought back to the pinned version).
@@ -99,14 +102,23 @@ try {
 	$setup = [WindowsRunnerSetup]::new($RepoRoot, $rustChannel, $CargoAboutVersion, $CargoAboutSha256, $WixVersion, $ToolsRoot, $BuildsRoot, $dryRun)
 
 	$results = [ordered]@{
-		Rustup       = $setup.EnsureRustup()
-		RunnerRust   = $setup.EnsureRunnerRustAccess()
-		VsBuildTools = $setup.EnsureVsBuildTools()
-		DotNetSdk    = $setup.EnsureDotNetSdk()
-		Wix          = $setup.EnsureWix()
-		WixExtension = $setup.EnsureWixExtension()
-		CargoAbout   = $setup.EnsureCargoAbout()
-		CleanupTask  = $setup.EnsureCleanupTask()
+		Rustup          = $setup.EnsureRustup()
+		ToolsProtection = $setup.EnsureToolsProtection()
+	}
+	# Nothing is installed into a folder that other accounts may still write to.
+	if (-not $results["ToolsProtection"]) {
+		[ScriptControl]::StopOnFailure("Protecting the tools folder failed; no tool was installed")
+	}
+	$results["RunnerRust"] = $setup.EnsureRunnerRustAccess()
+	$results["VsBuildTools"] = $setup.EnsureVsBuildTools()
+	$results["DotNetSdk"] = $setup.EnsureDotNetSdk()
+	$results["Wix"] = $setup.EnsureWix()
+	$results["WixExtension"] = $setup.EnsureWixExtension()
+	$results["CargoAbout"] = $setup.EnsureCargoAbout()
+	$results["CleanupTask"] = $setup.EnsureCleanupTask()
+	# Again, so that what the steps above just wrote is owned by Administrators too.
+	if (-not $setup.DryRun) {
+		$results["ToolsOwnership"] = $setup.EnsureToolsProtection()
 	}
 
 	$setup.ReportPath()
@@ -405,6 +417,129 @@ class StaleTargetCleanup {
 	}
 }
 
+# Keeps a folder writable by SYSTEM and Administrators only. Well-known SIDs, so that it works on
+# a host in any language.
+class ProtectedDirectory {
+	static [string]$SystemSid = "S-1-5-18"
+	static [string]$AdministratorsSid = "S-1-5-32-544"
+	static [string]$UsersSid = "S-1-5-32-545"
+
+	static [bool] Ensure([string]$Path, [bool]$DryRun) {
+		try {
+			if ((Test-Path -LiteralPath $Path) -and [ProtectedDirectory]::IsCompliant($Path)) {
+				[Logger]::Logger.LogPause("$Path is already writable by SYSTEM and Administrators only")
+				return $true
+			}
+
+			if ($DryRun) {
+				[Logger]::Logger.LogDisplay("[WhatIf] Would make $Path writable by SYSTEM and Administrators only (Users read and execute)", "DarkGray")
+				return $true
+			}
+
+			New-Item -ItemType Directory -Path $Path -Force -ErrorAction Stop | Out-Null
+			[ProtectedDirectory]::Icacls(@($Path, "/setowner", "*$([ProtectedDirectory]::AdministratorsSid)", "/T", "/L", "/Q"))
+			if (-not [ProtectedDirectory]::IsRestricted($Path)) {
+				Set-Acl -LiteralPath $Path -AclObject ([ProtectedDirectory]::DesiredSecurity()) -ErrorAction Stop
+			}
+			foreach ($child in Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) {
+				[ProtectedDirectory]::Icacls(@($child.FullName, "/reset", "/T", "/L", "/Q"))
+			}
+
+			if (-not [ProtectedDirectory]::IsCompliant($Path)) {
+				throw "$Path still grants other access after the change"
+			}
+			[Logger]::Logger.LogDisplay("Restricted write access on $Path to SYSTEM and Administrators", "Green")
+			return $true
+		} catch {
+			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
+			return $false
+		}
+	}
+
+	# Path and every item below it. A junction or link anywhere throws: changing or removing what
+	# it points at would reach outside the folder.
+	static [string[]] GetTree([string]$Path) {
+		$found = [System.Collections.Generic.List[string]]::new()
+		$pending = [System.Collections.Generic.Queue[System.IO.FileSystemInfo]]::new()
+		$pending.Enqueue((Get-Item -LiteralPath $Path -Force -ErrorAction Stop))
+		while ($pending.Count -gt 0) {
+			$item = $pending.Dequeue()
+			if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+				throw "$($item.FullName) is a junction or link; check where it points, delete it and re-run"
+			}
+			$found.Add($item.FullName)
+			if ($item -is [System.IO.DirectoryInfo]) {
+				foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop) {
+					$pending.Enqueue($child)
+				}
+			}
+		}
+		return $found.ToArray()
+	}
+
+	static [string] GetOwnerSid([string]$Path) {
+		return (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+	}
+
+	static [bool] HasTrustedOwner([string]$Path) {
+		return [ProtectedDirectory]::GetOwnerSid($Path) -in @([ProtectedDirectory]::SystemSid, [ProtectedDirectory]::AdministratorsSid)
+	}
+
+	# True when Path has exactly the desired rules and everything below it only inherits (or is
+	# protected the same way), all owned by SYSTEM or Administrators.
+	static [bool] IsCompliant([string]$Path) {
+		$items = [ProtectedDirectory]::GetTree($Path)
+		if (-not [ProtectedDirectory]::IsRestricted($items[0])) {
+			return $false
+		}
+		foreach ($item in $items) {
+			if ([ProtectedDirectory]::IsRestricted($item)) {
+				continue
+			}
+			$acl = Get-Acl -LiteralPath $item -ErrorAction Stop
+			$explicit = $acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])
+			if ($acl.AreAccessRulesProtected -or $explicit.Count -gt 0 -or -not [ProtectedDirectory]::HasTrustedOwner($item)) {
+				return $false
+			}
+		}
+		return $true
+	}
+
+	static [bool] IsRestricted([string]$Path) {
+		$acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+		return $acl.AreAccessRulesProtected -and
+			[ProtectedDirectory]::HasTrustedOwner($Path) -and
+			[ProtectedDirectory]::Describe($acl) -eq [ProtectedDirectory]::Describe([ProtectedDirectory]::DesiredSecurity())
+	}
+
+	static [string] Describe([System.Security.AccessControl.FileSystemSecurity]$Security) {
+		$rules = $Security.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+		return ($rules | ForEach-Object { "$($_.IdentityReference.Value) $($_.AccessControlType) $([int]$_.FileSystemRights) $($_.InheritanceFlags) $($_.PropagationFlags)" } | Sort-Object) -join ";"
+	}
+
+	static [System.Security.AccessControl.DirectorySecurity] DesiredSecurity() {
+		$security = [System.Security.AccessControl.DirectorySecurity]::new()
+		$security.SetAccessRuleProtection($true, $false)
+		$rights = @{
+			([ProtectedDirectory]::SystemSid)         = "FullControl"
+			([ProtectedDirectory]::AdministratorsSid) = "FullControl"
+			([ProtectedDirectory]::UsersSid)          = "ReadAndExecute"
+		}
+		foreach ($entry in $rights.GetEnumerator()) {
+			$sid = [System.Security.Principal.SecurityIdentifier]::new($entry.Key)
+			$security.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, $entry.Value, "ContainerInherit, ObjectInherit", "None", "Allow"))
+		}
+		return $security
+	}
+
+	static [void] Icacls([string[]]$Arguments) {
+		$output = & (Join-Path $env:SystemRoot "System32\icacls.exe") $Arguments 2>&1
+		if ($LASTEXITCODE -ne 0) {
+			throw "icacls $($Arguments -join " ") failed with exit code ${LASTEXITCODE}: $($output -join " ")"
+		}
+	}
+}
+
 class WindowsRunnerSetup {
 	[string]$RepoRoot
 	[string]$RustChannel
@@ -420,6 +555,8 @@ class WindowsRunnerSetup {
 
 	static [string]$CleanupTaskName = "Transitus CI target cleanup"
 	static [string]$CleanupScriptName = "cleanup-stale-targets.ps1"
+	# Sub-folders of ToolsRoot holding downloaded programs; git-cliff is left on hosts set up earlier.
+	static [string[]]$ToolFolderNames = @("cargo-about", "git-cliff", "wix")
 	static [int]$CleanupMaxAgeDays = 2
 	static [string]$CleanupStartTime = "03:00"
 
@@ -432,6 +569,69 @@ class WindowsRunnerSetup {
 		$this.ToolsRoot = $ToolsRoot
 		$this.BuildsRoot = $BuildsRoot
 		$this.DryRun = $DryRun
+	}
+
+	# The folders to protect, outermost first: for a ToolsRoot under ProgramData also the folder
+	# directly below ProgramData (transitus-ci), whose owner could otherwise replace the tools.
+	[string[]] GetProtectedFolders() {
+		$root = [System.IO.Path]::GetFullPath($this.ToolsRoot).TrimEnd("\")
+		$programData = [System.IO.Path]::GetFullPath($env:ProgramData).TrimEnd("\")
+		if ($root -ieq $programData -or -not (Split-Path -Parent $root)) {
+			throw "ToolsRoot $root must be a folder of its own"
+		}
+		if ($root.StartsWith("$programData\", [System.StringComparison]::OrdinalIgnoreCase)) {
+			$top = Join-Path $programData $root.Substring($programData.Length + 1).Split("\")[0]
+			if ($top -ine $root) {
+				return @($top, $root)
+			}
+		}
+		return @($root)
+	}
+
+	# Warns about everything another account owns and removes the tool folders that hold such an
+	# item (all of them when a protected folder itself is foreign), so they are installed again from
+	# the checked download. Runs before any ownership changes, which would hide what was planted.
+	[void] RemoveUntrustedTools([string[]]$Folders) {
+		if (-not (Test-Path -LiteralPath $Folders[0])) {
+			return
+		}
+		$currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+		$untrusted = @([ProtectedDirectory]::GetTree($Folders[0]) | Where-Object { -not [ProtectedDirectory]::HasTrustedOwner($_) -and [ProtectedDirectory]::GetOwnerSid($_) -ne $currentUser })
+		foreach ($path in $untrusted) {
+			[Logger]::Logger.LogDisplay("WARNING: $path is owned by $([ProtectedDirectory]::GetOwnerSid($path)), not by SYSTEM, Administrators or the current user", "Yellow")
+		}
+
+		$foreignFolder = @($untrusted | Where-Object { $Folders -icontains $_ }).Count -gt 0
+		foreach ($name in [WindowsRunnerSetup]::ToolFolderNames) {
+			$folder = Join-Path $Folders[-1] $name
+			$holdsUntrusted = @($untrusted | Where-Object { $_ -ieq $folder -or $_.StartsWith("$folder\", [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+			if (-not (Test-Path -LiteralPath $folder) -or -not ($foreignFolder -or $holdsUntrusted)) {
+				continue
+			}
+			if ($this.DryRun) {
+				[Logger]::Logger.LogDisplay("[WhatIf] Would remove $folder", "DarkGray")
+				continue
+			}
+			Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop
+			[Logger]::Logger.LogDisplay("Removed $folder; it is installed again from the checked download", "Green")
+		}
+	}
+
+	# The tools folder holds programs on the machine PATH and a script a SYSTEM task runs.
+	[bool] EnsureToolsProtection() {
+		try {
+			$folders = $this.GetProtectedFolders()
+			$this.RemoveUntrustedTools($folders)
+			foreach ($folder in $folders) {
+				if (-not [ProtectedDirectory]::Ensure($folder, $this.DryRun)) {
+					return $false
+				}
+			}
+			return $true
+		} catch {
+			[Logger]::Logger.LogDisplay("FAILURE: $($PSItem.ToString())", "Red")
+			return $false
+		}
 	}
 
 	[bool] EnsureRustup() {

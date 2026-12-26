@@ -20,6 +20,8 @@ From a checkout of this repository, in an elevated PowerShell session:
 scripts\setup-windows-runner.ps1
 ```
 
+Before it installs any tool, the script restricts write access on `C:\ProgramData\transitus-ci` and `C:\ProgramData\transitus-ci\tools` to `SYSTEM` and `Administrators` (`Users` may read and run): the folder holds programs on the machine `PATH` and the script of a `SYSTEM` task, and the inherited rules of `ProgramData` would let any local user add files. It warns about every item owned by another account, removes the `wix`, `cargo-about` or `git-cliff` folder holding one (all of them when `transitus-ci` or `tools` itself belongs to another account) so that the tool is installed again from the checked download, and stops before installing anything when the protection fails. A junction or link below those folders stops it too
+
 This installs (or repairs, if re-run):
 
 - `rustup` and the Rust channel pinned in `rust-toolchain.toml`, plus its `clippy`/`rustfmt` components
@@ -128,3 +130,5 @@ Remove-Item C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.ps1, C:\Prog
 | `winget install` fails with a source/agreement prompt | First-ever `winget` run on the host needs the source agreements accepted interactively once | Run any `winget install` command manually once, accept the prompt, then re-run the setup script |
 | Setup script reports a Rust channel mismatch after a `rust-toolchain.toml` bump | The runner host has a stale toolchain | Re-run `scripts\setup-windows-runner.ps1`; it calls `rustup show` from the repo root, which installs whatever channel the checked-out `rust-toolchain.toml` currently pins |
 | Cleanup task registration fails with access denied | The setup script was not run from an elevated session | Re-run `scripts\setup-windows-runner.ps1` in an elevated PowerShell |
+| Setup stops with `Protecting the tools folder failed` | The session is not elevated, or a junction or link lies below `C:\ProgramData\transitus-ci` | Run the script in an elevated PowerShell; for a link, check where it points, delete the link and re-run |
+| Setup warns that an item is owned by another account | A file or folder below `C:\ProgramData\transitus-ci` was created by an account other than `SYSTEM`, `Administrators` or yours | Find out who created it and why before you trust this host; the script removes the affected tool folder and resets the ownership of everything else, so also check files it names outside those folders |

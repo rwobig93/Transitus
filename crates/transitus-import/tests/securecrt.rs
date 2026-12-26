@@ -961,3 +961,57 @@ fn rlogin_and_raw_sessions_are_still_skipped() {
     assert_eq!(unmapped(&bundle, "rlogin"), ["Protocol Name"]);
     assert_eq!(unmapped(&bundle, "raw"), ["Protocol Name"]);
 }
+
+/// A small tree as `.ini` files and as the XML export of the same sessions.
+const TREE: &[(&str, &str)] = &[
+    (
+        "Sessions/Lab/edge.ini",
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=edge.test\nS:\"Identity Filename V2\"=/keys/id\n",
+    ),
+    (
+        "Sessions/top.ini",
+        "S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=h.test\n",
+    ),
+];
+
+const TREE_XML: &str = r#"<VanDyke version="3.0"><key name="Sessions">
+<key name="Lab"><key name="edge"><string name="Protocol Name">SSH2</string><string name="Hostname">edge.test</string><string name="Identity Filename V2">/keys/id</string></key></key>
+<key name="top"><string name="Protocol Name">Telnet</string><string name="Hostname">h.test</string></key>
+</key></VanDyke>"#;
+
+fn tree_folder() -> tempfile::TempDir {
+    let dir = scratch();
+    for (file, text) in TREE {
+        write(dir.path(), file, text);
+    }
+    dir
+}
+
+#[test]
+fn the_xml_and_folder_forms_give_the_same_ids() {
+    let source = tree_folder();
+    let ids = |bundle: ImportBundle| {
+        let entities = bundle.entities;
+        let mut folders: Vec<_> = entities
+            .folders
+            .iter()
+            .map(|f| (f.name.clone(), f.id))
+            .collect();
+        let mut sessions: Vec<_> = entities
+            .sessions
+            .iter()
+            .map(|s| (s.name.clone(), s.id))
+            .collect();
+        folders.sort_by(|a, b| a.0.cmp(&b.0));
+        sessions.sort_by(|a, b| a.0.cmp(&b.0));
+        let keys: Vec<_> = bundle.credentials.iter().map(|entry| entry.id).collect();
+        (folders, sessions, keys)
+    };
+    let importer = SecureCrtImporter::new();
+
+    let folder = ids(importer.import_dir(source.path()).expect("folder"));
+    let xml = ids(importer.parse_xml(TREE_XML.as_bytes()).expect("xml"));
+
+    assert_eq!(folder, xml);
+    assert_eq!(folder.2.len(), 1);
+}

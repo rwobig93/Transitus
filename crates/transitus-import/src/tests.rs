@@ -2094,6 +2094,40 @@ fn a_session_an_older_build_exported_imports_with_its_values() {
     ));
 }
 
+#[test]
+fn importing_a_securecrt_folder_twice_adds_nothing() {
+    let source = tempfile::tempdir().expect("tempdir");
+    let lab = source.path().join("Sessions").join("Lab");
+    std::fs::create_dir_all(&lab).expect("dirs");
+    std::fs::write(
+        lab.join("edge.ini"),
+        "S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=edge.test\nS:\"Identity Filename V2\"=/keys/id\n",
+    )
+    .expect("write");
+    let read = || {
+        SecureCrtImporter::new()
+            .import_dir(source.path())
+            .expect("the tree imports")
+    };
+    let mut install = Install::new();
+    let preview = ImportPreview::new(read(), &install.target()).expect("preview");
+    preview
+        .apply(&Resolutions::new(), &mut install.target())
+        .expect("apply");
+
+    let again = ImportPreview::new(read(), &install.target()).expect("preview");
+
+    assert_eq!(again.items().len(), 4, "two folders, a session and its key");
+    assert!(
+        again
+            .items()
+            .iter()
+            .all(|item| item.status == ItemStatus::Identical),
+        "{:?}",
+        again.items()
+    );
+}
+
 mod allowed_scripts;
 mod external;
 mod fuzz_seeds;

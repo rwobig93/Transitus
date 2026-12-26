@@ -43,16 +43,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
-    DataBits, FlowControl, Folder, FolderId, FtpSecurity, FtpSessionConfig, LocalShellConfig,
-    Parity, ProtocolConfig, RdpChannelSettings, RdpDisplayOverrides, RdpSecurity, RdpSessionConfig,
-    SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig, StopBits,
-    TelnetSessionConfig, TerminalSettings, TransferMode, Units,
+    CredentialRef, DataBits, FlowControl, Folder, FolderId, FtpSecurity, FtpSessionConfig,
+    LocalShellConfig, Parity, ProtocolConfig, RdpChannelSettings, RdpDisplayOverrides, RdpSecurity,
+    RdpSessionConfig, SerialSessionConfig, Session, SessionId, SshAuthMethod, SshSessionConfig,
+    StopBits, TelnetSessionConfig, TerminalSettings, TransferMode, Units,
 };
 use transitus_vault::{EntryKind, VaultEntry};
 
 use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
 use crate::file::BoundedFile;
+use crate::ids::IdNamespace;
 use crate::importer::{Importer, UnmappedField};
 use crate::login::LoginNames;
 
@@ -79,6 +80,7 @@ const DEFAULT_TERMINAL_TYPE: &str = "xterm";
 const LOCAL_SHELL_NAME: &str = "Local shell";
 /// The one multi-string value whose lines are kept: they become the session notes.
 const DESCRIPTION_KEY: &str = "Description";
+const IDS: IdNamespace = IdNamespace::SECURECRT;
 
 /// Imports SecureCRT sessions. [`Importer::parse`] reads one session file (the fuzz target);
 /// [`SecureCrtImporter::import_dir`] reads a whole `Sessions` tree. Everything lands under one
@@ -264,6 +266,8 @@ struct Collector {
     root_name: String,
     names: LoginNames,
     folders: HashMap<Vec<String>, FolderId>,
+    /// The texts session ids were made from, so two items never share one.
+    identities: HashSet<String>,
     bundle: ImportBundle,
 }
 
@@ -273,6 +277,7 @@ impl Collector {
             root_name: root_name.to_owned(),
             names,
             folders: HashMap::new(),
+            identities: HashSet::new(),
             bundle: ImportBundle::default(),
         }
     }
@@ -328,7 +333,7 @@ impl Collector {
             let label = Self::label(folders, name.unwrap_or("session"));
             return self.report(&label, ["Default_* template without Hostname".to_owned()]);
         }
-        let Some(mapped) = MappedSession::from_ini(ini, self.names)? else {
+        let Some(mut mapped) = MappedSession::from_ini(ini, self.names)? else {
             let label = Self::label(folders, name.unwrap_or("session"));
             return self.report(&label, ["Protocol Name".to_owned()]);
         };
@@ -336,10 +341,17 @@ impl Collector {
         let label = Self::label(folders, &name);
         let folder = self.folder_for(folders);
         self.report(&label, mapped.unmapped)?;
+        let identity = self.identity(folders, &name);
+        if let Some(entry) = &mut mapped.key_file {
+            entry.id = CredentialRef(IDS.id("key-file", &identity));
+            if let Some(ssh) = mapped.protocol.ssh_mut() {
+                ssh.credential = Some(entry.id.into());
+            }
+        }
         let entities = &mut self.bundle.entities;
         let mut session = Session {
             accent: None,
-            id: SessionId::random(),
+            id: SessionId(IDS.id("session", &identity)),
             name,
             folder: Some(folder),
             tags: Vec::new(),
@@ -355,6 +367,24 @@ impl Collector {
         entities.sessions.push(session);
         self.bundle.credentials.extend(mapped.key_file);
         Ok(())
+    }
+
+    /// What the ids of the session `name` in `folders` are made from: its place in SecureCRT,
+    /// with a counter when the source holds that place twice.
+    fn identity(&mut self, folders: &[String], name: &str) -> String {
+        let place = folders
+            .iter()
+            .map(String::as_str)
+            .chain([name])
+            .collect::<Vec<_>>()
+            .join("\0");
+        let mut identity = place.clone();
+        let mut count = 1;
+        while !self.identities.insert(identity.clone()) {
+            count += 1;
+            identity = format!("{place}\0{count}");
+        }
+        identity
     }
 
     fn report(&mut self, item: &str, fields: impl IntoIterator<Item = String>) -> Result<()> {
@@ -386,7 +416,8 @@ impl Collector {
             };
             let folder = *self.folders.entry(key).or_insert_with(|| {
                 let folder = Folder {
-                    id: FolderId::random(),
+                    // By the SecureCRT names alone, so the root keeps its id under any name
+                    id: FolderId(IDS.id("folder", &path[..depth].join("\0"))),
                     name,
                     parent,
                     schema_version: Folder::SCHEMA_VERSION,
@@ -1083,5 +1114,36 @@ mod network_tests {
                 kind.label()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    // A folder walk meets this on a case-sensitive file system (`a.ini` beside `a.INI`).
+    #[test]
+    fn files_differing_only_in_extension_case_get_distinct_ids() {
+        let ini =
+            b"S:\"Protocol Name\"=SSH2\nS:\"Hostname\"=h.test\nS:\"Identity Filename V2\"=/k/id\n";
+        let mut collector = Collector::new(DEFAULT_ROOT_NAME, LoginNames::default());
+        let folders = ["Lab".to_owned()];
+
+        collector.add(&folders, Some("a"), ini).expect("first");
+        collector.add(&folders, Some("a"), ini).expect("second");
+        // A session whose own place reads like the counter of the second one
+        let nested = ["Lab".to_owned(), "a".to_owned()];
+        collector.add(&nested, Some("2"), ini).expect("third");
+
+        let bundle = collector.finish().expect("no id is used twice");
+        assert_eq!(bundle.entities.sessions.len(), 3);
+        assert_eq!(
+            bundle.entities.sessions[0].id,
+            SessionId(IDS.id("session", "Lab\0a"))
+        );
+        assert_eq!(
+            bundle.entities.sessions[1].id,
+            SessionId(IDS.id("session", "Lab\0a\x002"))
+        );
     }
 }

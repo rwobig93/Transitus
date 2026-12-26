@@ -10,6 +10,7 @@ pub(crate) struct IdNamespace(&'static str);
 impl IdNamespace {
     pub(crate) const PUTTY: Self = Self("transitus-putty-import:v1");
     pub(crate) const REMMINA: Self = Self("transitus-remmina-import:v1");
+    pub(crate) const SECURECRT: Self = Self("transitus-securecrt-import:v1");
     pub(crate) const SSH_CONFIG: Self = Self("transitus-sshconfig-import:v1");
 
     pub(crate) fn id(self, kind: &str, name: &str) -> Uuid {
@@ -51,6 +52,14 @@ mod tests {
         assert_eq!(
             id(IdNamespace::SSH_CONFIG, "session", "bastion"),
             "d3531ae3-e805-4bbe-9f7b-f3b08bdd3300"
+        );
+        assert_eq!(
+            id(IdNamespace::SECURECRT, "folder", "a\0b"),
+            "deeb68fb-d3fe-41db-bd96-9f9821b778a0"
+        );
+        assert_eq!(
+            id(IdNamespace::SECURECRT, "session", "a\0b\0c"),
+            "1d6fccad-d7b0-41b6-9c3c-a789814fb76d"
         );
     }
 

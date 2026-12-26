@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use iced::Task;
 use iced::advanced::widget::Id;
 use transitus_import::{
-    ConflictResolution, ImportReport, ItemKind, ItemRef, ItemStatus, Passphrase, PreviewItem,
-    Resolutions,
+    ConflictResolution, ImportReport, ImportRisks, ItemKind, ItemRef, ItemStatus, Passphrase,
+    PreviewItem, Resolutions,
 };
 use zeroize::Zeroize;
 
@@ -47,6 +47,7 @@ pub(super) const PREF_ID: &str = "import-pref";
 pub(super) const ALL_ID: &str = "import-all";
 pub(super) const DEFAULTS_ID: &str = "import-defaults";
 pub(super) const SETTINGS_ID: &str = "import-settings";
+pub(super) const SCRIPTS_ID: &str = "import-scripts";
 pub(super) const HOST_KEYS_ID: &str = "import-host-keys";
 pub(super) const IMPORT_ID: &str = "import-start";
 pub(super) const BACK_ID: &str = "import-back";
@@ -272,6 +273,8 @@ pub enum Message {
     MakeDefaults(bool),
     /// "Apply imported settings".
     ApplySettings(bool),
+    /// "Apply script settings and triggers".
+    ApplyScripts(bool),
     /// "Trust these host keys" (PuTTY).
     TrustHostKeys(bool),
     Pref(String),
@@ -310,6 +313,7 @@ impl fmt::Debug for Message {
             Self::Usernames(on) => write!(f, "Usernames({on})"),
             Self::MakeDefaults(on) => write!(f, "MakeDefaults({on})"),
             Self::ApplySettings(on) => write!(f, "ApplySettings({on})"),
+            Self::ApplyScripts(on) => write!(f, "ApplyScripts({on})"),
             Self::TrustHostKeys(on) => write!(f, "TrustHostKeys({on})"),
             Self::Pref(path) => write!(f, "Pref({path:?})"),
             Self::Preview => f.write_str("Preview"),
@@ -468,6 +472,15 @@ pub(super) struct Review {
     pub has_settings: bool,
     /// Apply the imported settings (those no administrator manages); off until ticked.
     pub apply_settings: bool,
+    /// What the source's script settings would change, one line per script.
+    pub scripts: Vec<String>,
+    /// The source holds script settings and triggers, which stay as they are unless the user
+    /// opts in.
+    pub has_scripts: bool,
+    /// Apply the imported script settings and triggers; off until ticked.
+    pub apply_scripts: bool,
+    /// What the items the import can write send, run, forward, route or share.
+    pub risks: ImportRisks,
 }
 
 impl Review {
@@ -512,19 +525,22 @@ impl Review {
                     change.locked,
                 ))
             })
-            .chain(
-                prepared
-                    .script_changes()
-                    .iter()
-                    .map(|change| clean(&strings::import_script_change(change))),
-            )
+            .collect();
+        let scripts = prepared
+            .script_changes()
+            .iter()
+            .map(|change| clean(&strings::import_script_change(change)))
             .collect();
         Self {
             has_defaults: prepared.has_default_profiles(),
             make_defaults: false,
             settings,
-            has_settings: prepared.has_settings() || prepared.has_script_settings(),
+            has_settings: prepared.has_settings(),
             apply_settings: false,
+            scripts,
+            has_scripts: prepared.has_script_settings(),
+            apply_scripts: false,
+            risks: prepared.risks(false),
             prepared,
             choices: HashMap::new(),
             all: None,
@@ -777,6 +793,14 @@ impl ImportWizard {
                     && review.has_settings
                 {
                     review.apply_settings = on;
+                    review.risks = review.prepared.risks(on);
+                }
+            }
+            Message::ApplyScripts(on) => {
+                if let Step::Preview(review) = &mut self.step
+                    && review.has_scripts
+                {
+                    review.apply_scripts = on;
                 }
             }
             Message::TrustHostKeys(on) => {
@@ -933,6 +957,7 @@ impl ImportWizard {
         let mut preview = review.prepared.into_preview();
         preview.make_imported_defaults(review.make_defaults);
         preview.apply_imported_settings(review.apply_settings);
+        preview.apply_imported_scripts(review.apply_scripts);
         Some(Effect::Apply(ApplyJob {
             preview,
             resolutions,
@@ -1047,6 +1072,13 @@ impl ImportWizard {
     #[cfg(test)]
     pub fn offers_settings(&self) -> bool {
         self.review().is_some_and(|review| review.has_settings)
+    }
+
+    /// The lines of the preview's "Check before importing" card.
+    #[cfg(test)]
+    pub fn risk_lines(&self) -> Vec<String> {
+        self.review()
+            .map_or_else(Vec::new, |review| review.risks.lines().collect())
     }
 
     /// The lines of the preview's settings card.

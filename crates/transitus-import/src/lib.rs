@@ -29,7 +29,9 @@ mod login;
 mod native;
 mod protocol;
 mod putty;
+mod reach;
 mod remmina;
+mod risk;
 mod scripts;
 mod securecrt;
 mod settings;
@@ -63,6 +65,7 @@ pub use putty::{
     PuttyHostKey, PuttyImport, PuttyImporter, PuttyRecords, PuttySource, RawSession, SessionName,
 };
 pub use remmina::{RemminaImporter, RemminaSecret};
+pub use risk::{ImportRisk, ImportRisks, RiskChoices, RiskKind};
 pub use scripts::{
     PortableParameter, PortableScope, PortableScript, PortableScripts, PortableVaultField,
     ScriptCatalog, ScriptChange, ScriptConfigAccess, ScriptConfigFolder, ScriptState, VaultLabels,

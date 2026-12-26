@@ -26,12 +26,12 @@ use transitus_core::settings::LoadedSettings;
 use transitus_core::storage::{AtomicWriteError, AtomicWriter};
 use transitus_core::sync::MutexExt;
 use transitus_import::{
-    Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer,
-    ItemKind, MAX_REG_EXPORT_BYTES, NativeImporter, Passphrase, PortableScripts, PreviewItem,
-    PuttyDir, PuttyHostKey, PuttyImport, PuttyImporter, RemminaImporter, RemminaSecret,
-    Resolutions, ScriptCatalog, ScriptChange, ScriptConfigFolder, SecureCrtImporter, Selection,
-    SettingChange, SettingKey, SettingsFolder, SourcesFolder, SshConfigImporter, Stores,
-    UnmappedField, format,
+    Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportRisks, ImportTarget,
+    Importer, ItemKind, MAX_REG_EXPORT_BYTES, NativeImporter, Passphrase, PortableScripts,
+    PreviewItem, PuttyDir, PuttyHostKey, PuttyImport, PuttyImporter, RemminaImporter,
+    RemminaSecret, Resolutions, RiskChoices, ScriptCatalog, ScriptChange, ScriptConfigFolder,
+    SecureCrtImporter, Selection, SettingChange, SettingKey, SettingsFolder, SourcesFolder,
+    SshConfigImporter, Stores, UnmappedField, format,
 };
 use transitus_script::host::{BuiltinLibrary, ImportHooks, ScriptLibrary};
 use transitus_ssh::known_hosts::{KnownHostsStore, parse_known_hosts};
@@ -1021,6 +1021,16 @@ impl Prepared {
         &self.host_keys
     }
 
+    /// What the items the import can write send, run, forward, route or share: every conflict and
+    /// trigger, whatever the user chooses for it, and the settings when they are `applied`.
+    pub fn risks(&self, applied: bool) -> ImportRisks {
+        self.preview.risks(RiskChoices {
+            conflicts: true,
+            settings: applied,
+            scripts: true,
+        })
+    }
+
     /// Whether the source names the profile that was the default of a protocol, which the
     /// user may adopt as the default here.
     pub fn has_default_profiles(&self) -> bool {
@@ -1037,7 +1047,7 @@ impl Prepared {
         self.preview.settings_changes()
     }
 
-    /// Whether the source holds script settings, which the user may apply here with the settings.
+    /// Whether the source holds script settings and triggers, which the user may apply here.
     pub fn has_script_settings(&self) -> bool {
         self.preview.has_script_settings()
     }

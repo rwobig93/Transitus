@@ -292,8 +292,14 @@ pub const IMPORT_DEFAULTS_OPTION: &str =
 pub const IMPORT_DEFAULTS_NOTE: &str = "The file names the profile that was the default of a protocol where it was exported. Left unticked, they are imported as ordinary profiles and the defaults here stay as they are";
 pub const IMPORT_SETTINGS: &str = "Settings";
 pub const IMPORT_SETTINGS_OPTION: &str = "Apply imported settings";
-pub const IMPORT_SETTINGS_NOTE: &str = "The file holds settings. Left unticked, the settings here stay as they are. Settings an administrator manages are never changed. Script settings apply to the scripts installed here; secret bindings are never part of a file";
+pub const IMPORT_SETTINGS_NOTE: &str = "The file holds settings. Left unticked, the settings here stay as they are. Settings an administrator manages are never changed";
 pub const IMPORT_SETTINGS_SAME: &str = "The settings in the file match the ones here";
+pub const IMPORT_SCRIPTS: &str = "Script settings and triggers";
+pub const IMPORT_SCRIPTS_OPTION: &str = "Apply script settings and triggers";
+pub const IMPORT_SCRIPTS_NOTE: &str = "Triggers start scripts on their own. Script settings apply to the scripts installed here; secret bindings are never part of a file";
+pub const IMPORT_RISKS: &str = "Check before importing";
+pub const IMPORT_RISKS_NOTE: &str =
+    "What the new and changed items send, run, forward, route or share once used";
 pub const IMPORT_SETTINGS_APPLIED: &str = "Settings changed";
 pub const IMPORT_SETTINGS_LOCKED: &str = "Settings left alone (managed by an administrator)";
 pub const IMPORT_SCRIPTS_APPLIED: &str = "Script settings changed";

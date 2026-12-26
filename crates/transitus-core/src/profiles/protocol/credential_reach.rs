@@ -14,7 +14,7 @@
 //! gateway or hop the session itself sets is not part of that choice, and neither is a change of
 //! the default, so both are reported.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::chain::{ConnectChange, SessionSnapshot};
@@ -242,6 +242,75 @@ impl CredentialReach {
                 });
         }
         added
+    }
+
+    /// Which of the `sessions` and `profiles` saved together sign in with an entry `counts` picks
+    /// once they are saved, or make a session that is not among them sign in with one it did not
+    /// use before or send one elsewhere. Unlike [`added`](Self::added) this counts every use, a
+    /// login a session only inherits from the protocol's default profile included, and what
+    /// cannot be told: a session that waits for the vault's tags, or that a file of a newer
+    /// version decides.
+    pub fn in_batch(
+        sessions: &[&Session],
+        profiles: &[ProfileLayer],
+        stored: &SessionSnapshot,
+        known: &ProtocolProfileSet,
+        counts: impl Fn(CredentialRef) -> bool,
+    ) -> HashSet<CredentialHolder> {
+        let before = State::of(stored, known.clone());
+        let mut after = State::of(stored, known.clone());
+        for session in sessions {
+            after.sessions.insert(session.id, (*session).clone());
+        }
+        for profile in profiles {
+            after.profiles.insert(profile.clone());
+        }
+        let saved: HashSet<CredentialHolder> = sessions
+            .iter()
+            .map(|session| CredentialHolder::Session(session.id))
+            .chain(profiles.iter().map(|it| CredentialHolder::Profile(it.id())))
+            .collect();
+        let picked = |used: &CredentialUse| used.credential.is_some_and(&counts);
+
+        let mut found: HashSet<CredentialHolder> = profiles
+            .iter()
+            .filter(|profile| after.uses_of_profile(profile).iter().any(picked))
+            .map(|profile| CredentialHolder::Profile(profile.id()))
+            .collect();
+        for next in after.sessions.values() {
+            let holder = CredentialHolder::Session(next.id);
+            if saved.contains(&holder) {
+                if after.uses_of(next).iter().any(|it| picked(&it.used))
+                    || after.profiles.waits_for_tag_credentials(next)
+                    || (ProfileProtocol::of(&next.protocol) != ProfileProtocol::LocalShell
+                        && after.profiles.newer_version_block(next).is_some())
+                {
+                    found.insert(holder);
+                }
+                continue;
+            }
+            // What decides its login and the way there; most sessions depend on nothing saved.
+            let deciding: Vec<CredentialHolder> = before
+                .deciding(next)
+                .into_iter()
+                .chain(after.deciding(next))
+                .filter(|holder| saved.contains(holder))
+                .collect();
+            if deciding.is_empty() {
+                continue;
+            }
+            let old = before.uses_of(next);
+            let gains = after
+                .uses_of(next)
+                .iter()
+                .any(|new| picked(&new.used) && !old.iter().any(|old| old.used.covers(&new.used)));
+            let moves = after.profiles.waits_for_tag_credentials(next)
+                && moves_the_login(&before, next, &after, next);
+            if gains || moves {
+                found.extend(deciding);
+            }
+        }
+        found
     }
 
     /// Whether the tags of the vault's entries may decide what `change` adds. Where they do not,
@@ -518,6 +587,25 @@ impl State {
             }
         }
         Self { sessions, profiles }
+    }
+
+    /// What else decides who signs in to `session` and where: its profile, the session it
+    /// connects through and that one's profile.
+    fn deciding(&self, session: &Session) -> Vec<CredentialHolder> {
+        let effective = self.profiles.resolve(session);
+        let mut deciding: Vec<CredentialHolder> = effective
+            .parent
+            .id()
+            .map(CredentialHolder::Profile)
+            .into_iter()
+            .collect();
+        if let Some((ProxyChoice::Via(ProxyRef::Session(id)), _)) = effective.connect_through() {
+            deciding.push(CredentialHolder::Session(*id));
+            let jump = self.sessions.get(id);
+            let profile = jump.and_then(|jump| self.profiles.resolve(jump).parent.id());
+            deciding.extend(profile.map(CredentialHolder::Profile));
+        }
+        deciding
     }
 
     /// Where `session` connects, with the hop next to the server.

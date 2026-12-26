@@ -29,7 +29,7 @@ use transitus_vault::{EntryKind, LabelMatch, LabelOutcome, Vault, VaultError};
 use crate::entry_scripts::EntryScripts;
 use crate::exit::{Exit, Failure};
 use crate::export::ScriptExport;
-use crate::import::{RunningApp, ScriptImport};
+use crate::import::{RunningApp, SavedLogins, ScriptImport};
 use crate::script_secrets::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
 use crate::vault_cmd::{EntryReadError, UnattendedVault, Unavailable};
 use crate::vault_tags::VaultTagWrite;
@@ -384,9 +384,9 @@ impl Host for HeadlessHost {
         Box::pin(async move {
             headless.admit(&job).await?;
             let import = headless.import;
-            let saved = self.vault_entries().await.ok();
+            let saved = SavedLogins::of(self).await;
             tokio::task::spawn_blocking(move || {
-                let staged = import.stage(&job, saved.as_deref())?;
+                let staged = import.stage(&job, &saved)?;
                 if job.applies() {
                     import.apply(staged).map(|imported| imported.report)
                 } else {

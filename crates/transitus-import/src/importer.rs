@@ -5,8 +5,9 @@ use transitus_core::model::ScriptIdentity;
 use uuid::Uuid;
 
 use crate::apply::ImportTarget;
-use crate::bundle::{ImportBundle, ItemRef};
+use crate::bundle::{ImportBundle, ItemKind, ItemRef};
 use crate::error::Result;
+use crate::risk::{ImportRisks, RiskChoices, RiskCollector};
 use crate::scripts::ScriptChange;
 use crate::settings::{SettingChange, SettingKey};
 
@@ -162,6 +163,7 @@ pub struct ImportPreview {
     scripts: Vec<ScriptChange>,
     pub(crate) make_defaults: bool,
     pub(crate) apply_settings: bool,
+    pub(crate) apply_scripts: bool,
 }
 
 impl ImportPreview {
@@ -178,6 +180,7 @@ impl ImportPreview {
             scripts,
             make_defaults: false,
             apply_settings: false,
+            apply_scripts: false,
         })
     }
 
@@ -232,8 +235,8 @@ impl ImportPreview {
         &self.scripts
     }
 
-    /// Whether the source holds script settings at all. [`Self::apply_imported_settings`]
-    /// covers them too: they change only on that opt-in.
+    /// Whether the source holds script settings at all. They change only on their own opt-in,
+    /// [`Self::apply_imported_scripts`].
     pub fn has_script_settings(&self) -> bool {
         self.bundle.entities.script_settings.is_some()
     }
@@ -243,5 +246,35 @@ impl ImportPreview {
     pub fn apply_imported_settings(&mut self, on: bool) -> &mut Self {
         self.apply_settings = on;
         self
+    }
+
+    /// Whether [`Self::apply`] changes the script settings and triggers listed by
+    /// [`Self::script_changes`]. Off unless set, since a trigger starts its script on its own.
+    pub fn apply_imported_scripts(&mut self, on: bool) -> &mut Self {
+        self.apply_scripts = on;
+        self
+    }
+
+    /// What the items the import would write under `choices` send, run, forward, route or share.
+    pub fn risks(&self, choices: RiskChoices) -> ImportRisks {
+        let written = self
+            .items
+            .iter()
+            .filter(|item| match (item.item.kind, item.status) {
+                (_, ItemStatus::Identical) => false,
+                (ItemKind::Settings, _) => choices.settings,
+                (ItemKind::ScriptSettings, _) => choices.scripts,
+                (_, ItemStatus::New) => true,
+                (_, ItemStatus::Conflict) => choices.conflicts,
+            })
+            .map(|item| (item.item, item.name.as_str()))
+            .collect();
+        RiskCollector::new(
+            &self.bundle.entities,
+            &self.settings,
+            &self.scripts,
+            written,
+        )
+        .collect()
     }
 }

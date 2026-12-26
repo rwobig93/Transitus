@@ -91,6 +91,10 @@ impl<'a> ImportTarget<'a> {
         self
     }
 
+    pub(crate) fn stores(&self) -> &Stores {
+        self.stores
+    }
+
     /// Whether local shell sessions open on this computer (they do unless set). Local shell
     /// sessions are imported either way; when they do not open, the preview notes each one.
     #[must_use]
@@ -402,6 +406,7 @@ impl ImportPreview {
         let mut bundle = self.bundle;
         let make_defaults = self.make_defaults;
         let apply_settings = self.apply_settings;
+        let apply_scripts = self.apply_scripts;
         let (items, _, script_changes) = target.classify(&bundle)?;
         let mut report = ImportReport {
             unmapped: std::mem::take(&mut bundle.unmapped),
@@ -413,8 +418,8 @@ impl ImportPreview {
             let item = preview.item;
             match preview.status {
                 ItemStatus::New
-                    if matches!(item.kind, ItemKind::Settings | ItemKind::ScriptSettings)
-                        && !apply_settings =>
+                    if (item.kind == ItemKind::Settings && !apply_settings)
+                        || (item.kind == ItemKind::ScriptSettings && !apply_scripts) =>
                 {
                     report.skipped.push(item);
                 }

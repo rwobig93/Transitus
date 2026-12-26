@@ -527,3 +527,90 @@ fn an_import_that_wrote_no_profile_asks_for_nothing() {
 
     assert_eq!(request_after(report), None);
 }
+
+#[test]
+fn the_wizard_keeps_scripts_off_when_only_settings_are_ticked() {
+    use transitus_core::model::{
+        ScriptIdentity, ScriptSettings, ScriptTriggers, TriggerKind, TriggerSpec,
+    };
+
+    let identity = ScriptIdentity::parse("network/backup.lua").expect("identity");
+    let mut data = Data::new();
+    let config = config_dir(&data);
+    data.service.set_config_dir(&config);
+    ScriptSettings::in_config_dir(&config)
+        .update(&identity, |entry| {
+            entry.triggers = ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::AppStart)]);
+        })
+        .expect("script settings");
+    let file = export_with_settings(&mut data);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let library = dir
+        .path()
+        .join("target-data")
+        .join("scripts")
+        .join("network");
+    std::fs::create_dir_all(&library).expect("library");
+    std::fs::write(library.join("backup.lua"), "-- backup\n").expect("script");
+    let mut wizard = wizard_with_config(dir.path());
+    import_native(&mut wizard, &file);
+    let risks = wizard.wizard.risk_lines();
+    assert!(
+        risks.iter().any(|line| line.contains("network/backup.lua")),
+        "{risks:?}"
+    );
+
+    wizard.send(Import::ApplySettings(true));
+    wizard.send(Import::Import);
+
+    let target = ScriptSettings::in_config_dir(&dir.path().join("target-config")).load();
+    let entry = target.entries().expect("readable").get(&identity);
+    assert!(
+        entry.is_none_or(|entry| entry.triggers.is_empty()),
+        "{entry:?}"
+    );
+    assert_eq!(settings_file(dir.path()).theme, ThemeChoice::Light);
+}
+
+#[test]
+fn the_app_proxy_and_host_key_checks_are_risks_only_while_settings_are_ticked() {
+    let mut data = Data::new();
+    let config = config_dir(&data);
+    data.service.set_config_dir(&config);
+    let mut settings = UserSettings {
+        proxy: ProxyMode::Custom(ProxyConfig {
+            kind: ProxyKind::Http,
+            host: "proxy.example".into(),
+            port: 3128,
+            credential: None,
+            username: None,
+            socks_version: Default::default(),
+        }),
+        ..UserSettings::default()
+    };
+    settings.ssh_host_key.strict_kex_required = Some(false);
+    user_store(&config).save(&settings).expect("save settings");
+    let file = export_file(&data, false);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut wizard = wizard_with_config(dir.path());
+    import_native(&mut wizard, &file);
+    let about_settings = |wizard: &Wizard| {
+        let lines = wizard.wizard.risk_lines().into_iter();
+        lines
+            .filter(|line| line.starts_with("settings: "))
+            .collect::<Vec<_>>()
+    };
+    assert!(about_settings(&wizard).is_empty());
+
+    wizard.send(Import::ApplySettings(true));
+
+    assert_eq!(
+        about_settings(&wizard),
+        [
+            "settings: sets the proxy of the whole app to HTTP proxy.example:3128",
+            "settings: changes the SSH host key checks: strict_kex_required default -> off",
+        ]
+    );
+    wizard.send(Import::ApplySettings(false));
+    assert!(about_settings(&wizard).is_empty());
+}

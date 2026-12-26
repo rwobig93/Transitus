@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use uuid::Uuid;
 
 use super::*;
@@ -970,4 +972,110 @@ fn only_a_change_to_a_waiting_session_or_its_uses_depends_on_the_tags() {
     assert!(saving(&data, &moved));
     assert!(saving(&data, &given), "the login before is not known");
     assert!(saving(&data, &own_cleared));
+}
+
+/// Which of `sessions` and `profiles` saved together count, with every entry but `OTHER` picked.
+fn in_batch(
+    data: &Data,
+    sessions: &[&Session],
+    profiles: &[&ProfileLayer],
+) -> HashSet<CredentialHolder> {
+    let profiles: Vec<ProfileLayer> = profiles.iter().map(|it| (*it).clone()).collect();
+    let picked = |id| id != entry(OTHER);
+    CredentialReach::in_batch(sessions, &profiles, &data.sessions, &data.profiles, picked)
+}
+
+fn holders(sessions: &[&Session], profiles: &[&ProfileLayer]) -> HashSet<CredentialHolder> {
+    let sessions = sessions.iter().map(|it| CredentialHolder::Session(it.id));
+    let profiles = profiles.iter().map(|it| CredentialHolder::Profile(it.id()));
+    sessions.chain(profiles).collect()
+}
+
+#[test]
+fn a_batch_counts_logins_from_tags_named_profiles_and_the_default() {
+    let named = with_login(Ssh, OWN);
+    let default = with_login(Rdp, INHERITED);
+    let tags = TagCredentials::known(vec![tag_entry(OWN, &["prod"]), tag_entry(OTHER, &["lab"])]);
+    let data = Data::new()
+        .with_profile(&named)
+        .with_default(&default)
+        .with_tags(tags);
+    let by_tag = tagged(session(Ssh, "a.example", None), &["prod"]);
+    let by_profile = naming(session(Ssh, "a.example", None), &named);
+    let by_default = session(Rdp, "a.example", None);
+    let none = session(Ssh, "a.example", None);
+    let not_picked = tagged(session(Ssh, "a.example", None), &["lab"]);
+    let own = session(Ssh, "a.example", Some(OTHER));
+
+    let all = [&by_tag, &by_profile, &by_default, &none, &not_picked, &own];
+    assert_eq!(
+        in_batch(&data, &all, &[]),
+        holders(&[&by_tag, &by_profile, &by_default], &[])
+    );
+
+    let brought = with_login(Ssh, OWN);
+    let uses_it = naming(session(Ssh, "a.example", None), &brought);
+    assert_eq!(
+        in_batch(&data, &[&uses_it], &[&brought]),
+        holders(&[&uses_it], &[&brought]),
+        "a profile of the same batch"
+    );
+}
+
+#[test]
+fn a_batch_counts_sessions_whose_tags_are_not_known_yet() {
+    let data = Data::new().with_tags(TagCredentials::unknown());
+    let waiting = tagged(session(Ssh, "a.example", None), &["prod"]);
+    let own = tagged(session(Ssh, "a.example", Some(OTHER)), &["prod"]);
+    let untagged = session(Ssh, "a.example", None);
+    let shell = tagged(blank(LocalShell), &["prod"]);
+
+    assert_eq!(
+        in_batch(&data, &[&waiting, &own, &untagged, &shell], &[]),
+        holders(&[&waiting], &[])
+    );
+}
+
+#[test]
+fn a_batch_counts_what_sends_the_login_of_another_session_elsewhere() {
+    let jump = session(Ssh, "jump.example", None);
+    let mut via = session(Ftp, "a.example", Some(OWN));
+    set_hop(&mut via, Some(ProxyChoice::Via(ProxyRef::Session(jump.id))));
+    let prod = tagged(session(Vnc, "b.example", Some(OWN)), &["prod"]);
+    let data = Data::new()
+        .with_session(&jump)
+        .with_session(&via)
+        .with_session(&prod);
+    let mut moved = jump.clone();
+    set_host(&mut moved, "elsewhere.example");
+    let route = profile(Vnc, |layer| {
+        layer.connect_through.connect_through = http_proxy("proxy.example", None);
+    });
+    let tagged_route = route.clone().tagged(&["prod"]);
+
+    assert_eq!(in_batch(&data, &[&moved], &[]), holders(&[&moved], &[]));
+    assert_eq!(
+        in_batch(&data, &[], &[&tagged_route]),
+        holders(&[], &[&tagged_route])
+    );
+    assert!(in_batch(&data, &[&jump], &[&route]).is_empty());
+}
+
+#[test]
+fn a_batch_counts_sessions_a_newer_file_decides() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = dir.path().join("profiles").join("protocol");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("defaults.toml"), "schema_version = 2\n").expect("defaults");
+    let data = Data {
+        sessions: SessionSnapshot::default(),
+        profiles: ProtocolProfileSet::load(dir.path(), &PolicyBaseline::default()),
+    };
+    let plain = session(Ssh, "a.example", None);
+    let shell = blank(LocalShell);
+
+    assert_eq!(
+        in_batch(&data, &[&plain, &shell], &[]),
+        holders(&[&plain], &[])
+    );
 }

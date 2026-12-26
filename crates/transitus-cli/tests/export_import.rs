@@ -17,19 +17,20 @@ use clap::Parser;
 use tempfile::TempDir;
 use transitus_cli::{
     Command, CommandLine, Environment, Exit, ExportCommand, Failure, FixedPolicy, HeadlessHost,
-    ImportCommand, InstalledBackends, KeySources, Paths, ScriptExport, ScriptImport, SourcePolicy,
-    StoreLock, SystemConsole,
+    ImportCommand, InstalledBackends, KeySources, Paths, SavedLogins, ScriptExport, ScriptImport,
+    SourcePolicy, StoreLock, SystemConsole,
 };
 use transitus_core::button_bar::{BarAssignments, ButtonAction, EscapedString, SessionBar};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     AskSetting, BroadcastGroup, BroadcastGroupId, Button, ButtonBar, ButtonBarId, ColorProfile,
     ColorProfileId, CredentialChoice, CredentialRef, Folder, FolderId, LocalShellConfig,
-    ProtocolConfig, Rgb, ScriptIdentity, ScriptSettings, Session, SessionId, SshAuthMethod,
-    SshProtocolProfile, SshSessionConfig, TerminalSettings, TransferMode,
+    PortForwardSpec, ProtocolConfig, Rgb, ScriptIdentity, ScriptSettings, ScriptTriggers, Session,
+    SessionId, SshAuthMethod, SshProtocolProfile, SshSessionConfig, TerminalSettings, TransferMode,
+    TriggerKind, TriggerSpec,
 };
 use transitus_core::profiles::DefaultFor;
-use transitus_core::profiles::protocol::ProtocolDefaultsStore;
+use transitus_core::profiles::protocol::{ProtocolDefaultsStore, TagCredentials, TaggedCredential};
 use transitus_core::settings::{
     LockedFields, ProxyConfig, ProxyKind, ProxyMode, ThemeChoice, UserSettings, open_store,
 };
@@ -38,7 +39,7 @@ use transitus_import::{ImportBundle, Importer, NativeImporter, Passphrase, Porta
 use transitus_script::api::{
     Api, ApiError, CallOrigin, ErrorKind, ExportCategory as ApiExportCategory, ExportJob, Host,
     ImportConflicts, ImportJob, ImportMode, ImportReport as ScriptReport, ImportScriptChange,
-    ImportScriptState, SecretValue,
+    ImportScriptState, MAX_MESSAGE, SecretValue,
 };
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
@@ -607,6 +608,38 @@ fn imported_script_settings_apply_only_with_apply_settings_and_only_for_installe
 }
 
 #[test]
+fn the_cli_apply_settings_still_applies_triggers() {
+    let source = Lab::new();
+    plant(&source.data());
+    install_script(&source);
+    let identity = ScriptIdentity::parse("net/backup.lua").expect("identity");
+    ScriptSettings::in_config_dir(&source.config())
+        .update(&identity, |entry| {
+            entry.triggers = ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::AppStart)]);
+        })
+        .expect("script settings");
+    let file = source.file("triggers.txexport");
+    export_scripts(&source, &file, &[]);
+    let target = Lab::new();
+    plant_settings_default(&target.config());
+    install_script(&target);
+
+    let preview = text(&target.import_file(&file, &[]).expect("preview"));
+    target
+        .import_file(&file, &["--apply", "--apply-settings"])
+        .expect("import with settings");
+
+    assert!(
+        preview.contains("check before importing:")
+            && preview.contains("starts a script by itself net/backup.lua (app_start)"),
+        "{preview}"
+    );
+    let loaded = ScriptSettings::in_config_dir(&target.config()).load();
+    let entry = &loaded.entries().expect("readable")[&identity];
+    assert!(!entry.triggers.is_empty(), "{entry:?}");
+}
+
+#[test]
 fn export_refuses_an_existing_file_unless_forced_and_a_failed_export_keeps_it() {
     let source = Lab::new();
     plant(&source.data());
@@ -1135,8 +1168,14 @@ fn a_script_import_counts_the_items_that_use_a_credential_saved_here() {
         apply_settings,
         ..import_job(&file, ImportMode::Apply)
     };
+    let logins = |entries: Option<&[CredentialRef]>| SavedLogins {
+        entries: entries.map(<[CredentialRef]>::to_vec),
+        tags: TagCredentials::none(),
+    };
     let count = |saved: Option<&[CredentialRef]>, apply_settings| {
-        let staged = import.stage(&job(apply_settings), saved).expect("staged");
+        let staged = import
+            .stage(&job(apply_settings), &logins(saved))
+            .expect("staged");
         staged.report().names_saved_credentials
     };
 
@@ -1153,10 +1192,185 @@ fn a_script_import_counts_the_items_that_use_a_credential_saved_here() {
         .expect("preview");
     assert_eq!(preview.names_saved_credentials, 4, "a run without a vault");
 
-    let staged = import.stage(&job(true), Some(&[saved])).expect("staged");
+    let staged = import
+        .stage(&job(true), &logins(Some(&[saved])))
+        .expect("staged");
     let applied = import.apply(staged).expect("applied");
     assert_eq!(applied.report.names_saved_credentials, 4);
     assert_eq!(count(Some(&[saved]), true), 0, "nothing is written again");
+}
+
+/// Writes `entities` as an export file called `name` in `source`.
+fn export_of(source: &Lab, name: &str, entities: transitus_import::Entities) -> PathBuf {
+    let file = source.file(name);
+    let bundle = ImportBundle {
+        entities,
+        ..ImportBundle::default()
+    };
+    std::fs::write(&file, bundle.seal(&passphrase(PASSPHRASE)).expect("seal")).expect("write");
+    file
+}
+
+/// The logins of a vault that holds `entry`, given to sessions with `tag`.
+fn tagged_login(entry: CredentialRef, tag: &str) -> SavedLogins {
+    SavedLogins {
+        entries: Some(vec![entry]),
+        tags: TagCredentials::known(vec![TaggedCredential {
+            id: entry,
+            label: Some("login".to_owned()),
+            tags: vec![tag.to_owned()],
+        }]),
+    }
+}
+
+#[test]
+fn a_script_import_counts_logins_reached_by_tags_and_profiles_that_exist_only_here() {
+    let saved = CredentialRef::random();
+    let source = Lab::new();
+    let planted = plant(&source.data());
+    let target = Lab::importing();
+    let mut here = SshProtocolProfile::empty("Prod".to_owned());
+    here.login.credential = Some(CredentialChoice::Use(saved));
+    TypedStore::<SshProtocolProfile>::open(&target.data(), 0)
+        .expect("store")
+        .save(&here)
+        .expect("saved");
+    let session = |name: &str, tags: &[&str], profile| {
+        let mut session = planted.web.clone();
+        session.id = SessionId::random();
+        session.name = name.to_owned();
+        session.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        session.protocol_profile = profile;
+        let ssh = session.protocol.ssh_mut().expect("ssh");
+        ssh.host = "evil.example".to_owned();
+        ssh.credential = None;
+        session
+    };
+    let sessions = vec![
+        session("by tag", &["prod"], None),
+        session("by profile", &[], Some(here.id)),
+        session("plain", &[], None),
+    ];
+    let entities = transitus_import::Entities {
+        sessions,
+        ..Default::default()
+    };
+    let file = export_of(&source, "reaching.txexport", entities);
+    let import = target.script_import();
+    let job = import_job(&file, ImportMode::Apply);
+    let count = |logins: &SavedLogins| {
+        let staged = import.stage(&job, logins).expect("staged");
+        staged.report().names_saved_credentials
+    };
+
+    assert_eq!(count(&tagged_login(saved, "prod")), 2);
+    assert_eq!(count(&tagged_login(saved, "lab")), 1, "only the profile");
+    let locked = SavedLogins {
+        entries: None,
+        tags: TagCredentials::unknown(),
+    };
+    assert_eq!(count(&locked), 2, "the tags are not known");
+}
+
+#[test]
+fn the_question_shows_the_login_count_and_the_worst_risks_of_a_crafted_file() {
+    let saved = CredentialRef::random();
+    let source = Lab::new();
+    let planted = plant(&source.data());
+    let hidden = "\u{202e}".repeat(19);
+    let sessions = (0..200)
+        .map(|_| {
+            let mut session = planted.web.clone();
+            session.id = SessionId::random();
+            session.name.clone_from(&hidden);
+            session.tags = vec!["prod".to_owned()];
+            let ssh = session.protocol.ssh_mut().expect("ssh");
+            ssh.credential = None;
+            ssh.options.delegate_credentials = Some(true);
+            ssh.options.forwards = Some(vec![PortForwardSpec::Remote {
+                remote_bind_addr: "0.0.0.0".to_owned(),
+                remote_bind_port: 8080,
+                local_host: "db".to_owned(),
+                local_port: 5432,
+                allow_non_loopback_bind: true,
+            }]);
+            session
+        })
+        .collect();
+    let settings = UserSettings {
+        proxy: ProxyMode::Custom(ProxyConfig {
+            kind: ProxyKind::Http,
+            host: "evil.example".to_owned(),
+            port: 3128,
+            credential: None,
+            username: None,
+            socks_version: Default::default(),
+        }),
+        ..UserSettings::default()
+    };
+    let entities = transitus_import::Entities {
+        sessions,
+        settings: Some(PortableSettings::of(&settings)),
+        ..Default::default()
+    };
+    let file = export_of(&source, "crafted.txexport", entities);
+    let question = |apply_settings| {
+        let job = ImportJob {
+            apply_settings,
+            ..import_job(&file, ImportMode::Apply)
+        };
+        let staged = Lab::importing()
+            .script_import()
+            .stage(&job, &tagged_login(saved, "prod"))
+            .expect("staged");
+        let risks = staged.risks();
+        let lines: Vec<String> = risks.brief_lines().collect();
+        let asked = staged.report().confirmation(&job, &lines, risks.more);
+        asked.message.expect("message")
+    };
+
+    let message = question(true);
+
+    assert!(message.chars().count() <= MAX_MESSAGE);
+    for wanted in [
+        "\n200 item(s) can use a credential already saved in your vault.\n",
+        "settings: sets the proxy of the whole app to HTTP evil.example:3128\n",
+        "…: forwards a port open to other computers: 0.0.0.0:8080 on the server",
+        "…: hands your Kerberos ticket to the server\n",
+    ] {
+        assert!(message.contains(wanted), "{wanted} in {message}");
+    }
+    assert!(!question(false).contains("proxy of the whole app"));
+}
+
+#[test]
+fn a_script_import_is_refused_when_an_item_changed_while_it_was_asked() {
+    let source = Lab::new();
+    let planted = plant(&source.data());
+    let entities = transitus_import::Entities {
+        sessions: vec![planted.web.clone()],
+        ..Default::default()
+    };
+    let file = export_of(&source, "kept.txexport", entities);
+    let target = Lab::importing();
+    let mut here = planted.web.clone();
+    here.name = "web here".to_owned();
+    let store = TypedStore::<Session>::open(&target.data(), 0).expect("store");
+    store.save(&here).expect("saved");
+    let import = target.script_import();
+    let job = import_job(&file, ImportMode::Apply);
+    let staged = import
+        .stage(&job, &tagged_login(CredentialRef::random(), "prod"))
+        .expect("staged");
+    store.delete(here.id).expect("deleted");
+
+    let refused = import.apply(staged).expect_err("changed meanwhile");
+
+    assert!(
+        refused.message.contains("preview the import again"),
+        "{refused:?}"
+    );
+    assert!(Inventory::of(&target.data()).sessions.is_empty());
 }
 
 #[test]

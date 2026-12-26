@@ -88,7 +88,7 @@ impl Install {
         let mut target =
             ImportTarget::new(&self.stores, &NoScriptEngine).with_script_settings(&folder);
         let mut preview = ImportPreview::new(bundle, &target)?;
-        preview.apply_imported_settings(apply);
+        preview.apply_imported_scripts(apply);
         let seen = Outcome {
             has_scripts: preview.has_script_settings(),
             changes: preview.script_changes().to_vec(),
@@ -109,6 +109,28 @@ struct Outcome {
 
 const ALL: Installed = Installed(&[LIBRARY, BUILTIN, GONE]);
 const WITHOUT_GONE: Installed = Installed(&[LIBRARY, BUILTIN]);
+
+#[test]
+fn script_triggers_stay_unless_apply_scripts_is_set() {
+    let source = Install::new();
+    source.choose_everything();
+    let file = source.export_scripts(&ALL);
+    let target = Install::new();
+    let folder = ScriptConfigFolder::new(&target.config(), &ALL);
+    let bundle = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&file)
+        .expect("parse");
+    let mut import_target =
+        ImportTarget::new(&target.stores, &NoScriptEngine).with_script_settings(&folder);
+    let mut preview = ImportPreview::new(bundle, &import_target).expect("preview");
+
+    preview.apply_imported_settings(true);
+    preview
+        .apply(&Resolutions::new(), &mut import_target)
+        .expect("apply");
+
+    assert!(target.entry(LIBRARY).triggers.is_empty());
+}
 
 #[test]
 fn script_choices_and_triggers_round_trip() {

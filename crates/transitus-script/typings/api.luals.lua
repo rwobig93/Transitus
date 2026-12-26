@@ -613,7 +613,7 @@
 ---@field counts ImportCount[] # A line per kind of item the import covers.
 ---@field credentials_not_imported integer # Credentials, credential links and credential sources in the file, which a script never imports; references to them are cleared.
 ---@field locked string[] # Settings in the file that differ but an administrator manages, by name: never changed.
----@field names_saved_credentials integer # The created or replaced sessions, profiles and button bars, and the proxy setting when `apply_settings` changes it, that use a credential already saved in the vault here. While the vault cannot be listed, every such item that names a credential counts.
+---@field names_saved_credentials integer # The created or replaced sessions, profiles and button bars, and the proxy setting when `apply_settings` changes it, that can use a credential already saved in the vault here: by naming it, by the tags of a session, or by a protocol profile, the default one of the protocol included. Items that make a session already here use another credential, or send it elsewhere, count too. While the vault cannot be listed, every such item that names a credential counts, and while its tags cannot be read every session they may decide.
 ---@field script_changes ImportScriptChange[] # The scripts the file holds settings and triggers for; `apply_settings` changes them.
 ---@field settings_applied boolean # Whether the settings and script settings of the file were applied.
 ---@field settings_changes string[] # The settings in the file that differ from the ones here, by name; `apply_settings` changes them.

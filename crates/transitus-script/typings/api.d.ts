@@ -774,7 +774,7 @@ export interface ImportReport {
 	credentials_not_imported: number;
 	/** Settings in the file that differ but an administrator manages, by name: never changed. */
 	locked: string[];
-	/** The created or replaced sessions, profiles and button bars, and the proxy setting when `apply_settings` changes it, that use a credential already saved in the vault here. While the vault cannot be listed, every such item that names a credential counts. */
+	/** The created or replaced sessions, profiles and button bars, and the proxy setting when `apply_settings` changes it, that can use a credential already saved in the vault here: by naming it, by the tags of a session, or by a protocol profile, the default one of the protocol included. Items that make a session already here use another credential, or send it elsewhere, count too. While the vault cannot be listed, every such item that names a credential counts, and while its tags cannot be read every session they may decide. */
 	names_saved_credentials: number;
 	/** The scripts the file holds settings and triggers for; `apply_settings` changes them. */
 	script_changes: ImportScriptChange[];

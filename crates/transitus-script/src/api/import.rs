@@ -170,18 +170,31 @@ pub struct ImportReport {
     /// imports; references to them are cleared.
     pub credentials_not_imported: u32,
     /// The created or replaced sessions, profiles and button bars, and the proxy setting when
-    /// `apply_settings` changes it, that use a credential already saved in the vault here. While
-    /// the vault cannot be listed, every such item that names a credential counts.
+    /// `apply_settings` changes it, that can use a credential already saved in the vault here: by
+    /// naming it, by the tags of a session, or by a protocol profile, the default one of the
+    /// protocol included. Items that make a session already here use another credential, or send
+    /// it elsewhere, count too. While the vault cannot be listed, every such item that names a
+    /// credential counts, and while its tags cannot be read every session they may decide.
     pub names_saved_credentials: u32,
 }
 
 impl ImportReport {
     /// Names listed in the confirmation before the rest are only counted.
     const LISTED: usize = 10;
+    /// Risk lines the confirmation shows before the rest are only counted.
+    const RISKS_LISTED: usize = 16;
+    /// The longest risk line the confirmation shows, in characters.
+    const RISK_CHARS: usize = 150;
 
     /// The question an attended run's user answers before `job` writes anything: what the file
-    /// adds, replaces and keeps, the conflicts, and the settings and scripts it changes.
-    pub fn confirmation(&self, job: &ImportJob) -> ConfirmRequest {
+    /// adds, replaces and keeps, what its items would do (`risks`, with `unlisted` more that
+    /// have no line), the conflicts, and the settings and scripts it changes.
+    pub fn confirmation(
+        &self,
+        job: &ImportJob,
+        risks: &[String],
+        unlisted: usize,
+    ) -> ConfirmRequest {
         let file = job.path.file_name().map_or_else(
             || job.path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
@@ -193,7 +206,7 @@ impl ImportReport {
         // Before the lists, so what a crafted file holds cannot push it out of the dialog.
         if self.names_saved_credentials > 0 {
             lines.push(format!(
-                "{} item(s) use a credential already saved in your vault.",
+                "{} item(s) can use a credential already saved in your vault.",
                 self.names_saved_credentials
             ));
         }
@@ -202,6 +215,15 @@ impl ImportReport {
                 "{}: {} new, {} replaced, {} kept",
                 count.kind, count.created, count.updated, count.skipped
             ));
+        }
+        if !risks.is_empty() {
+            lines.push("Check before importing:".to_owned());
+            let shown = risks.iter().take(Self::RISKS_LISTED);
+            lines.extend(shown.map(|risk| Self::cut(risk, Self::RISK_CHARS)));
+            let more = risks.len().saturating_sub(Self::RISKS_LISTED) + unlisted;
+            if more > 0 {
+                lines.push(format!("and {more} more"));
+            }
         }
         if !self.conflicts.is_empty() {
             let action = match job.conflicts {
@@ -269,6 +291,17 @@ impl ImportReport {
             text.push_str(&format!(" and {more} more"));
         }
         text
+    }
+
+    /// `text` on one line without control characters, at most `chars` characters long.
+    fn cut(text: &str, chars: usize) -> String {
+        let clean = PlainText::clean(text, false);
+        if clean.chars().count() <= chars {
+            return clean;
+        }
+        let mut cut: String = clean.chars().take(chars - 1).collect();
+        cut.push('…');
+        cut
     }
 }
 
@@ -363,8 +396,24 @@ mod tests {
     }
 
     #[test]
+    fn the_import_confirmation_lists_risks_and_stays_bounded() {
+        let risks: Vec<String> = (0..100)
+            .map(|n| format!("bar{n}: button sends {}", "x".repeat(500)))
+            .collect();
+
+        let asked = report().confirmation(&job(ImportConflicts::Skip, false), &risks, 7);
+        let message = asked.message.expect("message");
+
+        assert!(message.contains("Check before importing:\nbar0: button sends x"));
+        assert!(message.contains("\nbar15: ") && !message.contains("bar16: "));
+        assert!(message.contains("\nand 91 more\n"), "{message}");
+        assert!(message.contains("Different here, kept as they are: web0,"));
+        assert!(message.chars().count() <= MAX_MESSAGE);
+    }
+
+    #[test]
     fn the_confirmation_lists_counts_conflicts_settings_and_scripts_only_when_asked() {
-        let asked = report().confirmation(&job(ImportConflicts::Overwrite, true));
+        let asked = report().confirmation(&job(ImportConflicts::Overwrite, true), &[], 0);
         let message = asked.message.clone().expect("message");
 
         assert!(asked.danger && asked.default.is_none());
@@ -378,7 +427,7 @@ mod tests {
         assert!(message.contains("left as they are: update mode"));
         assert!(message.contains("2 credential(s)"));
 
-        let unasked = report().confirmation(&job(ImportConflicts::Skip, false));
+        let unasked = report().confirmation(&job(ImportConflicts::Skip, false), &[], 0);
         let message = unasked.message.expect("message");
         assert!(message.contains("Different here, kept as they are"));
         assert!(!message.contains("Settings changed") && !message.contains("inventory.py"));
@@ -388,7 +437,7 @@ mod tests {
     fn the_import_confirmation_counts_items_naming_saved_credentials() {
         let message = |report: ImportReport| {
             report
-                .confirmation(&job(ImportConflicts::Skip, false))
+                .confirmation(&job(ImportConflicts::Skip, false), &[], 0)
                 .message
                 .expect("message")
         };
@@ -404,10 +453,48 @@ mod tests {
         let naming = message(naming);
 
         assert!(
-            naming.contains("3 item(s) use a credential already saved in your vault."),
+            naming.contains("3 item(s) can use a credential already saved in your vault."),
             "{naming}"
         );
         assert!(!message(report()).contains("already saved"));
+    }
+
+    #[test]
+    fn a_full_risk_list_and_the_login_count_both_stay_visible() {
+        let mut full = report();
+        full.names_saved_credentials = 4_000_000;
+        full.counts = (0..14)
+            .map(|n| ImportCount {
+                kind: format!("button bar assignments {n}"),
+                created: 100_000,
+                updated: 100_000,
+                skipped: 100_000,
+            })
+            .collect();
+        let long = |n: usize| format!("{n}{}", "x".repeat(500));
+        full.conflicts = (0..40)
+            .map(|n| ImportItem {
+                kind: "session".into(),
+                name: long(n),
+            })
+            .collect();
+        full.settings_changes = (0..40).map(long).collect();
+        let risks: Vec<String> = (0..100).map(|n| format!("risk {n}: {}", long(n))).collect();
+
+        let asked = full.confirmation(&job(ImportConflicts::Overwrite, true), &risks, 900);
+        let message = asked.message.expect("message");
+
+        assert!(message.chars().count() <= MAX_MESSAGE);
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(
+            lines[1],
+            "4000000 item(s) can use a credential already saved in your vault."
+        );
+        for n in 0..ImportReport::RISKS_LISTED {
+            let risk = format!("risk {n}: ");
+            assert!(lines.iter().any(|line| line.starts_with(&risk)), "{risk}");
+        }
+        assert!(lines.contains(&"and 984 more"), "{message}");
     }
 
     #[test]
@@ -426,7 +513,7 @@ mod tests {
             .collect();
         let message = |report: ImportReport| {
             report
-                .confirmation(&job(ImportConflicts::Skip, false))
+                .confirmation(&job(ImportConflicts::Skip, false), &[], 0)
                 .message
                 .expect("message")
         };

@@ -20,16 +20,17 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::CredentialRef;
+use transitus_core::profiles::protocol::{PolicyBaseline, ProtocolProfileSet, TagCredentials};
 use transitus_core::settings::{self, EffectiveSettings, LockedFields};
 use transitus_import::{
     BoundedFile, ConflictResolution, Entities, ImportBundle, ImportError, ImportPreview,
-    ImportReport, ImportTarget, Importer, ItemKind, ItemRef, ItemStatus, NativeImporter,
-    Passphrase, Resolutions, ScriptConfigFolder, ScriptState, SettingKey, SettingsFolder,
-    SourcesFolder, Stores, format,
+    ImportReport, ImportRisks, ImportTarget, Importer, ItemKind, ItemRef, ItemStatus,
+    NativeImporter, Passphrase, Resolutions, RiskChoices, ScriptConfigFolder, ScriptState,
+    SettingKey, SettingsFolder, SourcesFolder, Stores, format,
 };
 use transitus_script::api::ui::PlainText;
 use transitus_script::api::{
-    ApiError, ErrorKind, ExportCategory, ImportConflicts, ImportCount, ImportItem, ImportJob,
+    ApiError, ErrorKind, ExportCategory, Host, ImportConflicts, ImportCount, ImportItem, ImportJob,
     ImportReport as ScriptReport, ImportScriptChange, ImportScriptState,
 };
 use transitus_script::host::{BuiltinLibrary, ImportHooks};
@@ -172,6 +173,24 @@ impl<'a> ImportCommand<'a> {
             .collect()
     }
 
+    /// Triggers are listed whether or not this run applies them, like the scripts they start.
+    fn risk_lines(&self, preview: &ImportPreview) -> Vec<String> {
+        let risks = preview.risks(RiskChoices {
+            conflicts: self.args.on_conflict == crate::args::OnConflict::Rename,
+            settings: self.args.apply_settings,
+            scripts: true,
+        });
+        if risks.is_empty() {
+            return Vec::new();
+        }
+        let mut lines = vec!["check before importing:".to_owned()];
+        lines.extend(risks.lines().map(|line| format!("  {line}")));
+        if risks.more > 0 {
+            lines.push(format!("  and {} more", risks.more));
+        }
+        lines
+    }
+
     fn preview(&self, preview: &ImportPreview) -> Vec<String> {
         let mut lines =
             vec!["preview only; nothing was changed (run again with --apply)".to_owned()];
@@ -193,6 +212,7 @@ impl<'a> ImportCommand<'a> {
             );
         }
         lines.extend(Self::note_lines(preview));
+        lines.extend(self.risk_lines(preview));
         lines.extend(Self::unmapped_lines(preview.unmapped()));
         if preview.has_settings() {
             let changes = preview.settings_changes();
@@ -231,7 +251,8 @@ impl<'a> ImportCommand<'a> {
     ) -> Result<Vec<String>, Failure> {
         preview
             .make_imported_defaults(self.args.make_defaults)
-            .apply_imported_settings(self.args.apply_settings);
+            .apply_imported_settings(self.args.apply_settings)
+            .apply_imported_scripts(self.args.apply_settings);
         // `apply` consumes the preview.
         let has_settings = preview.has_settings();
         let has_script_settings = preview.has_script_settings();
@@ -507,11 +528,38 @@ pub struct ScriptImport {
     locked: Option<LockedFields>,
 }
 
+/// What an import may know of the logins saved in the vault here.
+#[derive(Clone, Debug)]
+pub struct SavedLogins {
+    /// The entries, `None` when they cannot be listed: then every reference counts as saved.
+    pub entries: Option<Vec<CredentialRef>>,
+    /// The tags that give an entry to a session.
+    pub tags: TagCredentials,
+}
+
+impl SavedLogins {
+    /// The logins `host` can name without an unlock.
+    pub async fn of(host: &impl Host) -> Self {
+        Self {
+            entries: host.vault_entries().await.ok(),
+            tags: host
+                .vault_tag_credentials()
+                .await
+                .unwrap_or_else(|_| TagCredentials::unknown()),
+        }
+    }
+
+    fn holds(&self, id: CredentialRef) -> bool {
+        let entries = self.entries.as_ref();
+        entries.is_none_or(|entries| entries.contains(&id))
+    }
+}
+
 /// A file read and checked against the stores, with nothing written yet.
 pub struct StagedImport {
     preview: ImportPreview,
     report: ScriptReport,
-    /// The items that name an entry of the vault here.
+    /// The items to write that use an entry of the vault here, or may.
     naming: HashSet<ItemRef>,
     apply_settings: bool,
     conflicts: ImportConflicts,
@@ -521,6 +569,15 @@ impl StagedImport {
     /// What importing the file would do.
     pub fn report(&self) -> &ScriptReport {
         &self.report
+    }
+
+    /// What the items the import would write send, run, forward, route or share.
+    pub fn risks(&self) -> ImportRisks {
+        self.preview.risks(RiskChoices {
+            conflicts: self.conflicts == ImportConflicts::Overwrite,
+            settings: self.apply_settings,
+            scripts: self.apply_settings,
+        })
     }
 
     pub fn into_report(self) -> ScriptReport {
@@ -561,13 +618,9 @@ impl ScriptImport {
     }
 
     /// Reads and decrypts the file `job` names, leaves out its credentials and the categories the
-    /// job does not include, and checks the rest against the stores. `saved` are the entries of
-    /// the vault here, `None` when they cannot be listed. Writes nothing.
-    pub fn stage(
-        &self,
-        job: &ImportJob,
-        saved: Option<&[CredentialRef]>,
-    ) -> Result<StagedImport, ApiError> {
+    /// job does not include, and checks the rest against the stores. `saved` are the logins of the
+    /// vault here. Writes nothing.
+    pub fn stage(&self, job: &ImportJob, saved: &SavedLogins) -> Result<StagedImport, ApiError> {
         let passphrase = ScriptExport::passphrase(&job.passphrase)?;
         let bytes =
             BoundedFile::read(&job.path, format::MAX_FILE_LEN).map_err(|err| match err {
@@ -586,11 +639,18 @@ impl ScriptImport {
             .map_err(|err| failed(&err))?;
         let withheld = Withheld::of(&mut bundle).count() + bundle.entities.credential_sources.len();
         Self::narrow(&mut bundle, job);
-        let naming = bundle
-            .entities
-            .naming_credentials(|id| saved.is_none_or(|saved| saved.contains(&id)));
-        let preview =
-            self.with_target(|target| ImportPreview::new(bundle, target).map_err(|e| failed(&e)))?;
+        let (preview, naming) = self.with_target(|target| {
+            let profiles = ProtocolProfileSet::load(&self.data, &PolicyBaseline::default())
+                .with_tag_credentials(saved.tags.clone());
+            let preview = ImportPreview::new(bundle, target).map_err(|err| failed(&err))?;
+            let naming = preview.credential_items(
+                |item| Self::writes(item.status, job.conflicts),
+                target,
+                &profiles,
+                |id| saved.holds(id),
+            );
+            Ok((preview, naming))
+        })?;
         let mut report = Self::previewed(&preview, job.conflicts, withheld);
         let written = preview
             .items()
@@ -621,7 +681,9 @@ impl ScriptImport {
             apply_settings,
             conflicts,
         } = staged;
-        preview.apply_imported_settings(apply_settings);
+        preview
+            .apply_imported_settings(apply_settings)
+            .apply_imported_scripts(apply_settings);
         let has_settings = preview.has_settings() || preview.has_script_settings();
         let resolutions = Resolutions::all(match conflicts {
             ImportConflicts::Skip => ConflictResolution::Skip,

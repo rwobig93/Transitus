@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use transitus_cli::{
-    AllowedScriptGrant, EntryScripts, ScriptExport, ScriptImport, ScriptSecretCall,
+    AllowedScriptGrant, EntryScripts, SavedLogins, ScriptExport, ScriptImport, ScriptSecretCall,
     ScriptSecretDenial, ScriptSecretOutcome, StagedImport, VaultFieldRead, VaultTagWrite,
 };
 use transitus_core::broadcast::SendTarget;
@@ -1379,11 +1379,9 @@ impl Host for GuiHost {
         };
         Box::pin(async move {
             if !job.applies() {
-                let saved = self.vault_entries().await.ok();
+                let saved = SavedLogins::of(self).await;
                 return Self::off_thread(move || {
-                    import
-                        .stage(&job, saved.as_deref())
-                        .map(StagedImport::into_report)
+                    import.stage(&job, &saved).map(StagedImport::into_report)
                 })
                 .await;
             }
@@ -1393,12 +1391,15 @@ impl Host for GuiHost {
                      attends this run; preview it instead",
                 ));
             }
-            let saved = self.vault_entries().await.ok();
+            let saved = SavedLogins::of(self).await;
             let staged = {
                 let (import, job) = (import.clone(), job.clone());
-                Self::off_thread(move || import.stage(&job, saved.as_deref())).await?
+                Self::off_thread(move || import.stage(&job, &saved)).await?
             };
-            let question = UiPrompt::Confirm(staged.report().confirmation(&job));
+            let risks = staged.risks();
+            let lines: Vec<String> = risks.brief_lines().collect();
+            let question =
+                UiPrompt::Confirm(staged.report().confirmation(&job, &lines, risks.more));
             if self.ui(origin, question).await? != UiAnswer::Confirm(true) {
                 return Err(ApiError::new(
                     ErrorKind::Cancelled,

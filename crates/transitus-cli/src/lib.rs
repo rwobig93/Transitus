@@ -115,7 +115,7 @@ pub use exit::{Exit, Failure};
 pub use export::{ExportCommand, ScriptExport};
 pub use forget::{ForgetHost, Report};
 pub use headless::{HeadlessHost, StoreLock, vault_matches};
-pub use import::{ImportCommand, ScriptImport, ScriptImported, StagedImport};
+pub use import::{ImportCommand, SavedLogins, ScriptImport, ScriptImported, StagedImport};
 pub use output::Output;
 pub use parameters::VaultFieldRead;
 pub use run::ScriptRun;

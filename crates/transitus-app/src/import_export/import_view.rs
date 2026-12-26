@@ -7,7 +7,7 @@ use iced::{Alignment, Element, Length};
 use super::import_wizard::{
     ALL_ID, BACK_ID, CLOSE_ID, Choice, DEFAULTS_ID, FIRST_ID, Field, Group, HOST_KEYS_ID,
     IMPORT_ID, ImportWizard, MAX_LISTED, Message, ORIGIN_ID, Origin, OriginChoice, PASSPHRASE_ID,
-    PATH_ID, PREF_ID, Review, SETTINGS_ID, SourceKind, Step,
+    PATH_ID, PREF_ID, Review, SCRIPTS_ID, SETTINGS_ID, SourceKind, Step,
 };
 use super::service::ImportOutcome;
 use crate::session_lock::VaultState;
@@ -184,8 +184,14 @@ impl ImportWizard {
         if review.has_defaults {
             parts = parts.push(defaults_card(review));
         }
+        if !review.risks.is_empty() {
+            parts = parts.push(risks_card(review));
+        }
         if review.has_settings {
             parts = parts.push(settings_card(review));
+        }
+        if review.has_scripts {
+            parts = parts.push(scripts_card(review));
         }
         if !review.conflicts.is_empty() {
             parts = parts.push(conflicts_card(review));
@@ -370,6 +376,44 @@ fn settings_card(review: &Review) -> Element<'_, Message> {
         review.settings.len(),
     ))
     .into_element()
+}
+
+/// What the items the import would write send, run, forward, route or share.
+fn risks_card(review: &Review) -> Element<'_, Message> {
+    let mut card = SectionCard::new(strings::IMPORT_RISKS)
+        .push(note(strings::IMPORT_RISKS_NOTE))
+        .push(listing(
+            review
+                .risks
+                .lines()
+                .map(|line| text(line).size(style::TEXT_SM).into()),
+            review.risks.listed.len(),
+        ));
+    if review.risks.more > 0 {
+        card = card.push(note(strings::import_more(review.risks.more)));
+    }
+    card.into_element()
+}
+
+/// The script settings and triggers the source holds, applied only when ticked.
+fn scripts_card(review: &Review) -> Element<'_, Message> {
+    SectionCard::new(strings::IMPORT_SCRIPTS)
+        .push(
+            key_check(review.apply_scripts)
+                .label(strings::IMPORT_SCRIPTS_OPTION)
+                .id(SCRIPTS_ID)
+                .on_toggle(Message::ApplyScripts),
+        )
+        .push(note(strings::IMPORT_SCRIPTS_NOTE))
+        .push(listing(
+            review
+                .scripts
+                .iter()
+                .take(MAX_LISTED)
+                .map(|line| text(line.as_str()).size(style::TEXT_SM).into()),
+            review.scripts.len(),
+        ))
+        .into_element()
 }
 
 /// The conflicts: Apply to all, then each listed conflict with its own resolution.

@@ -2136,6 +2136,7 @@ mod local_shell;
 mod network_paths;
 mod portable;
 mod protocol_profiles;
+mod risks;
 mod scripts;
 
 #[test]

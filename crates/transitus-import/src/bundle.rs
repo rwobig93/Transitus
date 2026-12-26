@@ -644,7 +644,10 @@ impl Entities {
     /// The items that name a vault entry `counts` picks: sessions, protocol profiles, button bars
     /// and the proxy of the settings. A field added here belongs in
     /// [`ImportBundle::without_credential_refs`] too.
-    pub fn naming_credentials(&self, counts: impl Fn(CredentialRef) -> bool) -> HashSet<ItemRef> {
+    pub(crate) fn naming_credentials(
+        &self,
+        counts: impl Fn(CredentialRef) -> bool,
+    ) -> HashSet<ItemRef> {
         let item = |kind, id| ItemRef { kind, id };
         let mut naming = HashSet::new();
         for session in &self.sessions {

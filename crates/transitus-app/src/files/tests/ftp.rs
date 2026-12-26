@@ -59,6 +59,21 @@ pub(super) fn ftp_rig(password: Option<&str>, pins: &Arc<MemoryPinStore>) -> Rig
     rig
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ftp_file_tab_builds_its_queue_with_the_session_limit() {
+    let server = FtpServer::start(Options::plain()).await;
+    let mut rig = ftp_rig(Some(PASSWORD), &Arc::default());
+    let config = FtpSessionConfig {
+        transfer_limit: transitus_core::model::TransferLimit::limited(3),
+        ..saved_config(&server, FtpSecurity::Plain, Some(USER), None)
+    };
+
+    let tab = rig.open(saved_from(config), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert_eq!(rig.queue(tab).max_concurrent().map(|n| n.get()), Some(3));
+}
+
 /// A saved FTP session of `server`.
 pub(super) fn saved(
     server: &FtpServer,
@@ -66,20 +81,33 @@ pub(super) fn saved(
     username: Option<&str>,
     credential: Option<CredentialRef>,
 ) -> ConnectSpec {
+    saved_from(saved_config(server, security, username, credential))
+}
+
+fn saved_config(
+    server: &FtpServer,
+    security: FtpSecurity,
+    username: Option<&str>,
+    credential: Option<CredentialRef>,
+) -> FtpSessionConfig {
+    FtpSessionConfig {
+        host: "127.0.0.1".into(),
+        port: Some(server.addr.port()),
+        security: Some(security),
+        username: username.map(str::to_owned),
+        credential: credential.map(Into::into),
+        ..Default::default()
+    }
+}
+
+fn saved_from(config: FtpSessionConfig) -> ConnectSpec {
     let session = Session {
         accent: None,
         id: SessionId::random(),
         name: "files".into(),
         folder: None,
         tags: Vec::new(),
-        protocol: ProtocolConfig::Ftp(FtpSessionConfig {
-            host: "127.0.0.1".into(),
-            port: Some(server.addr.port()),
-            security: Some(security),
-            username: username.map(str::to_owned),
-            credential: credential.map(Into::into),
-            ..Default::default()
-        }),
+        protocol: ProtocolConfig::Ftp(config),
         schema_version: Session::SCHEMA_VERSION,
         description: String::new(),
         notes: String::new(),

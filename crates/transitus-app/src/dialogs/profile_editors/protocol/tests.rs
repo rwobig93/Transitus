@@ -5,7 +5,7 @@ use iced::Rectangle;
 use iced::advanced::widget::{Id as WidgetId, Operation};
 use transitus_core::model::{
     CredentialRef, KnockProtocol, KnockSequence, KnockStep, ProtocolConfig, ProxyRef,
-    SshSessionConfig, TerminalSettings,
+    SshSessionConfig, TerminalSettings, TransferLimit,
 };
 use transitus_core::profiles::{ProfileStore, Profiles};
 use transitus_core::settings::{LockedFields, LockedSessionField};
@@ -14,7 +14,8 @@ use transitus_term::session_log::SessionLogPolicy;
 use super::*;
 use crate::dialogs::profile_editors::shell::{Notice, Problem, Shell};
 use crate::dialogs::session_editor::{
-    Edit, ErrorKind, ForwardingEdit, JumpDraft, KnockEdit, ProtocolEdit, SshEdit, TerminalEdit,
+    Edit, ErrorKind, ForwardingEdit, JumpDraft, KnockEdit, ProtocolEdit, ProtocolKind as TabKind,
+    SshEdit, Tab, TerminalEdit,
 };
 use crate::panels::focus_probe::Probe;
 use crate::settings_screen::RowState;
@@ -1555,4 +1556,36 @@ fn scrollback_cap_round_trip<K: Kind>() {
 fn a_profile_editor_names_the_scrollback_cap_and_refuses_a_larger_value() {
     scrollback_cap_round_trip::<SshProtocolProfile>();
     scrollback_cap_round_trip::<SerialProtocolProfile>();
+}
+
+fn transfer_limit_round_trip<K: Kind>(kind: TabKind, stored: fn(&K) -> Option<TransferLimit>) {
+    let mut f = fixture();
+    let id = f.create::<K>("Busy");
+    f.form::<K>(session_editor::Message::Tab(Tab::Protocol(kind)));
+    f.expand::<K>();
+    assert!(
+        texts(f.pane.view()).contains(&strings::EDITOR_LABEL_TRANSFER_LIMIT.to_owned()),
+        "{:?}",
+        K::PROTOCOL
+    );
+
+    f.edit::<K>(Edit::Protocol(ProtocolEdit::Transfer(
+        TransferLimit::Unlimited,
+    )));
+    f.to::<K>(ShellMessage::Save);
+
+    assert_eq!(
+        stored(&f.stored::<K>(id)),
+        Some(TransferLimit::Unlimited),
+        "{:?}",
+        K::PROTOCOL
+    );
+}
+
+#[test]
+fn the_protocol_profile_editor_stores_the_transfer_limit() {
+    transfer_limit_round_trip::<SshProtocolProfile>(TabKind::Ssh, |p| p.transfer.transfer_limit);
+    transfer_limit_round_trip::<SftpProtocolProfile>(TabKind::Sftp, |p| p.transfer.transfer_limit);
+    transfer_limit_round_trip::<ScpProtocolProfile>(TabKind::Scp, |p| p.transfer.transfer_limit);
+    transfer_limit_round_trip::<FtpProtocolProfile>(TabKind::Ftp, |p| p.transfer.transfer_limit);
 }

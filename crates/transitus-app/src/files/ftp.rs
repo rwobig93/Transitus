@@ -252,8 +252,9 @@ impl Inner {
         }
         let fs = self.sign_in(report).await?;
         let limit = self.config.transfer_overrides().effective().transfer_limit;
-        let queue =
-            queue.unwrap_or_else(|| TransferQueue::current().with_max_concurrent(limit.cap()));
+        // A reconnect keeps the queue but takes the limit the session has now.
+        let queue = queue.unwrap_or_else(TransferQueue::current);
+        queue.set_max_concurrent(limit.cap());
         fs.register_transfers(&queue);
         let lost = fs.lost();
         let warnings = fs

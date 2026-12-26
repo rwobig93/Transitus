@@ -1173,3 +1173,87 @@ impl FileSessions {
         self.local_start = Some(start.to_owned());
     }
 }
+
+/// An SFTP session of `server`, saved in the rig's store.
+fn limited_session(rig: &Rig, server: &SshServer, limit: u8) -> (Session, TypedStore<Session>) {
+    let session = Session {
+        accent: None,
+        id: SessionId::random(),
+        name: "files".into(),
+        folder: None,
+        tags: Vec::new(),
+        protocol: ProtocolConfig::Sftp(SshSessionConfig {
+            host: "127.0.0.1".into(),
+            port: Some(server.addr.port()),
+            auth_method: Some(SshAuthMethod::Password),
+            transfer_limit: transitus_core::model::TransferLimit::limited(limit),
+            ..Default::default()
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+        terminal: TerminalSettings::default(),
+        order: None,
+    };
+    let store = TypedStore::<Session>::open(rig.h.dir.path(), 5).expect("store");
+    store.save(&session).expect("save");
+    (session, store)
+}
+
+async fn open_saved(rig: &mut Rig, session: &Session, store: &TypedStore<Session>) -> TabId {
+    rig.h.sessions.set_data_dir(rig.h.dir.path());
+    let spec = ConnectSpec::from_session(
+        session,
+        &crate::session::spec::no_profiles(),
+        store,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("sftp spec")
+    .with_username("alice");
+    let tab = rig.open(spec, None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    tab
+}
+
+fn transfers_at_once(rig: &Rig, tab: TabId) -> Option<usize> {
+    let queue = rig.tab(tab).and_then(FilesTab::queue).expect("queue");
+    queue.max_concurrent().map(std::num::NonZeroUsize::get)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ssh_file_tab_builds_its_queue_with_the_session_limit() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let mut rig = Rig::new(&server);
+    let (session, store) = limited_session(&rig, &server, 3);
+
+    let tab = open_saved(&mut rig, &session, &store).await;
+
+    assert_eq!(transfers_at_once(&rig, tab), Some(3));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_applies_a_changed_limit() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let mut rig = Rig::new(&server);
+    let (mut session, store) = limited_session(&rig, &server, 3);
+    let tab = open_saved(&mut rig, &session, &store).await;
+
+    *session
+        .protocol
+        .transfer_limit_mut()
+        .expect("a file protocol") = transitus_core::model::TransferLimit::limited(7);
+    store.save(&session).expect("edit the limit");
+    rig.files.disconnect(tab, &mut rig.h.windows);
+    let _ = rig.files.reconnect(
+        tab,
+        &mut rig.h.sessions,
+        &rig.h.effective,
+        &rig.h.locked,
+        &mut rig.h.windows,
+    );
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert_eq!(transfers_at_once(&rig, tab), Some(7));
+}

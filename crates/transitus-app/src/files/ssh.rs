@@ -88,8 +88,9 @@ impl FileConnect for SshFiles {
         Box::pin(async move {
             let client = Arc::new(dial.await?);
             let warnings = connection_warnings(client.negotiated().as_ref(), knock_notice);
-            let queue =
-                queue.unwrap_or_else(|| TransferQueue::current().with_max_concurrent(limit.cap()));
+            // A reconnect keeps the queue but takes the limit the session has now.
+            let queue = queue.unwrap_or_else(TransferQueue::current);
+            queue.set_max_concurrent(limit.cap());
             let setup = match prepare_transfers(&client, mode, &queue, ScpOptions::default()).await
             {
                 Ok(setup) => setup,

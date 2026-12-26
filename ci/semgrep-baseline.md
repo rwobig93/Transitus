@@ -28,9 +28,13 @@ Seeded from the first security review (117 findings, all accepted or false posit
 | `return-in-init` | 2 | False positive | The default clock lambda `now or (lambda: datetime.now(UTC))` inside `__init__`; the return is the lambda's, `__init__` returns None (built-in scripts `01-lvm-expand`, `02-lvm-add-disk`) |
 | `return-not-in-function` | 1 | False positive | `field(default_factory=lambda: RealmList([]))` in a dataclass body; the return is the lambda's (built-in script `10-ad-join`) |
 
+## Scan errors
+
+Any Semgrep error other than `PartialParsing` fails the gate and is printed as `SCAN ERROR: <type> <rule> <path>`. Fix the cause where possible. Otherwise accept it in `ci/semgrep-baseline.json` with an entry of the optional `errors` list, `{"type": "...", "path": "...", "reason": "..."}`, which matches the type and the path exactly. A `Timeout` cannot be accepted: re-run the job
+
 ## When the job fails
 
-1. Read the `NEW FINDING` lines; the job log also prints the JSON entries to add
+1. Read the `NEW FINDING` lines (the job log also prints the JSON entries to add) and the `SCAN ERROR` lines (see [Scan errors](#scan-errors))
 2. Fix the code if the finding is real
 3. Otherwise triage it: add the rule and file to `ci/semgrep-baseline.json` with a `disposition` and a `reason`, and a row or a changed count to the table above, in the same merge request that adds the code
 4. Never raise a count only to make the job green; a finding without a reason in the baseline does not belong there

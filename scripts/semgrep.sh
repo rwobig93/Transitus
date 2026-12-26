@@ -48,6 +48,8 @@ if [ "${1:-}" = "--docker" ]; then
     exit
 fi
 
+python3 -m unittest discover -s scripts/ci/tests -p "test_semgrep*.py"
+
 report="${SEMGREP_REPORT:-semgrep-report.json}"
 case "$report" in /*) ;; *) report="$(pwd)/$report" ;; esac
 work="$(mktemp -d)"

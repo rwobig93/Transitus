@@ -43,6 +43,7 @@ GitLab's Semgrep-based analyzer does not scan Rust (Rust is Advanced SAST only, 
 - `--metrics=off` keeps source and telemetry on the runner
 - `.semgrepignore` excludes `target/`, `vendor/`, fuzz corpora and `tests/`
 - The job fails on any finding that is not in the triaged baseline `ci/semgrep-baseline.json`, explained in [ci/semgrep-baseline.md](../../ci/semgrep-baseline.md). It runs on merge requests only, so nothing changes without one
+- It also fails on any scan error except a partial parse (parse, memory, rule, internal and timeout errors), because a finding may be hidden behind it. The optional `errors` list of the baseline accepts one by exact type and path, never a timeout. `scripts/semgrep.sh` runs the gate's unit tests before the scan
 - `unsafe-usage` is informational: a new `unsafe` file is printed as a note, and review still requires a `SAFETY` comment on every block
 - `scripts/semgrep.sh` is the single implementation. `scripts/semgrep.sh --docker` runs it on a host without Semgrep
 

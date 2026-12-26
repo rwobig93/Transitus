@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fails when a Semgrep JSON report holds a finding that the triaged baseline does not cover.
+"""Fails when a Semgrep JSON report holds a finding, or a scan error other than a partial parse, that the
+triaged baseline does not cover.
 
 Used by scripts/semgrep.sh (and so by ci/semgrep.yml). The baseline is ci/semgrep-baseline.json,
 described in ci/semgrep-baseline.md. A finding is keyed by rule name (the last dotted segment of
@@ -29,11 +30,12 @@ class Baseline:
 	"""Accepted findings: per rule an optional informational flag and the accepted count per file."""
 
 	rules: dict[str, dict] = field(default_factory=dict)
+	errors: list[dict[str, str]] = field(default_factory=list)
 
 	@classmethod
 	def load(cls, path: Path) -> Self:
 		data = json.loads(path.read_text(encoding="utf-8"))
-		return cls(rules=data["rules"])
+		return cls(rules=data["rules"], errors=data.get("errors", []))
 
 	def is_informational(self, rule: str) -> bool:
 		return bool(self.rules.get(rule, {}).get("informational", False))
@@ -43,6 +45,10 @@ class Baseline:
 
 	def entries(self) -> list[tuple[str, str, int]]:
 		return [(rule, path, count) for rule, entry in self.rules.items() for path, count in entry.get("files", {}).items()]
+
+	def accepts_error(self, error_type: str, path: str) -> bool:
+		"""A timeout cannot be accepted: it depends on the run, not on the file."""
+		return error_type != "Timeout" and any(entry["type"] == error_type and entry["path"] == path for entry in self.errors)
 
 
 @dataclass
@@ -55,10 +61,18 @@ class Report:
 	@classmethod
 	def load(cls, path: Path) -> Self:
 		data = json.loads(path.read_text(encoding="utf-8"))
-		report = cls(errors=[(error.get("type", ""), error.get("rule_id", "").rsplit(".", 1)[-1], error.get("path", "")) for error in data.get("errors", [])])
+		report = cls(errors=[cls.__error(error) for error in data.get("errors", [])])
 		for result in data.get("results", []):
 			report.findings[(result["check_id"].rsplit(".", 1)[-1], result["path"].removeprefix("./"))] += 1
 		return report
+
+	@staticmethod
+	def __error(error: dict) -> tuple[str, str, str]:
+		"""Type name, rule name and path. Semgrep writes some types as a list of the name and its details."""
+		error_type = error.get("type") or ""
+		if isinstance(error_type, list):
+			error_type = error_type[0] if error_type else ""
+		return str(error_type), (error.get("rule_id") or "").rsplit(".", 1)[-1], (error.get("path") or "").removeprefix("./")
 
 
 @dataclass
@@ -84,18 +98,24 @@ class Gate:
 				self.stale.append((rule, path, found, accepted))
 		return self
 
-	def timeouts(self) -> list[tuple[str, str, str]]:
-		"""A rule that timed out on a file may have hidden a finding, so a timeout is a failure, not partial coverage."""
-		return [error for error in self.report.errors if error[0] == "Timeout"]
+	def failing_errors(self) -> list[tuple[str, str, str]]:
+		"""Any error but a partial parse may have hidden a finding, unless the baseline accepts it."""
+		return [(error_type, rule, path) for error_type, rule, path in self.report.errors if error_type != "PartialParsing" and not self.baseline.accepts_error(error_type, path)]
 
 	def passed(self) -> bool:
-		return not self.new and not self.timeouts()
+		return not self.new and not self.failing_errors()
 
 	def print_summary(self) -> None:
 		total = sum(self.report.findings.values())
 		print(f"semgrep: {total} findings in {len(self.report.findings)} (rule, file) pairs, {len(self.report.errors)} scan errors")
+		failing = self.failing_errors()
 		for error_type, rule, path in self.report.errors:
-			print(f"{'TIMEOUT (a finding may be hidden, re-run)' if error_type == 'Timeout' else 'note (partial coverage)'}: {error_type} {rule} {path}")
+			if (error_type, rule, path) not in failing:
+				print(f"note (partial coverage): {error_type} {rule} {path}")
+		for error_type, rule, path in failing:
+			print(f"SCAN ERROR: {error_type} {rule} {path}")
+		if failing:
+			print('A finding may be hidden. Fix the cause, or add {"type", "path", "reason"} to "errors" in ci/semgrep-baseline.json (a Timeout cannot be accepted: re-run).')
 		for rule, path, found, accepted in self.informational:
 			print(f"note (informational rule): {rule} {path}: {found} found, {accepted} in the baseline - check every new block carries a SAFETY comment")
 		for rule, path, found, accepted in self.stale:

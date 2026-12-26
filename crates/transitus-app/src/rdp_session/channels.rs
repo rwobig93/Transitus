@@ -6,7 +6,9 @@
 //!   cannot be shared (gone, not a folder, a whole disk) is left out and reported; the session
 //!   still connects.
 //! - **Clipboard from the server:** `RdpEvent::ClipboardOffered` asks for the text through the
-//!   `ClipboardBridge` (timeout, 16 MiB cap), and it lands on the local clipboard.
+//!   `ClipboardBridge` (timeout, 16 MiB cap), and it lands on the local clipboard. Only while
+//!   the tab is in use (its display holds the keyboard, or did a moment ago); another copy is
+//!   dropped, never fetched later.
 //! - **Clipboard to the server:** a click into the display, or its window regaining focus,
 //!   reads the local clipboard and offers it when it changed; the server gets the text only
 //!   when it pastes. A paste chord typed in the display ([`PasteBarrier`]) holds the input from

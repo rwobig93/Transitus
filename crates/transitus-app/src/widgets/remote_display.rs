@@ -56,6 +56,7 @@ mod pipeline;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use iced::keyboard::key::Code;
 use iced::widget::Stack;
@@ -78,6 +79,10 @@ const SCALE_PROBES: u8 = 3;
 /// The smallest width or height, in logical pixels, the widget reports to the remote side. A
 /// tile collapsed by a drag or a layout pass without room is not a size to resize the desktop to.
 const MIN_SYNC_SIDE: f32 = 64.0;
+
+/// How long after the display lost the keyboard a copy on the server still counts as the
+/// user's: one copies and switches away before the server announces the copy.
+pub const CLIPBOARD_GRACE: Duration = Duration::from_secs(2);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -102,6 +107,8 @@ pub struct RemoteDisplay {
     reserve_app_chords: bool,
     /// Input is withheld from the remote side ([`RemoteDisplay::set_suspended`]).
     suspended: bool,
+    /// When the display last lost the keyboard.
+    keyboard_lost_at: Option<Instant>,
     hover: Hover,
 }
 
@@ -233,6 +240,7 @@ impl RemoteDisplay {
             window_active: true,
             reserve_app_chords: true,
             suspended: false,
+            keyboard_lost_at: None,
             hover: Hover::default(),
         }
     }
@@ -400,6 +408,14 @@ impl RemoteDisplay {
         self.focused && self.window_active
     }
 
+    /// Whether the display holds the keyboard at `now` or lost it at most `grace` before.
+    pub fn had_keyboard_within(&self, now: Instant, grace: Duration) -> bool {
+        self.has_keyboard()
+            || self
+                .keyboard_lost_at
+                .is_some_and(|lost| now.saturating_duration_since(lost) <= grace)
+    }
+
     /// Why [`has_keyboard`](Self::has_keyboard) is what it is.
     pub fn keyboard_state(&self) -> KeyboardState {
         KeyboardState {
@@ -460,7 +476,10 @@ impl RemoteDisplay {
                 }
                 events.extend(match (before, self.has_keyboard()) {
                     (false, true) => self.input.map(LocalInput::FocusGained(modifiers)),
-                    (true, false) => self.input.map(LocalInput::FocusLost),
+                    (true, false) => {
+                        self.keyboard_lost_at = Some(Instant::now());
+                        self.input.map(LocalInput::FocusLost)
+                    }
                     _ => Vec::new(),
                 });
                 if let Some(input) = then {
@@ -821,6 +840,28 @@ mod tests {
         RemoteDisplay::new(SharedFramebuffer::new(
             Framebuffer::new(width, height).expect("size"),
         ))
+    }
+
+    #[test]
+    fn a_display_that_never_had_the_keyboard_does_not_admit_a_copy() {
+        let mut display = display(8, 8);
+        assert!(!display.had_keyboard_within(Instant::now(), CLIPBOARD_GRACE));
+        // Losing a window it had no keyboard in starts no grace.
+        display.set_window_active(false);
+        assert!(!display.had_keyboard_within(Instant::now(), CLIPBOARD_GRACE));
+    }
+
+    #[test]
+    fn a_copy_just_after_leaving_is_admitted_and_later_is_not() {
+        let mut display = display(8, 8);
+        display.update(display.click_message());
+        let later = Instant::now() + Duration::from_secs(60);
+        assert!(display.had_keyboard_within(later, CLIPBOARD_GRACE));
+
+        display.release_keyboard();
+        let now = Instant::now();
+        assert!(display.had_keyboard_within(now, CLIPBOARD_GRACE));
+        assert!(!display.had_keyboard_within(now + Duration::from_secs(3), CLIPBOARD_GRACE));
     }
 
     fn focus(

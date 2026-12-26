@@ -3192,3 +3192,83 @@ fn retry_after_a_refused_typed_password_asks_with_the_user_name_and_no_password(
         );
     }
 }
+
+/// What the server announcing a copy in `tab` asks of the app: one unit requests the text.
+fn server_copies(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId) -> usize {
+    let generation = rdp.entries[&tab].generation;
+    let message = Message::Event {
+        tab,
+        generation,
+        event: RdpEvent::ClipboardOffered,
+    };
+    rdp.update(message, windows).task.units()
+}
+
+#[test]
+fn a_background_rdp_tab_does_not_request_the_server_clipboard() {
+    use transitus_core::model::ClipboardSharing;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
+    let mut windows = windows();
+    let [background, shown] = [(); 2].map(|()| {
+        let target = clipboard_session(dir.path(), ClipboardSharing::Both);
+        start_saved(&mut rdp, &mut windows, target, Some("pw"))
+    });
+    let window = windows.main_window();
+    let display = windows
+        .workspace_mut(window)
+        .and_then(|workspace| workspace.display_mut(shown))
+        .expect("a display");
+    display.update(display.click_message());
+
+    assert_eq!(server_copies(&mut rdp, &mut windows, background), 0);
+    assert_eq!(server_copies(&mut rdp, &mut windows, shown), 1);
+}
+
+#[test]
+fn a_monitor_window_with_the_keyboard_admits_the_copy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
+    rdp.monitor_source = two_monitors;
+    let mut windows = windows();
+    let target = RdpTarget::quick(
+        &QuickConnect {
+            protocol: QuickProtocol::Rdp,
+            username: None,
+            host: "127.0.0.1".into(),
+            port: 1,
+            port_typed: true,
+        },
+        &QuickProfile::builtin(ProfileProtocol::Rdp),
+        &ProxyMode::System,
+    )
+    .expect("RDP")
+    .expect("connectable");
+    let _ = rdp.ask_account(Ok(target), None, false);
+    for message in [
+        prompt::Message::Username("alice".into()),
+        prompt::Message::Entry(crate::session::prompt::EntryMessage::Password("pw".into())),
+        prompt::Message::Monitors(monitor_picker::Message::OnMonitors(true)),
+        prompt::Message::Submit,
+    ] {
+        let _ = rdp.update(Message::Prompt(message), &mut windows);
+    }
+    let tab = windows
+        .main_workspace()
+        .and_then(|workspace| workspace.active_tab())
+        .map(|tab| tab.id())
+        .expect("a tab opened");
+    assert_eq!(server_copies(&mut rdp, &mut windows, tab), 0);
+
+    let group = rdp.entries[&tab].group.expect("monitor windows");
+    let display = windows
+        .monitor_displays_mut(group)
+        .into_iter()
+        .next()
+        .expect("a monitor display");
+    display.update(display.click_message());
+    assert_eq!(server_copies(&mut rdp, &mut windows, tab), 1);
+}

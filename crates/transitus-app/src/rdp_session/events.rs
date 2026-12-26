@@ -16,7 +16,7 @@ use super::vault_read::{Reading, VaultPasswords};
 use super::webauthn::{TouchAsk, WebAuthnAsk};
 use super::{
     DirectConnect, Effects, Entry, Message, RETRY_REASON_CHARS, RdpKey, RdpSessions, VaultRead,
-    display, focus_input, for_each_display, holds_keyboard, is_shown,
+    admits_server_copy, display, focus_input, for_each_display, holds_keyboard, is_shown,
 };
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::session::connect::{ConnectError, ConnectionState, DisconnectReason};
@@ -417,7 +417,9 @@ impl RdpSessions {
             // The message itself makes iced redraw the display; the first one shows it.
             RdpEvent::Frame => entry.on_frame(tab, windows),
             RdpEvent::ClipboardOffered => {
-                if let Some(session) = &entry.session {
+                if !admits_server_copy(windows, tab, group) {
+                    tracing::debug!("server copy ignored: tab not in use");
+                } else if let Some(session) = &entry.session {
                     return Effects::task(entry.channels.offered(session, tab, generation));
                 }
             }

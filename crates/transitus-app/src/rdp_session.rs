@@ -120,7 +120,7 @@ use crate::session::status_bar::BarAction;
 use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::sync::Slot;
-use crate::widgets::remote_display::RemoteDisplay;
+use crate::widgets::remote_display::{CLIPBOARD_GRACE, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{LiveGuard, LiveTracker, TabId, TitleRule};
 
@@ -1022,13 +1022,30 @@ fn for_each_display(
     }
 }
 
+/// Whether the tab's display or one of its monitor windows passes `test`.
+fn any_display(
+    windows: &mut WindowModes,
+    tab: TabId,
+    group: Option<MonitorGroup>,
+    test: impl Fn(&RemoteDisplay) -> bool,
+) -> bool {
+    let mut passed = false;
+    for_each_display(windows, tab, group, |display| passed |= test(display));
+    passed
+}
+
 /// Whether the tab's display or one of its monitor windows holds the keyboard.
 fn holds_keyboard(windows: &mut WindowModes, tab: TabId, group: Option<MonitorGroup>) -> bool {
-    let mut held = false;
-    for_each_display(windows, tab, group, |display| {
-        held |= display.has_keyboard();
-    });
-    held
+    any_display(windows, tab, group, RemoteDisplay::has_keyboard)
+}
+
+/// Whether the user works in the tab's desktop, or just left it, so that a copy made there may
+/// reach the local clipboard.
+fn admits_server_copy(windows: &mut WindowModes, tab: TabId, group: Option<MonitorGroup>) -> bool {
+    let now = std::time::Instant::now();
+    any_display(windows, tab, group, |display| {
+        display.had_keyboard_within(now, CLIPBOARD_GRACE)
+    })
 }
 
 impl Entry {

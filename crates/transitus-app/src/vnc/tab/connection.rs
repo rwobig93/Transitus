@@ -375,8 +375,12 @@ impl VncTab {
                 }
                 return Task::none();
             }
-            Taken::ClipboardText(text) => {
+            Taken::ClipboardText(text) if self.admits_server_copy => {
                 return self.receive_clipboard(async move { Ok::<_, String>(text) });
+            }
+            Taken::ClipboardText(_) => {
+                tracing::debug!("server copy ignored: tab not in use");
+                return Task::none();
             }
         };
         match event {
@@ -435,13 +439,20 @@ impl VncTab {
             SessionEvent::Features(features) => self.features = features,
             SessionEvent::Bell => {}
             SessionEvent::ClipboardOffered => {
-                if let Some(handle) = self.handle() {
+                if !self.admits_server_copy {
+                    tracing::debug!("server copy ignored: tab not in use");
+                } else if let Some(handle) = self.handle() {
                     let request = handle.request_clipboard();
                     return self.receive_clipboard(request);
                 }
             }
         }
         Task::none()
+    }
+
+    /// Set before each clipboard event, from the displays the tab shows on.
+    pub fn set_admits_server_copy(&mut self, admits: bool) {
+        self.admits_server_copy = admits;
     }
 
     fn apply_layout(&mut self, layout: ExtendedDesktopSize) {

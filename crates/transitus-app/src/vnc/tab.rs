@@ -156,6 +156,8 @@ pub struct VncTab {
     held: bool,
     input: VncInput,
     clipboard: ClipboardBridge,
+    /// Whether the clipboard event being handled may reach the local clipboard.
+    admits_server_copy: bool,
     /// The local text last offered to the server, so a refocus does not resend it.
     offered: Option<String>,
     /// A question of `super::prompt` waits on the tab (set by `VncSessions`).
@@ -239,6 +241,7 @@ impl VncTab {
             features: ServerFeatures::default(),
             input: VncInput::default(),
             clipboard: ClipboardBridge::default(),
+            admits_server_copy: false,
             offered: None,
             asking: false,
             #[cfg(test)]

@@ -15,9 +15,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    CredentialRef, Folder, FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod,
-    SshSessionConfig, TerminalSettings, VncDisplaySettings, VncSecurityPreference,
-    VncSessionConfig,
+    ClipboardSharing, CredentialRef, Folder, FolderId, ProtocolConfig, ProxyRef, Session,
+    SessionId, SshAuthMethod, SshSessionConfig, TerminalSettings, VncDisplaySettings,
+    VncSecurityPreference, VncSessionConfig,
 };
 use transitus_core::settings::{ProxyMode, WindowMode};
 use transitus_core::storage::TypedStore;
@@ -25,7 +25,7 @@ use transitus_core::tab_title::{TabTitle, TabTitleMode};
 use transitus_display::DisplayRequest;
 use transitus_rfb::pixel_format::PixelFormat;
 use transitus_rfb::security::vnc_auth_response;
-use transitus_rfb::session::ReconnectPolicy;
+use transitus_rfb::session::{ReconnectPolicy, SessionEvent};
 use transitus_serial::fake::FakeBackend;
 use transitus_ssh::jump::ChainConnector;
 use transitus_ssh::resources::ResourceProbe;
@@ -49,7 +49,7 @@ use crate::session::transports::{
 };
 use crate::session_lock::VaultSlot;
 use crate::strings;
-use crate::widgets::remote_display;
+use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::WindowModes;
 use crate::workspace::{self, ChromeMessage, Content, TabId};
 use transitus_core::model::ProfileProtocol;
@@ -952,7 +952,7 @@ async fn serve_positions(
     io.read_exact(&mut encodings).await?;
     let mut request = [0u8; 10];
     io.read_exact(&mut request).await?;
-    // A 2x2 pointer shape, then the pixels.
+    // A 2x2 pointer shape and the pixels, then a copy.
     let mut update = vec![0u8, 0, 0, 2, 0, 1, 0, 0, 0, 2, 0, 2];
     update.extend_from_slice(&(-239i32).to_be_bytes());
     update.extend_from_slice(&[200; 2 * 2 * 4]);
@@ -964,6 +964,7 @@ async fn serve_positions(
         }
     }
     io.write_all(&update).await?;
+    io.write_all(&[3, 0, 0, 0, 0, 0, 0, 2, b'h', b'i']).await?;
     loop {
         match io.read_u8().await? {
             3 => {
@@ -1150,7 +1151,17 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         },
         &mut windows,
     );
-    assert!(vnc.monitors.group_of(tab).is_some());
+    let group = vnc.monitors.group_of(tab).expect("a new window group");
+
+    // A copy on the server counts as the user's while one of the windows has the keyboard.
+    let (display, _) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    *display = RemoteDisplay::blank();
+    assert!(!vnc.admits_server_copy(tab, &mut windows));
+    let mut displays = windows.monitor_displays_mut(group);
+    let click = displays[1].click_message();
+    displays[1].update(click);
+    assert!(vnc.admits_server_copy(tab, &mut windows));
+
     let _ = vnc.update(
         Message::Monitors {
             tab,
@@ -2747,4 +2758,79 @@ impl VncTab {
     ) -> ChromeMessage {
         ChromeMessage::new(self.id(), message)
     }
+}
+
+/// Opens a tab sharing the clipboard from a server that copies once, gives its display the
+/// keyboard when `focused`, and returns the units of the task the copy raises: one writes it.
+async fn server_copy_units(focused: bool) -> usize {
+    let (addr, _pointer) = position_server().await;
+    let display = VncDisplaySettings {
+        clipboard: ClipboardSharing::Both,
+        ..VncDisplaySettings::default()
+    };
+    let target = session(
+        "desktop",
+        ProtocolConfig::Vnc(VncSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
+            host: "127.0.0.1".into(),
+            port: Some(addr.port()),
+            display: display.into(),
+            credential: None,
+            proxy: None,
+            action_bar: None,
+            allow_cleartext_credential: None,
+        }),
+    );
+    let store: HashMap<SessionId, Session> = [(target.id, target.clone())].into();
+    let resolved =
+        VncTarget::from_session(&target, &store, &ProxyMode::System, false).expect("VNC");
+    let no_chains = |_: &str, _| None;
+    let env = ConnectEnv {
+        data_dir: None,
+        vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
+        proxy: &ProxyMode::System,
+        locked_proxy: false,
+        forbid_changed_identity_update: false,
+        profiles: ProfileInputs::default(),
+        chains: &no_chains,
+        chain_source: None,
+    };
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let mut hub = vnc.hub_rx.take();
+    let _opened = vnc.open(resolved, &env, &mut windows);
+    let tab = only_tab(&windows);
+    bounded(async {
+        loop {
+            let message = hub.recv().await.expect("the hub is open");
+            let copy = matches!(
+                message,
+                Message::Session {
+                    event: SessionEvent::ClipboardText,
+                    ..
+                }
+            );
+            if copy {
+                // The connect gave the display the keyboard; a new one never had it.
+                let (display, _) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+                *display = RemoteDisplay::blank();
+                if focused {
+                    display.update(display.click_message());
+                }
+            }
+            let units = vnc.update(message, &mut windows).units();
+            if copy {
+                return units;
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_vnc_tab_leaves_the_local_clipboard() {
+    assert_eq!(server_copy_units(false).await, 0);
+    assert_eq!(server_copy_units(true).await, 1);
 }

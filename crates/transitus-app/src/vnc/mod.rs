@@ -66,6 +66,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use iced::{Element, Task, window};
 use transitus_core::model::{ProfileProtocol, SessionId};
@@ -96,7 +97,7 @@ use crate::session::ChainSource;
 use crate::session::spec::{OneTimePlan, PlanTarget, SavedResolver, remote_key};
 use crate::session_lock::ExternalSources;
 use crate::strings;
-use crate::widgets::remote_display;
+use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, TabId, TitleRule};
 
@@ -1035,6 +1036,24 @@ impl VncSessions {
         task
     }
 
+    /// Whether the user works in the desktop of `tab`, on its display or in one of its monitor
+    /// windows, or just left it, so that a copy made there may reach the local clipboard.
+    fn admits_server_copy(&self, tab: TabId, windows: &mut WindowModes) -> bool {
+        let now = Instant::now();
+        let used = |display: &RemoteDisplay| {
+            display.had_keyboard_within(now, remote_display::CLIPBOARD_GRACE)
+        };
+        windows
+            .display_tab_mut::<VncTab>(tab)
+            .is_some_and(|(display, _)| used(display))
+            || self.monitors.group_of(tab).is_some_and(|group| {
+                windows
+                    .monitor_displays_mut(group)
+                    .into_iter()
+                    .any(|display| used(display))
+            })
+    }
+
     fn route(&mut self, message: Message, windows: &mut WindowModes) -> Task<Message> {
         let tab = match message {
             Message::Prompt(message) => return self.on_prompt(message, windows),
@@ -1066,6 +1085,16 @@ impl VncSessions {
             | Message::Retargeted { tab, .. }
             | Message::StoredRead { tab, .. } => tab,
         };
+        if let Message::Session {
+            event: SessionEvent::ClipboardText | SessionEvent::ClipboardOffered,
+            ..
+        } = message
+        {
+            let admits = self.admits_server_copy(tab, windows);
+            if let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) {
+                vnc.set_admits_server_copy(admits);
+            }
+        }
         // A closed tab's events are dropped.
         let Some((display, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
             return Task::none();

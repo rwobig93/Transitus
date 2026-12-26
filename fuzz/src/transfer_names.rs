@@ -25,6 +25,9 @@ use crate::transfer::paths::{
     sanitize_component,
 };
 
+/// The tag of a transfer job in the name of its temporary file.
+const PART_TAG: &str = "0a1b2c3d";
+
 fn is_unsafe_char(c: char) -> bool {
     c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
@@ -140,7 +143,11 @@ fn check_remote_helpers(path: &str) {
         for dir in ["", "/", "/a", "/a/", "rel"] {
             let joined = remote_join(dir, &clean);
             assert_eq!(remote_file_name(&joined), Some(clean.as_str()));
-            assert!(remote_part_path(&joined).ends_with(".transitus-part"));
+            let part = remote_part_path(&joined, PART_TAG);
+            assert!(part.ends_with(".0a1b2c3d.transitus-part"));
+            assert_eq!(remote_parent(&part), remote_parent(&joined));
+            let name = remote_file_name(&part).expect("a part has a name");
+            assert!(name.len() <= MAX_NAME_BYTES, "{name:?}");
         }
     }
 
@@ -153,9 +160,9 @@ fn check_remote_helpers(path: &str) {
         );
         assert!(local.file_name().is_some());
         assert!(
-            part_path(local)
+            part_path(local, PART_TAG)
                 .to_string_lossy()
-                .ends_with(".transitus-part")
+                .ends_with(".0a1b2c3d.transitus-part")
         );
     }
 }

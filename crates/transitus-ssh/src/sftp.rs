@@ -162,6 +162,9 @@ impl<T: AsyncWrite + Send + Unpin> RemoteWrite for T {}
 pub enum WriteMode {
     /// Create the file or empty it, and write from the start.
     Truncate,
+    /// Create the file, failing when something has that name already. FTP has no such request:
+    /// there the caller must look first.
+    CreateNew,
     /// Keep the content and write from this offset (used to resume).
     At(u64),
 }
@@ -535,6 +538,9 @@ impl RemoteFs for SftpSession {
                     OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
                     0,
                 ),
+                WriteMode::CreateNew => {
+                    (OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE, 0)
+                }
                 WriteMode::At(offset) => (OpenFlags::CREATE | OpenFlags::WRITE, offset),
             };
             let mut file = self

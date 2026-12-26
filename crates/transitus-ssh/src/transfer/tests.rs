@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::*;
 
-/// Runs whatever the remote path says: `block` waits for `release` (or cancel), `fail`
+/// Runs whatever the remote path says, up to a `#`: `block` waits for `release` (or cancel), `fail`
 /// fails, `panic` panics, `skip` skips, anything else completes after reporting progress.
 #[derive(Default)]
 struct Script {
@@ -24,7 +24,7 @@ impl TransferBackend for Script {
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.peak.fetch_max(now, Ordering::SeqCst);
             self.started.lock().unwrap().push(job.remote_path.clone());
-            let result = match job.remote_path.as_str() {
+            let result = match job.remote_path.split('#').next().unwrap_or_default() {
                 "block" => {
                     ctx.progress.set_total(100);
                     ctx.progress.set_done(40);
@@ -64,6 +64,11 @@ fn queue_with(script: &Arc<Script>) -> TransferQueue {
 
 fn upload(remote: &str) -> TransferRequest {
     TransferRequest::upload(TransferProtocol::Sftp, "local.bin", remote)
+}
+
+/// A blocking upload to a destination of its own.
+fn block(number: usize) -> TransferRequest {
+    upload(&format!("block#{number}"))
 }
 
 async fn until(mut condition: impl FnMut() -> bool) {
@@ -155,6 +160,7 @@ fn an_invalid_transition_is_refused_and_changes_nothing() {
         bytes_total: Some(9),
         options: TransferOptions::default(),
         note: Some("old note".into()),
+        part_tag: "0a1b2c3d".into(),
     };
     let err = job.transition(TransferState::Running).unwrap_err();
     assert_eq!(err.from, TransferState::Completed);
@@ -180,6 +186,7 @@ fn the_fraction_needs_a_total_and_stays_in_range() {
         bytes_total: None,
         options: TransferOptions::default(),
         note: None,
+        part_tag: "0a1b2c3d".into(),
     };
     assert_eq!(job.fraction(), None);
     job.bytes_total = Some(200);
@@ -219,9 +226,7 @@ async fn no_more_jobs_run_at_once_than_the_limit_and_they_start_in_order() {
     let queue = queue_with(&script);
     queue.set_max_concurrent(NonZeroUsize::new(2));
 
-    let ids: Vec<_> = (0..4)
-        .map(|_| queue.enqueue(upload("block")).unwrap())
-        .collect();
+    let ids: Vec<_> = (0..4).map(|n| queue.enqueue(block(n)).unwrap()).collect();
     until(|| script.running.load(Ordering::SeqCst) == 2).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
 
@@ -254,8 +259,8 @@ async fn a_new_queue_runs_five_jobs_at_once() {
     let queue = queue_with(&script);
     assert_eq!(queue.max_concurrent(), NonZeroUsize::new(5));
 
-    for _ in 0..7 {
-        queue.enqueue(upload("block")).unwrap();
+    for n in 0..7 {
+        queue.enqueue(block(n)).unwrap();
     }
     until(|| script.running.load(Ordering::SeqCst) == 5).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -276,13 +281,13 @@ async fn an_unlimited_queue_runs_every_job_at_once_and_a_cap_set_later_holds_new
     queue.set_max_concurrent(None);
     assert_eq!(queue.max_concurrent(), None);
 
-    for _ in 0..12 {
-        queue.enqueue(upload("block")).unwrap();
+    for n in 0..12 {
+        queue.enqueue(block(n)).unwrap();
     }
     until(|| script.running.load(Ordering::SeqCst) == 12).await;
 
     queue.set_max_concurrent(NonZeroUsize::new(3));
-    let late = queue.enqueue(upload("block")).unwrap();
+    let late = queue.enqueue(block(12)).unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(queue.job(late).unwrap().state, TransferState::Queued);
 }
@@ -292,8 +297,8 @@ async fn raising_the_limit_starts_waiting_jobs() {
     let script = Arc::new(Script::default());
     let queue = queue_with(&script);
     queue.set_max_concurrent(NonZeroUsize::new(1));
-    let first = queue.enqueue(upload("block")).unwrap();
-    let second = queue.enqueue(upload("block")).unwrap();
+    let first = queue.enqueue(block(1)).unwrap();
+    let second = queue.enqueue(block(2)).unwrap();
     until(|| script.running.load(Ordering::SeqCst) == 1).await;
     assert_eq!(queue.job(second).unwrap().state, TransferState::Queued);
 
@@ -573,9 +578,7 @@ async fn cancel_all_stops_running_and_queued_jobs() {
     let script = Arc::new(Script::default());
     let queue = queue_with(&script);
     queue.set_max_concurrent(NonZeroUsize::new(1));
-    let ids: Vec<_> = (0..3)
-        .map(|_| queue.enqueue(upload("block")).unwrap())
-        .collect();
+    let ids: Vec<_> = (0..3).map(|n| queue.enqueue(block(n)).unwrap()).collect();
     until(|| script.running.load(Ordering::SeqCst) == 1).await;
 
     queue.cancel_all();
@@ -604,4 +607,100 @@ async fn a_cancel_token_wakes_waiters_and_is_sticky() {
         .await
         .expect("an already cancelled token resolves at once");
     assert!(token.is_cancelled());
+}
+
+#[tokio::test]
+async fn a_waiting_job_does_not_take_a_slot() {
+    let script = Arc::new(Script::default());
+    let queue = queue_with(&script);
+    queue.set_max_concurrent(NonZeroUsize::new(2));
+    let first = queue.enqueue(block(1)).unwrap();
+    let held = queue.enqueue(block(1)).unwrap();
+    let other = queue.enqueue(block(2)).unwrap();
+    until(|| script.running.load(Ordering::SeqCst) == 2).await;
+
+    let state = |id| queue.job(id).unwrap().state;
+    assert_eq!(state(first), TransferState::Running);
+    assert_eq!(state(other), TransferState::Running);
+    assert_eq!(state(held), TransferState::Queued);
+    assert_eq!(queue.job(held).unwrap().note.as_deref(), Some(WAITING_NOTE));
+
+    // Its destination is free but every slot is taken: it still waits, for another reason.
+    queue.set_max_concurrent(NonZeroUsize::new(1));
+    queue.cancel(first);
+    queue.wait(first).await;
+    assert_eq!(state(held), TransferState::Queued);
+    assert_eq!(queue.job(held).unwrap().note, None);
+
+    queue.cancel(other);
+    queue.wait(other).await;
+    until(|| state(held) == TransferState::Running).await;
+    queue.cancel_all();
+    queue.wait(held).await;
+}
+
+#[tokio::test]
+async fn cancelling_a_waiting_job_drops_its_note() {
+    let script = Arc::new(Script::default());
+    let queue = queue_with(&script);
+    queue.enqueue(block(1)).unwrap();
+    let held = queue.enqueue(block(1)).unwrap();
+    assert!(queue.job(held).unwrap().note.is_some());
+
+    assert!(queue.cancel(held));
+
+    let job = queue.job(held).unwrap();
+    assert_eq!((job.state, job.note), (TransferState::Cancelled, None));
+    queue.cancel_all();
+}
+
+#[tokio::test]
+async fn jobs_in_the_other_direction_or_for_another_name_do_not_wait() {
+    let script = Arc::new(Script::default());
+    let queue = queue_with(&script);
+    queue.enqueue(block(1)).unwrap();
+    queue.enqueue(upload("block#A")).unwrap();
+    // Remote names are compared exactly.
+    queue.enqueue(upload("block#a")).unwrap();
+    let download = |to: &str| TransferRequest::download(TransferProtocol::Sftp, "block#1", to);
+    queue.enqueue(download("dl/one")).unwrap();
+    queue.enqueue(download("dl/two")).unwrap();
+
+    until(|| script.running.load(Ordering::SeqCst) == 5).await;
+    queue.cancel_all();
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test]
+async fn names_differing_only_in_case_share_a_key() {
+    let script = Arc::new(Script::default());
+    let queue = queue_with(&script);
+    let download = |to: &str| TransferRequest::download(TransferProtocol::Sftp, "block", to);
+    queue.enqueue(download("dl/Report.TXT")).unwrap();
+    let held = queue.enqueue(download("DL/report.txt")).unwrap();
+
+    assert_eq!(queue.job(held).unwrap().note.as_deref(), Some(WAITING_NOTE));
+    queue.cancel_all();
+}
+
+#[tokio::test]
+async fn retry_and_resume_use_the_same_part_name() {
+    let script = Arc::new(Script::default());
+    let queue = queue_with(&script);
+    let id = queue.enqueue(upload("fail-late")).unwrap();
+    let first = queue.wait(id).await.unwrap();
+    let other = queue.enqueue(upload("fail-late")).unwrap();
+    let other = queue.wait(other).await.unwrap();
+    assert_eq!(first.part_tag.len(), 8);
+    assert_ne!(first.remote_part(), other.remote_part());
+
+    assert!(queue.retry(id));
+    let retried = queue.wait(id).await.unwrap();
+    assert!(queue.retry_with(id, ConflictPolicy::Resume));
+    let resumed = queue.wait(id).await.unwrap();
+
+    for job in [retried, resumed] {
+        assert_eq!(job.remote_part(), first.remote_part());
+        assert_eq!(job.local_part(), first.local_part());
+    }
 }

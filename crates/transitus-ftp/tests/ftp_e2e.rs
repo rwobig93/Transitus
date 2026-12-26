@@ -16,11 +16,13 @@
 //! The user's home directory holds `seed.txt` (the bytes of [`SEED`]) and the folder `seed-dir`.
 //! Each test works in its own folder below it and removes the folder again.
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 use transitus_core::logging::Secret;
 use transitus_ftp::{
     CertificateTrust, DataMode, Features, Fingerprint, FtpClient, FtpConnectConfig, FtpError,
@@ -28,10 +30,11 @@ use transitus_ftp::{
     TrustProblem, TrustPrompter, UntrustedCertificate,
 };
 use transitus_ssh::BoxFuture;
-use transitus_ssh::sftp::{EntryKind, FileEntry, RemoteFs, SftpError};
+use transitus_ssh::sftp::{EntryKind, FileEntry, RemoteFs, SftpError, WriteMode};
 use transitus_ssh::transfer::{
-    ConflictPolicy, TransferId, TransferJob, TransferOptions, TransferProtocol, TransferQueue,
-    TransferRequest, TransferState,
+    ConflictPolicy, TransferBackend, TransferContext, TransferError, TransferId, TransferJob,
+    TransferOptions, TransferOutcome, TransferProtocol, TransferQueue, TransferRequest,
+    TransferState,
 };
 
 const SEED: &[u8] = b"seed file for the ftp interop test\n";
@@ -290,6 +293,55 @@ impl Workspace {
         self.run(request).await.1
     }
 
+    /// Queues `request` behind a job that holds the only slot, runs `prepare` with the waiting
+    /// job (its temporary file has a name by then) and lets it run.
+    async fn run_prepared(
+        &self,
+        request: TransferRequest,
+        prepare: impl AsyncFnOnce(&TransferJob),
+    ) -> TransferJob {
+        self.queue
+            .register_backend(TransferProtocol::Sftp, Arc::new(Hold));
+        self.queue.set_max_concurrent(NonZeroUsize::new(1));
+        let hold = TransferRequest::upload(TransferProtocol::Sftp, "hold", "hold");
+        let hold = self.queue.enqueue(hold).expect("enqueued");
+        let id = self.queue.enqueue(request).expect("enqueued");
+        prepare(&self.queue.job(id).expect("job")).await;
+        self.queue.cancel(hold);
+        bounded(self.queue.wait(id)).await.expect("job")
+    }
+
+    /// Resumes a download of `name` whose temporary file already holds `part`.
+    async fn resume_download(&self, name: &str, target: &Path, part: &[u8]) -> TransferJob {
+        let request = TransferRequest::download(TransferProtocol::Ftp, self.remote(name), target)
+            .with_options(TransferOptions::default().with_conflict(ConflictPolicy::Resume));
+        self.run_prepared(request, async |job| {
+            std::fs::write(job.local_part(), part).expect("part file");
+        })
+        .await
+    }
+
+    /// Resumes an upload to `name` whose temporary file on the server already holds `part`.
+    async fn resume_upload(&self, source: &Path, name: &str, part: &[u8]) -> TransferJob {
+        let request = TransferRequest::upload(TransferProtocol::Ftp, source, self.remote(name))
+            .with_options(TransferOptions::default().with_conflict(ConflictPolicy::Resume));
+        self.run_prepared(request, async |job| {
+            let path = job.remote_part();
+            let mut writer = bounded(self.fs.open_write(&path, WriteMode::CreateNew))
+                .await
+                .expect("open");
+            writer.write_all(part).await.expect("write");
+            writer.shutdown().await.expect("close");
+            drop(writer);
+            let kept = bounded(self.fs.stat(&path))
+                .await
+                .expect("stat")
+                .expect("kept");
+            assert_eq!(kept.size, Some(part.len() as u64));
+        })
+        .await
+    }
+
     /// Uploads `data` as `name` and returns the job.
     async fn put(&self, name: &str, data: &[u8]) -> TransferJob {
         let source = self.local(&format!("source-{name}"));
@@ -314,10 +366,20 @@ impl Workspace {
     }
 }
 
-fn part_of(path: &Path) -> PathBuf {
-    let mut name = path.file_name().expect("name").to_os_string();
-    name.push(".transitus-part");
-    path.with_file_name(name)
+/// Keeps its job running until it is cancelled.
+struct Hold;
+
+impl TransferBackend for Hold {
+    fn run(
+        &self,
+        _: TransferJob,
+        ctx: TransferContext,
+    ) -> BoxFuture<'_, Result<TransferOutcome, TransferError>> {
+        Box::pin(async move {
+            ctx.cancel.cancelled().await;
+            Err(TransferError::Cancelled)
+        })
+    }
 }
 
 #[tokio::test]
@@ -433,9 +495,8 @@ async fn ftp_e2e_resumes_an_interrupted_download() {
 
     // A download cut after 200000 bytes leaves exactly this temporary file behind.
     let destination = work.local("big.bin");
-    std::fs::write(part_of(&destination), &data[..200_000]).expect("part file");
     let job = work
-        .download("big.bin", &destination, ConflictPolicy::Resume)
+        .resume_download("big.bin", &destination, &data[..200_000])
         .await;
     assert_eq!(job.state, TransferState::Completed, "{job:?}");
     assert_eq!(
@@ -447,13 +508,12 @@ async fn ftp_e2e_resumes_an_interrupted_download() {
         sha256(&std::fs::read(&destination).expect("downloaded")),
         sha256(&data)
     );
-    assert!(!part_of(&destination).exists());
+    assert!(!job.local_part().exists());
 
     // A partial file that does not match the server's content is replaced, not trusted.
     let other = work.local("other.bin");
-    std::fs::write(part_of(&other), noise(150_000, 99)).expect("part file");
     let job = work
-        .download("big.bin", &other, ConflictPolicy::Resume)
+        .resume_download("big.bin", &other, &noise(150_000, 99))
         .await;
     assert_eq!(job.state, TransferState::Completed, "{job:?}");
     assert!(job.note.is_some(), "restart is reported: {job:?}");
@@ -474,27 +534,9 @@ async fn ftp_e2e_resumes_an_interrupted_upload() {
     std::fs::write(&source, &data).expect("write");
 
     // An upload cut after 200000 bytes leaves exactly this temporary file on the server.
-    let part = work.remote("up.bin.transitus-part");
-    let mut writer = bounded(
-        work.fs
-            .open_write(&part, transitus_ssh::sftp::WriteMode::Truncate),
-    )
-    .await
-    .expect("open");
-    tokio::io::AsyncWriteExt::write_all(&mut writer, &data[..200_000])
-        .await
-        .expect("write");
-    tokio::io::AsyncWriteExt::shutdown(&mut writer)
-        .await
-        .expect("close");
-    drop(writer);
-    let kept = bounded(work.fs.stat(&part))
-        .await
-        .expect("stat")
-        .expect("kept");
-    assert_eq!(kept.size, Some(200_000));
-
-    let job = work.upload(&source, "up.bin", ConflictPolicy::Resume).await;
+    let job = work
+        .resume_upload(&source, "up.bin", &data[..200_000])
+        .await;
     assert_eq!(job.state, TransferState::Completed, "{job:?}");
     assert_eq!(
         job.note, None,
@@ -502,25 +544,12 @@ async fn ftp_e2e_resumes_an_interrupted_upload() {
     );
     assert_eq!(job.bytes_done, data.len() as u64);
     assert_eq!(sha256(&work.get("up.bin").await), sha256(&data));
-    assert_eq!(bounded(work.fs.stat(&part)).await.expect("stat"), None);
+    let part = bounded(work.fs.stat(&job.remote_part())).await;
+    assert_eq!(part.expect("stat"), None);
 
     // A partial file with other content is replaced, not trusted.
-    let part = work.remote("other.bin.transitus-part");
-    let mut writer = bounded(
-        work.fs
-            .open_write(&part, transitus_ssh::sftp::WriteMode::Truncate),
-    )
-    .await
-    .expect("open");
-    tokio::io::AsyncWriteExt::write_all(&mut writer, &noise(150_000, 98))
-        .await
-        .expect("write");
-    tokio::io::AsyncWriteExt::shutdown(&mut writer)
-        .await
-        .expect("close");
-    drop(writer);
     let job = work
-        .upload(&source, "other.bin", ConflictPolicy::Resume)
+        .resume_upload(&source, "other.bin", &noise(150_000, 98))
         .await;
     assert_eq!(job.state, TransferState::Completed, "{job:?}");
     assert!(job.note.is_some(), "restart is reported: {job:?}");

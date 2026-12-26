@@ -23,7 +23,9 @@
 //! `Cancelling` and trips the job's [`CancelToken`]; the backend stops at its next chunk,
 //! removes its temporary file and returns [`TransferError::Cancelled`]. A failed job keeps that
 //! file only when it asked to ([`TransferOptions::keep_partial_on_failure`]) or runs under
-//! [`ConflictPolicy::Resume`]. A backend never reports
+//! [`ConflictPolicy::Resume`]. Each job has a temporary file of its own
+//! ([`TransferJob::local_part`], [`TransferJob::remote_part`]), the same one after a retry. Jobs
+//! that write the same destination run one after the other. A backend never reports
 //! `Completed` for data it did not fully write and put in place: [`TransferState::Completed`]
 //! means the destination holds the whole file.
 //!
@@ -37,7 +39,7 @@
 
 pub mod paths;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -53,6 +55,9 @@ pub use paths::PathError;
 
 /// How many transfers run at once unless [`TransferQueue::set_max_concurrent`] says otherwise.
 pub const DEFAULT_MAX_CONCURRENT: NonZeroUsize = NonZeroUsize::new(5).unwrap();
+
+/// The note of a queued job whose destination another job is writing.
+const WAITING_NOTE: &str = "Waiting for another transfer to this file";
 
 /// The wire protocol a job uses; selects the backend that runs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -229,11 +234,23 @@ pub struct TransferJob {
     /// once the backend has looked at the source.
     pub bytes_total: Option<u64>,
     pub options: TransferOptions,
-    /// An informational note from the backend, such as a resume that started over.
+    /// An informational note, such as a resume that started over or what a queued job waits for.
     pub note: Option<String>,
+    /// Part of the name of this job's temporary file, so no other job writes the same one.
+    pub part_tag: String,
 }
 
 impl TransferJob {
+    /// The temporary file a download writes before it takes the destination's name.
+    pub fn local_part(&self) -> PathBuf {
+        paths::part_path(&self.local_path, &self.part_tag)
+    }
+
+    /// The temporary file an upload writes before it takes the destination's name.
+    pub fn remote_part(&self) -> String {
+        paths::remote_part_path(&self.remote_path, &self.part_tag)
+    }
+
     /// Moves to `next` if the state machine allows it.
     pub fn transition(&mut self, next: TransferState) -> Result<(), InvalidTransition> {
         if !self.state.can_become(&next) {
@@ -479,6 +496,41 @@ pub trait DestinationProbe: Send + Sync {
 struct Entry {
     job: TransferJob,
     cancel: CancelToken,
+    destination: Destination,
+}
+
+/// The file a job writes, for comparing jobs.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Destination {
+    Local(String),
+    Remote(String),
+}
+
+impl Destination {
+    fn of(request: &TransferRequest) -> Self {
+        match request.direction {
+            TransferDirection::Upload => Self::Remote(request.remote_path.clone()),
+            TransferDirection::Download => {
+                let path = request.local_path.to_string_lossy();
+                // Two spellings are one file on the usual file systems of these platforms.
+                Self::Local(if cfg!(any(windows, target_os = "macos")) {
+                    path.to_lowercase()
+                } else {
+                    path.into_owned()
+                })
+            }
+        }
+    }
+}
+
+/// Eight hex digits that keep the temporary files of two jobs apart, also those of two queues.
+fn new_part_tag(id: TransferId) -> String {
+    let mut bytes = [0u8; 4];
+    if let Err(err) = getrandom::fill(&mut bytes) {
+        tracing::warn!(%err, "no random numbers; temporary file names are only unique in this queue");
+        return format!("{:08x}", id.0);
+    }
+    format!("{:08x}", u32::from_be_bytes(bytes))
 }
 
 struct State {
@@ -520,9 +572,11 @@ impl Shared {
         self.bump();
     }
 
-    /// Starts queued jobs while there is room.
+    /// Starts queued jobs while there is room. A job whose destination another job is writing
+    /// stays queued, with a note that says so.
     fn schedule(self: &Arc<Self>) {
         let mut launches = Vec::new();
+        let mut noted = false;
         {
             let mut guard = self.lock();
             let State {
@@ -531,14 +585,30 @@ impl Shared {
                 max_concurrent,
                 ..
             } = &mut *guard;
+            let mut writing: HashSet<Destination> = jobs
+                .iter()
+                .filter(|e| e.job.state.is_active())
+                .map(|e| e.destination.clone())
+                .collect();
             let running = jobs.iter().filter(|e| e.job.state.is_active()).count();
             let mut free =
                 max_concurrent.map_or(usize::MAX, |cap| cap.get().saturating_sub(running));
             for entry in jobs.iter_mut() {
-                if free == 0 {
-                    break;
+                // With no room left only a note that no longer holds is looked at.
+                if entry.job.state != TransferState::Queued
+                    || (free == 0 && entry.job.note.is_none())
+                {
+                    continue;
                 }
-                if entry.job.state != TransferState::Queued {
+                let note = writing
+                    .contains(&entry.destination)
+                    .then(|| WAITING_NOTE.to_owned());
+                let waits = note.is_some();
+                if entry.job.note != note {
+                    entry.job.note = note;
+                    noted = true;
+                }
+                if waits || free == 0 {
                     continue;
                 }
                 let Some(backend) = backends.get(&entry.job.protocol) else {
@@ -546,14 +616,14 @@ impl Shared {
                 };
                 if entry.job.transition(TransferState::Running).is_ok() {
                     launches.push((entry.job.clone(), backend.clone(), entry.cancel.clone()));
+                    writing.insert(entry.destination.clone());
                     free -= 1;
                 }
             }
         }
-        if launches.is_empty() {
-            return;
+        if noted || !launches.is_empty() {
+            self.bump();
         }
-        self.bump();
         for (job, backend, cancel) in launches {
             self.launch(job, backend, cancel);
         }
@@ -693,6 +763,7 @@ impl TransferQueue {
             let id = TransferId(state.next_id);
             state.next_id += 1;
             state.jobs.push(Entry {
+                destination: Destination::of(&request),
                 job: TransferJob {
                     id,
                     direction: request.direction,
@@ -704,6 +775,7 @@ impl TransferQueue {
                     bytes_total: request.bytes_total,
                     options: request.options,
                     note: None,
+                    part_tag: new_part_tag(id),
                 },
                 cancel: CancelToken::new(),
             });
@@ -723,7 +795,10 @@ impl TransferQueue {
                 return false;
             };
             match entry.job.state {
-                TransferState::Queued => entry.job.transition(TransferState::Cancelled).is_ok(),
+                TransferState::Queued => {
+                    entry.job.note = None;
+                    entry.job.transition(TransferState::Cancelled).is_ok()
+                }
                 TransferState::Running => {
                     entry.cancel.cancel();
                     entry.job.transition(TransferState::Cancelling).is_ok()

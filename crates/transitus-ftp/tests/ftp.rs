@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -123,12 +123,6 @@ fn read(path: &Path) -> Vec<u8> {
     std::fs::read(path).expect("local file")
 }
 
-fn part_of(path: &Path) -> PathBuf {
-    let mut name = path.file_name().expect("name").to_os_string();
-    name.push(".transitus-part");
-    path.with_file_name(name)
-}
-
 async fn run(
     queue: &TransferQueue,
     request: TransferRequest,
@@ -179,7 +173,15 @@ async fn exercise_everything(options: Options) {
     let upload = TransferRequest::upload(TransferProtocol::Ftp, &source, "/srv/up.bin");
     assert_eq!(run(&queue, upload).await.1, TransferState::Completed);
     assert_eq!(server.fs.contents("/srv/up.bin"), Some(data.clone()));
-    assert!(!server.fs.exists("/srv/up.bin.transitus-part"));
+    assert!(
+        !server
+            .fs
+            .paths()
+            .iter()
+            .any(|p| p.contains("transitus-part")),
+        "{:?}",
+        server.fs.paths()
+    );
 
     let target = local.path().join("down.bin");
     let download = TransferRequest::download(TransferProtocol::Ftp, "/srv/up.bin", &target);
@@ -351,14 +353,15 @@ async fn download_resumes(options: Options) {
         "{state:?}"
     );
     assert!(!target.exists());
-    assert_eq!(read(&part_of(&target)).len(), 100_000);
-    assert!(queue.job(id).expect("job").resumable());
+    let failed = queue.job(id).expect("job");
+    assert_eq!(read(&failed.local_part()).len(), 100_000);
+    assert!(failed.resumable());
 
     assert!(queue.retry_with(id, ConflictPolicy::Resume));
     let job = bounded(queue.wait(id)).await.expect("job");
     assert_eq!(job.state, TransferState::Completed);
     assert_eq!(read(&target), data);
-    assert!(!part_of(&target).exists());
+    assert!(!failed.local_part().exists());
     assert!(
         server.log().iter().any(|line| line == "REST 100000"),
         "{:?}",
@@ -393,11 +396,9 @@ async fn an_upload_resumes_after_a_dropped_data_connection() {
     let (id, state) = run(&queue, request).await;
     assert!(matches!(state, TransferState::Failed(_)), "{state:?}");
     assert!(!server.fs.exists("/srv/up.bin"));
+    let part = queue.job(id).expect("job").remote_part();
     assert_eq!(
-        server
-            .fs
-            .contents("/srv/up.bin.transitus-part")
-            .map(|kept| kept.len()),
+        server.fs.contents(&part).map(|kept| kept.len()),
         Some(100_000)
     );
 
@@ -405,8 +406,32 @@ async fn an_upload_resumes_after_a_dropped_data_connection() {
     let job = bounded(queue.wait(id)).await.expect("job");
     assert_eq!(job.state, TransferState::Completed);
     assert_eq!(server.fs.contents("/srv/up.bin"), Some(data));
-    assert!(!server.fs.exists("/srv/up.bin.transitus-part"));
+    assert!(!server.fs.exists(&part));
     assert_eq!(server.count("APPE"), 1, "{:?}", server.log());
+}
+
+/// A server says the same `550` for a missing file as for one it will not delete, so an upload
+/// must not ask to remove a temporary file that is not there.
+#[tokio::test]
+async fn a_new_ftp_upload_succeeds_when_the_server_refuses_to_delete_a_missing_file() {
+    let (server, fs) = start(&Options::plain()).await;
+    let refused = bounded(fs.remove_file("/srv/missing")).await;
+    assert!(
+        matches!(refused, Err(SftpError::Protocol(_))),
+        "a general error: {refused:?}"
+    );
+    let local = tempfile::tempdir().expect("temp dir");
+    let source = local.path().join("up.bin");
+    std::fs::write(&source, b"fresh").expect("write");
+    let queue = TransferQueue::current();
+    fs.register_transfers(&queue);
+
+    let upload = TransferRequest::upload(TransferProtocol::Ftp, &source, "/srv/up.bin");
+    let (_, state) = run(&queue, upload).await;
+
+    assert_eq!(state, TransferState::Completed);
+    assert_eq!(server.fs.contents("/srv/up.bin"), Some(b"fresh".to_vec()));
+    assert_eq!(server.count("DELE"), 1, "{:?}", server.log());
 }
 
 #[tokio::test]

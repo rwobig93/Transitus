@@ -173,7 +173,8 @@ struct Receiver<'a> {
     done: u64,
     /// Set when the job ends early without an error (a skipped single file).
     early: Option<TransferOutcome>,
-    /// A finished single file `(temporary, final)`, renamed once the exchange ended cleanly.
+    /// The received file `(temporary, final)` that is not in place yet. A single file waits here
+    /// until the exchange ended cleanly.
     commit: Option<(PathBuf, PathBuf)>,
     /// Whether EOF was already sent on the remote's stdin.
     hung_up: bool,
@@ -274,10 +275,9 @@ impl<'a> Receiver<'a> {
         self.finish_exit().await?;
         // A single file goes under its real name only now that the whole exchange (including
         // the remote's exit status) was clean.
-        if let Some((part, dest)) = self.commit.take() {
-            tokio::fs::rename(&part, &dest)
-                .await
-                .map_err(|err| TransferError::local("cannot move the finished file", &err))?;
+        if let Some((part, dest)) = &self.commit {
+            put_in_place(part, dest).await?;
+            self.commit = None;
         }
         Ok(self.warnings.outcome())
     }
@@ -514,7 +514,7 @@ impl<'a> Receiver<'a> {
                 .await
                 .map_err(|err| TransferError::local("cannot create the local folder", &err))?;
         }
-        let part = paths::part_path(&dest);
+        let part = paths::part_path(&dest, &self.job.part_tag);
         let folder = part
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -559,24 +559,21 @@ impl<'a> Receiver<'a> {
         let Some(active) = self.file.take() else {
             return Ok(());
         };
-        let Some(mut part) = active.write else {
+        let Some(PartFile { part, mut file }) = active.write else {
             return Ok(());
         };
-        part.file.flush().await.map_err(|err| write_error(&err))?;
-        part.file
-            .sync_all()
-            .await
-            .map_err(|err| write_error(&err))?;
-        drop(part.file);
-        apply_times(&part.part, active.times, false).await;
-        if self.frames.is_empty() {
-            // The single requested file: put in place after the exchange ended cleanly.
-            self.commit = Some((part.part, active.dest));
-            return Ok(());
+        // Known to `cleanup` until it is in place, so a failure on the way removes it.
+        self.commit = Some((part.clone(), active.dest.clone()));
+        file.flush().await.map_err(|err| write_error(&err))?;
+        file.sync_all().await.map_err(|err| write_error(&err))?;
+        drop(file);
+        apply_times(&part, active.times, false).await;
+        // The single requested file is put in place after the exchange ended cleanly.
+        if !self.frames.is_empty() {
+            put_in_place(&part, &active.dest).await?;
+            self.commit = None;
         }
-        tokio::fs::rename(&part.part, &active.dest)
-            .await
-            .map_err(|err| TransferError::local("cannot move the finished file", &err))
+        Ok(())
     }
 
     /// Removes the temporary file of an unfinished download after a failure.
@@ -597,6 +594,13 @@ impl<'a> Receiver<'a> {
         // Dropping the pipe closes our end; say so explicitly so the remote scp stops now.
         self.close().await;
     }
+}
+
+/// Gives the finished temporary file its real name.
+async fn put_in_place(part: &Path, dest: &Path) -> Result<(), TransferError> {
+    tokio::fs::rename(part, dest)
+        .await
+        .map_err(|err| TransferError::local("cannot move the finished file", &err))
 }
 
 /// Sets the modification time from a `T` record. Best effort: a time that does not fit the
@@ -640,3 +644,6 @@ fn open_directory(path: &Path) -> io::Result<std::fs::File> {
 fn open_directory(path: &Path) -> io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
+
+#[cfg(test)]
+mod tests;

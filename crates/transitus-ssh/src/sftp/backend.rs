@@ -1,6 +1,7 @@
 //! The SFTP transfer backend: runs one file per job through a [`RemoteFs`].
 //!
-//! Every transfer writes to a temporary sibling (`name.transitus-part`) and renames it over the
+//! Every transfer writes to a temporary sibling of its own (`name.<tag>.transitus-part`, see
+//! [`TransferJob::part_tag`]) and renames it over the
 //! destination only after the last byte is written, flushed and its length checked. So under
 //! its real name the destination is either untouched or complete: a cancelled, failed or
 //! interrupted transfer leaves at most the temporary file (removed, except under
@@ -163,7 +164,7 @@ impl FsTransferBackend {
                 .map_err(|err| TransferError::local("cannot create the local folder", &err))?;
         }
 
-        let part = paths::part_path(dest);
+        let part = job.local_part();
         let result = self.download_into(job, ctx, &part, total).await;
         let result = match result {
             Ok(()) => tokio::fs::rename(&part, dest)
@@ -342,7 +343,7 @@ impl FsTransferBackend {
             }
         }
 
-        let part = paths::remote_part_path(dest);
+        let part = job.remote_part();
         let result = self
             .upload_into(job, ctx, &part, total, existing.is_some())
             .await;
@@ -390,7 +391,12 @@ impl FsTransferBackend {
         let mode = if offset > 0 {
             WriteMode::At(offset)
         } else {
-            WriteMode::Truncate
+            // Looked for first: an FTP server answers the removal of a missing file with the
+            // same general error as a refused one.
+            if self.fs.stat(part).await?.is_some() {
+                self.fs.remove_file(part).await?;
+            }
+            WriteMode::CreateNew
         };
         ctx.progress.set_done(offset);
 

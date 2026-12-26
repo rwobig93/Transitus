@@ -130,7 +130,7 @@ async fn an_upload_and_a_download_round_trip_with_matching_checksums_and_monoton
         ["/srv", "/srv/roundtrip.bin"],
         "no temporary file is left on the server"
     );
-    assert!(!f.local("copy.bin.transitus-part").exists());
+    assert!(!down.local_part().exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -326,7 +326,7 @@ async fn cancelling_a_queued_transfer_never_starts_it() {
 
     assert_eq!(first.state, TransferState::Completed);
     assert_eq!(second.state, TransferState::Cancelled);
-    assert!(!f.files.exists("/srv/b.bin") && !f.files.exists("/srv/b.bin.transitus-part"));
+    assert!(!f.files.paths().iter().any(|p| p.starts_with("/srv/b.bin")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -351,7 +351,7 @@ async fn cancelling_a_running_upload_leaves_no_partial_file_and_keeps_the_old_on
     .await;
     assert_eq!(f.queue.job(id).unwrap().state, TransferState::Running);
     assert!(
-        f.files.exists("/srv/big.bin.transitus-part"),
+        f.files.exists(&f.queue.job(id).unwrap().remote_part()),
         "written under a temporary name"
     );
 
@@ -392,7 +392,7 @@ async fn cancelling_a_running_download_leaves_no_file_under_any_name() {
 
     assert_eq!(job.state, TransferState::Cancelled);
     assert!(!f.local("big.bin").exists());
-    assert!(!f.local("big.bin.transitus-part").exists());
+    assert!(!job.local_part().exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

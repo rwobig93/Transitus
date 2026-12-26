@@ -244,7 +244,6 @@ async fn a_multi_megabyte_file_round_trips_with_matching_checksums_and_monotonic
         sha256(&std::fs::read(f.local("dl/copy.bin")).unwrap()),
         sha256(&data)
     );
-    assert!(!f.local("dl/copy.bin.transitus-part").exists());
     assert_eq!(
         std::fs::read_dir(f.local("dl")).unwrap().count(),
         1,
@@ -577,8 +576,7 @@ async fn a_file_larger_than_the_free_space_is_refused_before_anything_is_written
     let reason = failed_reason(&job);
     assert!(reason.contains("not enough space on"), "{reason}");
     assert!(reason.contains("needs 4.9 KiB, 1000 B free"), "{reason}");
-    assert!(!f.local("dl/big.bin").exists());
-    assert!(!f.local("dl/big.bin.transitus-part").exists());
+    assert_eq!(names_in(&f.local("dl")), [""; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -816,7 +814,7 @@ async fn download_conflicts_follow_the_policy() {
         .await;
     assert_eq!(replaced.state, TransferState::Completed);
     assert_eq!(std::fs::read(f.local("dl/r.txt")).unwrap(), b"REMOTE");
-    assert!(!f.local("dl/r.txt.transitus-part").exists());
+    assert_eq!(names_in(&f.local("dl")), ["r.txt"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

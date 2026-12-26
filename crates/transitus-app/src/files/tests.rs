@@ -493,7 +493,7 @@ async fn a_lost_connection_fails_the_transfer_and_resume_after_reconnect_continu
         first.len()
     );
     assert!(!rig.local.path().join("data.bin").exists());
-    let part = transitus_ssh::transfer::paths::part_path(&rig.local.path().join("data.bin"));
+    let part = jobs(&rig)[0].local_part();
     assert_eq!(
         std::fs::metadata(&part).expect("the part is kept").len(),
         kept,
@@ -573,7 +573,7 @@ async fn closing_the_tab_cancels_its_transfers_removes_their_parts_and_closes_th
         }
     })
     .await;
-    let part = transitus_ssh::transfer::paths::part_path(&rig.local.path().join("data.bin"));
+    let part = rig.jobs(tab)[0].local_part();
     assert!(part.exists(), "the download writes its part");
     assert_eq!(server.connections(), 1);
 

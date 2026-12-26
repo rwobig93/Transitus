@@ -200,16 +200,26 @@ pub fn remote_parent(path: &str) -> Option<String> {
     }
 }
 
-/// The temporary sibling a transfer writes to before renaming it over `path`.
-pub fn part_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().map(ToOwned::to_owned).unwrap_or_default();
-    name.push(PART_SUFFIX);
-    path.with_file_name(name)
+/// `<name>.<tag>` and [`PART_SUFFIX`], with `name` cut so the whole stays within
+/// [`MAX_NAME_BYTES`].
+fn part_name(name: &str, tag: &str) -> String {
+    let room = MAX_NAME_BYTES.saturating_sub(1 + tag.len() + PART_SUFFIX.len());
+    format!(
+        "{}.{tag}{PART_SUFFIX}",
+        &name[..name.floor_char_boundary(room)]
+    )
+}
+
+/// The temporary sibling the transfer with this `tag` writes to before renaming it over `path`.
+pub fn part_path(path: &Path, tag: &str) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(part_name(&name, tag))
 }
 
 /// [`part_path`] for a remote path.
-pub fn remote_part_path(path: &str) -> String {
-    format!("{path}{PART_SUFFIX}")
+pub fn remote_part_path(path: &str, tag: &str) -> String {
+    let (dir, name) = path.split_at(path.rfind('/').map_or(0, |slash| slash + 1));
+    format!("{dir}{}", part_name(name, tag))
 }
 
 /// Refuses a local transfer target that is not a plain path to a file: a `..` component (however
@@ -457,15 +467,38 @@ mod tests {
         assert_eq!(remote_parent("/a"), Some("/".to_owned()));
         assert_eq!(remote_parent("/"), None);
         assert_eq!(remote_parent("a"), None);
-        assert_eq!(remote_part_path("/a/b"), "/a/b.transitus-part");
     }
 
     #[test]
-    fn part_paths_are_siblings() {
+    fn part_paths_are_siblings_with_the_tag_in_the_name() {
         assert_eq!(
-            part_path(Path::new("dl/file.bin")),
-            PathBuf::from("dl/file.bin.transitus-part")
+            part_path(Path::new("dl/file.bin"), "0a1b2c3d"),
+            PathBuf::from("dl/file.bin.0a1b2c3d.transitus-part")
         );
+        assert_eq!(
+            remote_part_path("/a/b", "0a1b2c3d"),
+            "/a/b.0a1b2c3d.transitus-part"
+        );
+        assert_eq!(
+            remote_part_path("b", "0a1b2c3d"),
+            "b.0a1b2c3d.transitus-part"
+        );
+    }
+
+    #[test]
+    fn a_long_name_keeps_the_part_within_255_bytes() {
+        // Three bytes each, so the cut falls inside a character.
+        for name in ["n".repeat(MAX_NAME_BYTES), "\u{20ac}".repeat(85)] {
+            let local = part_path(&Path::new("dl").join(&name), "0a1b2c3d");
+            let part = local.file_name().unwrap().to_str().unwrap();
+            assert!(part.len() <= MAX_NAME_BYTES, "{}", part.len());
+            assert!(part.len() > MAX_NAME_BYTES - 3, "{}", part.len());
+            assert!(part.ends_with(".0a1b2c3d.transitus-part"), "{part}");
+            assert_eq!(
+                remote_part_path(&format!("/srv/{name}"), "0a1b2c3d"),
+                format!("/srv/{part}")
+            );
+        }
     }
 
     #[test]

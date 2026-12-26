@@ -23,7 +23,8 @@
 //! top-level name pinned to the requested one (CVE-2019-6111), `.`/empty/separator/control names
 //! refused (CVE-2018-20685), server text sanitized before display (CVE-2019-6109/6110). On top of
 //! that a downloaded name goes through [`crate::transfer::paths::sanitize_component`], every file
-//! is written to a `.transitus-part` sibling and renamed, links are never followed, and two names
+//! is written to a temporary sibling of its own ([`TransferJob::part_tag`]) and renamed, links
+//! are never followed, and two names
 //! that map to the same local file are refused. The remote path is quoted for the remote shell
 //! ([`wire::RemoteShell::quote`]): a path that needs quoting is only sent once the server's
 //! shell has answered a harmless probe like a POSIX shell, and refused otherwise (`cmd.exe`,
@@ -34,7 +35,8 @@
 //! - No resume: [`ConflictPolicy::Resume`] skips a destination that already has the right size
 //!   and otherwise starts over.
 //! - Uploads have no temporary file: the protocol has no rename, so a failed or cancelled upload
-//!   can leave a truncated file under the real name (the SFTP backend never does).
+//!   can leave a truncated file under the real name (the SFTP backend never does). One queue
+//!   writes a destination with one job at a time; uploads from two queues can interleave.
 //! - The protocol cannot ask whether a file exists, so [`ConflictPolicy::Fail`], `Skip` and
 //!   `Resume` on an upload first look with a short `scp -f` (an extra channel); a server that
 //!   cannot answer that makes the job fail with a hint to choose overwrite. For a directory

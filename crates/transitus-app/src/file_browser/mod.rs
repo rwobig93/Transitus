@@ -812,7 +812,7 @@ impl FileBrowser {
                 }
             };
             let _ = tokio::time::timeout(wait, stopped).await;
-            for effect in state::discard_parts_of(&queue, &queue.snapshot()) {
+            for effect in state::discard_parts_of(&queue.snapshot()) {
                 let _ = tokio::time::timeout(wait, filesystems.clone().run(effect)).await;
             }
         }

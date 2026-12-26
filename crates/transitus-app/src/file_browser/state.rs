@@ -7,10 +7,10 @@ use iced::Task;
 use iced::widget::{self, scrollable};
 use transitus_ssh::sftp::EntryKind;
 use transitus_ssh::sftp::mode;
-use transitus_ssh::transfer::paths::{display_safe, part_path, remote_part_path};
+use transitus_ssh::transfer::paths::display_safe;
 use transitus_ssh::transfer::{
     CancelToken, ConflictPolicy, TransferDirection, TransferId, TransferJob, TransferProtocol,
-    TransferQueue, TransferState,
+    TransferState,
 };
 
 use super::action::{ActionItem, Folder, TransferAction};
@@ -706,7 +706,7 @@ impl FileBrowser {
             Message::Remove(id) => {
                 let job = self.queue.job(id);
                 match job.filter(|_| self.queue.remove(id)) {
-                    Some(job) => self.discard_parts(&[job]),
+                    Some(job) => discard_parts_of(&[job]),
                     None => Vec::new(),
                 }
             }
@@ -718,7 +718,7 @@ impl FileBrowser {
                     .filter(|job| job.state.is_finished())
                     .collect();
                 self.queue.clear_finished();
-                self.discard_parts(&finished)
+                discard_parts_of(&finished)
             }
             Message::DismissNotice => {
                 self.notice = None;
@@ -1053,12 +1053,6 @@ impl FileBrowser {
         }
     }
 
-    /// Removes the temporary files that removed SFTP and FTP jobs left behind, unless a job still
-    /// waiting or running writes to the same one.
-    pub(super) fn discard_parts(&self, gone: &[TransferJob]) -> Vec<Effect> {
-        discard_parts_of(&self.queue, gone)
-    }
-
     /// Whether a job that finished changed something the pane shows.
     pub(super) fn touches(&self, job: &TransferJob) -> Option<Side> {
         match job.direction {
@@ -1251,14 +1245,8 @@ impl FileBrowser {
     }
 }
 
-/// The effect that removes the temporary files the `gone` SFTP and FTP jobs of `queue` left
-/// behind, unless a job of `queue` still waiting or running writes to the same one.
-pub(super) fn discard_parts_of(queue: &TransferQueue, gone: &[TransferJob]) -> Vec<Effect> {
-    let busy: Vec<_> = queue
-        .snapshot()
-        .into_iter()
-        .filter(|job| !job.state.is_finished())
-        .collect();
+/// The effect that removes the temporary files the `gone` SFTP and FTP jobs left behind.
+pub(super) fn discard_parts_of(gone: &[TransferJob]) -> Vec<Effect> {
     let (mut local, mut remote) = (Vec::new(), Vec::new());
     for job in gone.iter().filter(|job| {
         matches!(job.protocol, TransferProtocol::Sftp | TransferProtocol::Ftp)
@@ -1267,18 +1255,9 @@ pub(super) fn discard_parts_of(queue: &TransferQueue, gone: &[TransferJob]) -> V
                 TransferState::Failed(_) | TransferState::Cancelled
             )
     }) {
-        let shared = busy.iter().any(|other| {
-            other.protocol == job.protocol
-                && other.direction == job.direction
-                && other.local_path == job.local_path
-                && other.remote_path == job.remote_path
-        });
-        if shared {
-            continue;
-        }
         match job.direction {
-            TransferDirection::Download => local.push(part_path(&job.local_path)),
-            TransferDirection::Upload => remote.push(remote_part_path(&job.remote_path)),
+            TransferDirection::Download => local.push(job.local_part()),
+            TransferDirection::Upload => remote.push(job.remote_part()),
         }
     }
     if local.is_empty() && remote.is_empty() {

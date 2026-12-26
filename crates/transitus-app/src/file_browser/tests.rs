@@ -9,7 +9,6 @@ use iced::widget::container;
 use iced::{Point, Theme, mouse, widget};
 use transitus_ssh::BoxFuture;
 use transitus_ssh::sftp::{DeleteLimits, FileEntry, FsTransferBackend, MemoryFs};
-use transitus_ssh::transfer::paths::part_path;
 use transitus_ssh::transfer::{
     ConflictPolicy, TransferBackend, TransferContext, TransferDirection, TransferError,
     TransferJob, TransferOutcome, TransferRequest, TransferState,
@@ -2485,7 +2484,7 @@ async fn a_failed_sftp_job_offers_resume_only_when_bytes_moved_and_scp_only_rest
 
 /// A download and an upload that both fail at once (the source is missing, the target is a
 /// folder), each with a temporary file standing in for what a failed transfer keeps.
-async fn failed_jobs_with_parts(rig: &mut Rig) -> (TransferId, TransferId, PathBuf) {
+async fn failed_jobs_with_parts(rig: &mut Rig) -> (TransferId, PathBuf, String) {
     rig.fs.add_dir("/srv/up.bin");
     std::fs::write(rig.local_file("up.bin"), b"data").unwrap();
     let queue = rig.browser.queue().clone();
@@ -2510,29 +2509,30 @@ async fn failed_jobs_with_parts(rig: &mut Rig) -> (TransferId, TransferId, PathB
             TransferState::Failed(_)
         ));
     }
-    let part = part_path(&rig.local_file("big.bin"));
+    let part = queue.job(down).unwrap().local_part();
     std::fs::write(&part, b"half").unwrap();
-    rig.fs.add_file("/srv/up.bin.transitus-part", b"half");
-    (down, up, part)
+    let remote_part = queue.job(up).unwrap().remote_part();
+    rig.fs.add_file(&remote_part, b"half");
+    (down, part, remote_part)
 }
 
 #[tokio::test]
 async fn removing_failed_jobs_deletes_the_parts_they_kept() {
     let mut rig = Rig::new().await;
-    let (down, _, part) = failed_jobs_with_parts(&mut rig).await;
+    let (down, part, remote_part) = failed_jobs_with_parts(&mut rig).await;
 
     rig.send(Message::Remove(down)).await;
     assert!(!part.exists());
-    assert!(rig.fs.exists("/srv/up.bin.transitus-part"));
+    assert!(rig.fs.exists(&remote_part));
 
     rig.send(Message::ClearFinished).await;
-    assert!(!rig.fs.exists("/srv/up.bin.transitus-part"));
+    assert!(!rig.fs.exists(&remote_part));
 }
 
 #[tokio::test]
 async fn a_part_that_another_job_still_writes_is_not_deleted() {
     let mut rig = Rig::new().await;
-    let (down, _, part) = failed_jobs_with_parts(&mut rig).await;
+    let (down, part, _) = failed_jobs_with_parts(&mut rig).await;
     let queue = rig.browser.queue().clone();
     queue.register_backend(TransferProtocol::Sftp, Arc::new(Hold));
     let again = queue
@@ -2543,10 +2543,13 @@ async fn a_part_that_another_job_still_writes_is_not_deleted() {
         ))
         .unwrap();
     until_active(&queue, again).await;
+    let writing = queue.job(again).unwrap().local_part();
+    std::fs::write(&writing, b"more").unwrap();
 
-    assert!(rig.browser.step(Message::Remove(down)).is_empty());
+    rig.send(Message::Remove(down)).await;
 
-    assert!(part.exists());
+    assert!(writing.exists());
+    assert!(!part.exists(), "its own part is gone");
     queue.cancel_all();
 }
 

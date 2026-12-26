@@ -419,10 +419,11 @@ impl RemoteFs for MemoryFs {
                 return Err(SftpError::NotFound(path));
             }
             let position = match mode {
-                WriteMode::Truncate => 0,
+                WriteMode::Truncate | WriteMode::CreateNew => 0,
                 WriteMode::At(offset) => usize::try_from(offset).unwrap_or(usize::MAX),
             };
             match tree.nodes.get_mut(&path) {
+                Some(_) if mode == WriteMode::CreateNew => return Err(SftpError::Exists(path)),
                 Some(Node::File { data, .. }) => {
                     if mode == WriteMode::Truncate {
                         data.clear();

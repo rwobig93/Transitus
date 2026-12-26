@@ -425,7 +425,9 @@ impl FtpFs {
         mode: WriteMode,
     ) -> Result<crate::control::Stream, FtpError> {
         match mode {
-            WriteMode::Truncate | WriteMode::At(0) => client.open_data("STOR", Some(path), 0).await,
+            WriteMode::Truncate | WriteMode::CreateNew | WriteMode::At(0) => {
+                client.open_data("STOR", Some(path), 0).await
+            }
             WriteMode::At(offset) => {
                 if client.size(path).await? == Some(offset) {
                     client.open_data("APPE", Some(path), 0).await

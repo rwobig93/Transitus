@@ -250,7 +250,7 @@ Telnet, serial and local shell sessions open a terminal tab like SSH; file sessi
 
 ### Telnet
 
-Telnet sends everything, including passwords, unencrypted. A warning that cannot be dismissed stays in the warnings pill. Transitus negotiates echo, suppress-go-ahead, binary, window size and terminal type. The status bar shows whether the server echoes your input. Use Telnet only on trusted networks, or through a jump host
+Telnet sends everything, including passwords, unencrypted. A warning that cannot be dismissed stays in the warnings pill. Transitus negotiates echo, suppress-go-ahead, binary, window size and terminal type. The status bar shows whether the server echoes your input. Use Telnet only on trusted networks, or through a jump host. A one-time connect can answer the login prompt of the device with a credential, but only with a user name and password: Telnet has no sign-in with a key
 
 ### Serial
 

@@ -1,6 +1,7 @@
 //! The credential a Telnet connect signs in with: only one chosen for a one-time connect, never
 //! one a profile or a session sets. A saved credential is read from the vault, a typed one is
-//! taken as it was typed, and a key is refused, since Telnet signs in with a password.
+//! taken as it was typed, and a key is refused before anything is asked, since Telnet signs in
+//! with a password.
 //!
 //! Telnet sends the login as clear text. Unless the session's profile allows that
 //! (`allow_cleartext_credential`), each connect asks first and sends the credential only when
@@ -96,14 +97,13 @@ impl ChosenLogin {
 impl LoginSource for ChosenLogin {
     fn login(&self) -> LoginFuture<'_> {
         Box::pin(async move {
-            // A key is refused before anything is asked about sending it.
-            if matches!(self.chosen, EnteredCredential::KeyFile { .. }) {
-                return self.read().await;
-            }
+            // Read first: a credential Telnet cannot use is refused before anything is asked
+            // about sending it.
+            let login = self.read().await?;
             if !self.allowed().await {
                 return Err(strings::TELNET_SIGN_IN_DECLINED.to_owned());
             }
-            self.read().await
+            Ok(login)
         })
     }
 }

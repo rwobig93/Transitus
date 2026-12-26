@@ -434,8 +434,7 @@ pub const FTP_RETRY_TITLE: &str = "FTP password";
 pub const TELNET_CLEARTEXT_TITLE: &str = "Send the sign-in in cleartext?";
 pub const TELNET_CLEARTEXT_CONFIRM: &str = "Telnet is not encrypted: the user name and password would cross the network readable by anyone on the path. The profile of this session does not allow that, so this connect only goes on with your confirmation. Nothing is saved or changed.";
 pub const TELNET_SIGN_IN_DECLINED: &str = "the sign-in was not sent in cleartext";
-pub const TELNET_CREDENTIAL_NOT_PASSWORD: &str =
-    "the chosen credential is not a password, which Telnet signs in with";
+pub const TELNET_CREDENTIAL_NOT_PASSWORD: &str = "Telnet can only send a user name and password, so it cannot use a key. Choose a password credential";
 pub const TELNET_CREDENTIAL_UNREADABLE: &str =
     "the saved credential could not be read; unlock the vault and try again";
 pub const FTP_USERNAME_FIELD: &str = "User name";

@@ -195,11 +195,35 @@ async fn a_key_is_refused_without_asking_and_a_saved_key_is_not_a_password() {
         .expect("vault")
         .put_entry(&key)
         .expect("credential");
-    let saved = source(EnteredCredential::Saved(key.id), slot, prompter, true);
+    let saved = source(
+        EnteredCredential::Saved(key.id),
+        slot,
+        prompter.clone(),
+        false,
+    );
     assert_eq!(
         saved.login().await.err().as_deref(),
         Some(strings::TELNET_CREDENTIAL_NOT_PASSWORD)
     );
+    assert!(prompter.asked().is_empty(), "a saved key asks nothing too");
+}
+
+#[tokio::test]
+async fn a_saved_password_still_asks_before_it_is_sent() {
+    let (login, slot) = unlocked(Some("bob"));
+    let prompter = Answering::new(decline);
+    let source = source(
+        EnteredCredential::Saved(login.id),
+        slot,
+        prompter.clone(),
+        false,
+    );
+
+    assert_eq!(
+        source.login().await.err().as_deref(),
+        Some(strings::TELNET_SIGN_IN_DECLINED)
+    );
+    assert_eq!(prompter.asked().len(), 1);
 }
 
 #[tokio::test]

@@ -74,6 +74,7 @@ impl ReleaseGuardCommand {
         &[
             "build",
             "--release",
+            "--locked",
             Self::DENY_WARNINGS,
             "-p",
             "transitus-app",
@@ -83,6 +84,7 @@ impl ReleaseGuardCommand {
         &[
             "test",
             "--release",
+            "--locked",
             Self::DENY_WARNINGS,
             "-p",
             "transitus-app",
@@ -175,6 +177,7 @@ mod tests {
             [
                 "build",
                 "--release",
+                "--locked",
                 ReleaseGuardCommand::DENY_WARNINGS,
                 "-p",
                 "transitus-app",
@@ -187,6 +190,7 @@ mod tests {
             [
                 "test",
                 "--release",
+                "--locked",
                 ReleaseGuardCommand::DENY_WARNINGS,
                 "-p",
                 "transitus-app",

@@ -120,6 +120,7 @@ impl ThirdPartyNoticesCommand {
                 "about",
                 "generate",
                 "--workspace",
+                "--locked",
                 "--format",
                 "json",
                 "-c",

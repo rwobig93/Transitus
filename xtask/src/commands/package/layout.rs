@@ -83,6 +83,7 @@ impl PackageLayout {
             .args([
                 "build",
                 "--release",
+                "--locked",
                 "-p",
                 "transitus-app",
                 "-p",
@@ -251,6 +252,7 @@ mod tests {
             [
                 "build",
                 "--release",
+                "--locked",
                 "-p",
                 "transitus-app",
                 "-p",
@@ -276,6 +278,7 @@ mod tests {
             [
                 "build",
                 "--release",
+                "--locked",
                 "-p",
                 "transitus-app",
                 "-p",

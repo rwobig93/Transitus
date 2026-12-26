@@ -19,7 +19,8 @@
 # uploading or creating anything.
 #
 # Fails closed before any upload if an asset does not match SHA256SUMS, the manifest
-# signature does not verify against the committed public key, the signed notes differ from
+# signature does not verify against the committed public key, SHA256SUMS and the manifest list
+# different assets, the signed notes differ from
 # release-notes.txt and release-notes.app.md, or release-notes.md is missing or empty. The
 # update client shows only the signed notes (plain notes cut to 16 KiB in the manifest must be a
 # prefix of the file); release-notes.md is the GitLab release description for people reading
@@ -62,7 +63,9 @@ app_notes="${release_dir}/release-notes.app.md"
 # Integrity gates (scripts/release/lib.sh): assets, manifest signature, version, release notes.
 release_verify_inputs "$version" "$dist_dir" "$sums" "$manifest" "$notes" "$public_key" "$app_notes"
 
-mapfile -t uploads < <(release_upload_list "$dist_dir" "$sums" "$manifest")
+# Assigned first: a failure inside a process substitution would not stop the script.
+upload_list="$(release_upload_list "$dist_dir" "$sums" "$manifest")"
+mapfile -t uploads <<<"$upload_list"
 
 registry="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/${package_name}/${version}"
 

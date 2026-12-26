@@ -42,7 +42,12 @@ class Release:
             (dist / name).write_bytes(name.encode())
             sums += f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n"
 
-        manifest = {"schema_version": 1, "version": VERSION, "assets": []}
+        assets = [dict(zip(("sha256", "name"), line.split())) for line in sums.splitlines()]
+        manifest = {
+            "schema_version": 1,
+            "version": VERSION,
+            "assets": [{"name": a["name"], "sha256": a["sha256"]} for a in assets],
+        }
         if signed_app is not None:
             manifest["release_notes_markdown"] = signed_app.strip()
         manifest["release_notes"] = (plain if signed_plain is None else signed_plain).strip()
@@ -79,10 +84,10 @@ class Release:
             check=False,
         )
 
-    def verify(self, **env):
+    def verify(self, version=VERSION, **env):
         script = (
             f'set -euo pipefail; source "{(RELEASE / "lib.sh").as_posix()}"; '
-            f"release_verify_inputs {VERSION} target/package/dist target/release/SHA256SUMS "
+            f"release_verify_inputs {version} target/package/dist target/release/SHA256SUMS "
             "target/release/release-manifest.json target/release/release-notes.txt unused.pub "
             "target/release/release-notes.app.md"
         )

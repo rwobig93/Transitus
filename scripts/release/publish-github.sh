@@ -72,7 +72,9 @@ app_notes="${release_dir}/release-notes.app.md"
 # Integrity gates (scripts/release/lib.sh): assets, manifest signature, version, release notes.
 release_verify_inputs "$version" "$dist_dir" "$sums" "$manifest" "$notes" "$public_key" "$app_notes"
 
-mapfile -t uploads < <(release_upload_list "$dist_dir" "$sums" "$manifest")
+# Assigned first: a failure inside a process substitution would not stop the script.
+upload_list="$(release_upload_list "$dist_dir" "$sums" "$manifest")"
+mapfile -t uploads <<<"$upload_list"
 release_name="Transitus ${CI_COMMIT_TAG}"
 
 release_require_cmd "${TRANSITUS_PYTHON:-python3}"

@@ -56,7 +56,8 @@ release_json_escape() {
 # Integrity gates shared by every publish script. Usage:
 #   release_verify_inputs <version> <dist_dir> <sums> <manifest> <notes> <public_key> <app_notes>
 # Every asset in dist_dir matches the canonical SHA256SUMS, the manifest carries a valid
-# signature from the committed release key and is for <version>, and the signed
+# signature from the committed release key and is for <version>, SHA256SUMS and the manifest list
+# the same files and hashes, and the signed
 # `release_notes` (the manifest's last line, as xtask writes it) are notes exactly, or its
 # first 16 KiB followed by a `...` line. <notes> is the plain file. The signed
 # `release_notes_markdown` line must equal <app_notes> exactly, as it is never cut after
@@ -66,7 +67,7 @@ release_json_escape() {
 # fail here: compare, do not guess.
 release_verify_inputs() {
     local version="$1" dist_dir="$2" sums="$3" manifest="$4" notes="$5" public_key="$6" app_notes="$7"
-    local f signed_notes published_notes cut_notes signed_app_notes
+    local f manifest_assets signed_notes published_notes cut_notes signed_app_notes
     for f in "$sums" "$manifest" "${manifest}.minisig" "$notes"; do
         [ -s "$f" ] || release_fail "missing or empty input '${f}'"
     done
@@ -79,6 +80,13 @@ release_verify_inputs() {
         release_fail "${manifest}.minisig does not verify against ${public_key}"
     grep -q "\"version\": \"${version}\"" "$manifest" ||
         release_fail "${manifest} is not for version ${version}"
+
+    # The signature covers the manifest, not the sums, so both must name the same files and hashes.
+    # The asset entries are the only lines of the pretty JSON indented by six spaces.
+    manifest_assets="$(awk -F'"' '/^      "name": "/ { name = $4 } /^      "sha256": "/ { print $4 "  " name }' "$manifest" | LC_ALL=C sort -k2)"
+    [ -n "$manifest_assets" ] || release_fail "no assets found in ${manifest}"
+    [ "$manifest_assets" = "$(LC_ALL=C sort -k2 "$sums")" ] ||
+        release_fail "${manifest} and ${sums} list different assets"
 
     signed_notes="$(sed -n 's/^  "release_notes": "\(.*\)"$/\1/p' "$manifest")"
     [ -n "$signed_notes" ] || release_fail "${manifest} carries no release_notes"
@@ -103,10 +111,12 @@ release_verify_inputs() {
 # dist_dir), then the sums, the manifest and its signature. Usage:
 #   release_upload_list <dist_dir> <sums> <manifest>
 release_upload_list() {
-    local dist_dir="$1" sums="$2" manifest="$3" name
-    while read -r _hash name; do
+    local dist_dir="$1" sums="$2" manifest="$3" hash name count=0
+    while read -r hash name || [ -n "$hash" ]; do
         [[ "$name" =~ ^[A-Za-z0-9._+-]+$ ]] || release_fail "unexpected asset name in ${sums}: '${name}'"
         printf '%s\n' "${dist_dir}/${name}"
+        count=$((count + 1))
     done <"$sums"
+    [ "$count" -gt 0 ] || release_fail "${sums} names no assets"
     printf '%s\n' "$sums" "$manifest" "${manifest}.minisig"
 }

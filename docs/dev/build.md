@@ -284,6 +284,7 @@ Then start Docker Desktop again
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `Access is denied` when xtask runs tests on Windows | xtask was started from `target/debug` | Use `cargo xtask ...` or the wrappers |
+| `cannot update the lock file ... because --locked was passed` from `cargo xtask` | `Cargo.lock` does not match a changed `Cargo.toml` | Run `cargo check --workspace` and commit `Cargo.lock` |
 | rustc crashes with "no resolution for an import", or an rlib is missing | Parallel builds ran out of memory | Re-run; if it persists, `cargo clean -p <crate>`, then `cargo clean` |
 | `cargo about generate` fails on a license | A new dependency has a license outside the allowed list, or the platform scope in `about.toml` and `deny.toml` differ | Decide whether the license is acceptable, then update both files |
 | `no such command: about` | `cargo-about` is not installed | `cargo install --locked cargo-about --features cli` |

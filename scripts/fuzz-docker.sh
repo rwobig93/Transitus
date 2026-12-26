@@ -46,7 +46,7 @@ replay_timeout="${FUZZ_REPLAY_TIMEOUT:-60}"
 
 case "$command" in
     run)
-        inner='cargo run -p xtask --target-dir /target/xtask -- fuzz --toolchain "$FUZZ_TOOLCHAIN" "$@"'
+        inner='cargo run --locked -p xtask --target-dir /target/xtask -- fuzz --toolchain "$FUZZ_TOOLCHAIN" "$@"'
         ;;
     check)
         inner='cargo "+$FUZZ_TOOLCHAIN" check --manifest-path fuzz/Cargo.toml --bins --lib --tests'

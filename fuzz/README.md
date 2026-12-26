@@ -84,7 +84,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src" -v transitus-fuzz-target:
   -e CARGO_TARGET_DIR=/target -w /src public.ecr.aws/docker/library/rust:1.99.1-bookworm bash -c \
   "rustup toolchain install nightly-2026-11-05 --profile minimal && \
    cargo install --locked cargo-fuzz --version 0.13.2 && \
-   cargo run -p xtask --target-dir /target/xtask -- fuzz --toolchain nightly-2026-11-05 --seconds 60"
+   cargo run --locked -p xtask --target-dir /target/xtask -- fuzz --toolchain nightly-2026-11-05 --seconds 60"
 ```
 
 `scripts/fuzz-docker.sh` wraps that command (with the cargo and rustup homes on the named volumes `transitus-fuzz-cargo` and `transitus-fuzz-rustup`): `scripts/fuzz-docker.sh run --target ssh_proxy --seconds 300`, `check` (builds every target without fuzzing), `test` (unit tests and corpus replay) and `seeds`. The target volume is named `transitus-fuzz-target-<checksum of the checkout path>` so a second checkout or a `git archive` copy never reuses another tree's build output (set `FUZZ_TARGET_VOLUME` to override it). `replay <target> <file...>` runs each file separately, prints PASS or FAIL per file and exits non-zero if any failed or timed out (`FUZZ_REPLAY_TIMEOUT`, default 60 seconds)

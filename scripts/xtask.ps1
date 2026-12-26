@@ -14,6 +14,10 @@ default target dir: xtask's `test` command shells out to
 integration tests) and would otherwise try to overwrite the exe that is
 currently executing it ("Access is denied" on Windows).
 
+--locked: without it this first cargo call would rewrite a stale
+Cargo.lock, and the --locked builds xtask starts would then pass with
+versions nobody committed.
+
 .PARAMETER Arguments
 Arguments forwarded verbatim to `cargo run -p xtask --`.
 
@@ -31,7 +35,7 @@ param(
 )
 
 try {
-	& cargo run -p xtask --target-dir target/xtask -- @Arguments
+	& cargo run --locked -p xtask --target-dir target/xtask -- @Arguments
 	exit $LASTEXITCODE
 } catch {
 	Write-Error $PSItem

@@ -8,6 +8,9 @@
 # `cargo nextest run --workspace`, which rebuilds the xtask crate (it has
 # integration tests) and would otherwise try to overwrite the exe that is
 # currently executing it (fails with "Access is denied" on Windows).
+#
+# --locked: without it this first cargo call would rewrite a stale Cargo.lock, and the --locked
+# builds xtask starts would then pass with versions nobody committed.
 set -euo pipefail
 
-exec cargo run -p xtask --target-dir target/xtask -- "$@"
+exec cargo run --locked -p xtask --target-dir target/xtask -- "$@"

@@ -11,7 +11,7 @@ commit-msg:
     commit-lint:
       # lefthook passes the commit-msg hook's own argument - the path to the file holding the
       # commit message being validated - as `{1}`. The `cargo xtask` alias (`.cargo/config.toml`)
-      # forwards straight through to `cargo run -p xtask --target-dir target/xtask --`, so this
+      # forwards straight through to `cargo run --locked -p xtask --target-dir target/xtask --`, so this
       # runs the exact same Rust code path as the CI job and `scripts/xtask.sh`/`.ps1`.
       run: cargo xtask commit-lint {1}
 

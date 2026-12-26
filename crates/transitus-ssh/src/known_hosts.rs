@@ -191,6 +191,41 @@ impl HostSpec {
         }
     }
 
+    /// For a line holding bytes that are not UTF-8. A damaged pattern matches no host, so an
+    /// exclusion would be lost: every damaged pattern that was one, or may have been one because
+    /// the damage is where its `!` belongs, excludes each host it may have named. The damage may
+    /// stand for any text, a comma included.
+    fn exclude_damaged(&mut self) -> Result<(), ParseIssueKind> {
+        let HostSpec::Patterns(patterns) = self else {
+            return Ok(());
+        };
+        let damaged = char::REPLACEMENT_CHARACTER;
+        let mut excluded = Vec::new();
+        for HostPattern { negated, pattern } in patterns.iter() {
+            let only_damage = pattern.chars().all(|c| c == damaged);
+            let may_exclude =
+                *negated || pattern.contains('!') || (pattern.starts_with(damaged) && !only_damage);
+            if pattern.contains(damaged) && may_exclude {
+                excluded.push(pattern.replace(damaged, "*"));
+                excluded.extend(pattern.split(damaged).map(str::to_owned));
+            }
+        }
+        for pattern in excluded {
+            // No host name holds a `!`, so one left in a pattern belongs to the damage.
+            let pattern = pattern.replace('!', "");
+            if !pattern.is_empty() {
+                patterns.push(HostPattern {
+                    negated: true,
+                    pattern,
+                });
+            }
+        }
+        if patterns.len() > MAX_HOST_PATTERNS {
+            return Err(ParseIssueKind::too_many_patterns());
+        }
+        Ok(())
+    }
+
     /// Whether this field names exactly `name` - a hashed match or a literal (wildcard-free,
     /// non-negated) pattern equal to its lookup name - as opposed to matching it through a
     /// wildcard that also covers other hosts.
@@ -255,7 +290,6 @@ pub struct KnownHostEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseIssueKind {
     LineTooLong,
-    NotUtf8,
     /// Fewer than host, key type and key fields.
     MissingFields,
     UnknownMarker(String),
@@ -269,11 +303,16 @@ pub enum ParseIssueKind {
     LimitExceeded,
 }
 
+impl ParseIssueKind {
+    fn too_many_patterns() -> Self {
+        Self::InvalidHostPattern(format!("more than {MAX_HOST_PATTERNS} patterns"))
+    }
+}
+
 impl fmt::Display for ParseIssueKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParseIssueKind::LineTooLong => write!(f, "line longer than {MAX_LINE_BYTES} bytes"),
-            ParseIssueKind::NotUtf8 => f.write_str("line is not valid UTF-8"),
             ParseIssueKind::MissingFields => f.write_str("expected `hosts key-type key`"),
             ParseIssueKind::UnknownMarker(marker) => write!(f, "unknown marker `{marker}`"),
             ParseIssueKind::InvalidHostPattern(reason) => {
@@ -425,6 +464,7 @@ pub fn parse_known_hosts(input: &[u8]) -> KnownHostsFile {
             Ok(None) => {}
             Err(issue) => file.issues.push(issue),
         }
+        file.issues.extend(damaged_hosts(line_no, line));
         file.raw.push(line.to_vec());
         rest = next;
     }
@@ -462,19 +502,31 @@ fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, Pars
     if raw.len() > MAX_LINE_BYTES {
         return Err(issue(ParseIssueKind::LineTooLong, None));
     }
-    let Ok(text) = std::str::from_utf8(raw) else {
-        return Err(issue(ParseIssueKind::NotUtf8, None));
-    };
+    // A stray byte, normally in a comment, must not drop the line and a revocation with it. In
+    // the key fields it fails as an invalid key; a host pattern with one never trusts a host.
+    let damaged = std::str::from_utf8(raw).is_err();
+    let text = String::from_utf8_lossy(raw);
     let text = text.trim_matches(is_field_space);
     if text.is_empty() || text.starts_with('#') {
         return Ok(None);
+    }
+    if damaged && let Some(key) = damaged_revocation(text) {
+        return Ok(Some(KnownHostEntry {
+            marker: Some(Marker::Revoked),
+            hosts: HostSpec::Patterns(vec![HostPattern {
+                negated: false,
+                pattern: "*".into(),
+            }]),
+            key,
+            line: line_no,
+        }));
     }
     let mut fields = text.split(is_field_space).filter(|f| !f.is_empty());
     let mut first = fields.next().unwrap_or_default();
     let marker = if first.starts_with('@') {
         let marker = match first {
             "@cert-authority" => Marker::CertAuthority,
-            "@revoked" => Marker::Revoked,
+            _ if is_revoked_marker(first) => Marker::Revoked,
             other => {
                 let shown = printable(other, 64);
                 return Err(issue(ParseIssueKind::UnknownMarker(shown), None));
@@ -488,7 +540,10 @@ fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, Pars
     if first.is_empty() {
         return Err(issue(ParseIssueKind::MissingFields, None));
     }
-    let hosts = parse_host_field(first).map_err(|kind| issue(kind, None))?;
+    let mut hosts = parse_host_field(first).map_err(|kind| issue(kind, None))?;
+    if damaged {
+        hosts.exclude_damaged().map_err(|kind| issue(kind, None))?;
+    }
     let (Some(key_type), Some(blob)) = (fields.next(), fields.next()) else {
         return Err(issue(ParseIssueKind::MissingFields, Some(hosts)));
     };
@@ -512,6 +567,67 @@ fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, Pars
     }))
 }
 
+/// Whether `field` is the `@revoked` marker; a stray byte in it must not lift the revocation.
+fn is_revoked_marker(field: &str) -> bool {
+    let revoked = Marker::Revoked.as_str();
+    field == revoked
+        || (field.contains(char::REPLACEMENT_CHARACTER)
+            && glob_match(
+                field.replace(char::REPLACEMENT_CHARACTER, "*").as_bytes(),
+                revoked.as_bytes(),
+            ))
+}
+
+/// The key of the `@revoked` line `text` when a stray byte is in its host field, or next to it in
+/// place of a space. Which hosts the line named is lost then, so the caller revokes the key for
+/// every host.
+fn damaged_revocation(text: &str) -> Option<PublicKey> {
+    let damaged = char::REPLACEMENT_CHARACTER;
+    let mut fields = text.split(is_field_space).filter(|f| !f.is_empty());
+    let (marker, hosts) = (fields.next()?, fields.next()?);
+    let joined = marker
+        .strip_prefix(Marker::Revoked.as_str())
+        .is_some_and(|rest| rest.starts_with(damaged) && rest.chars().any(|c| c != damaged));
+    if !joined && !(is_revoked_marker(marker) && hosts.contains(damaged)) {
+        return None;
+    }
+    let parts: Vec<&str> = text
+        .split(|c| is_field_space(c) || c == damaged)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let key = parts
+        .windows(2)
+        .find_map(|pair| PublicKey::from_openssh(&pair.join(" ")).ok())?;
+    let plain = !key.key_data().is_certificate();
+    plain.then(|| PublicKey::new(key.key_data().clone(), ""))
+}
+
+/// A host pattern holding bytes that are not UTF-8 matches nothing. The names it most likely
+/// stood for are kept as an issue, so such a host is not asked about as a new one.
+fn damaged_hosts(line_no: usize, raw: &[u8]) -> Option<ParseIssue> {
+    if raw.len() > MAX_LINE_BYTES || std::str::from_utf8(raw).is_ok() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(raw);
+    let mut fields = text.split(is_field_space).filter(|f| !f.is_empty());
+    let mut field = fields.next()?;
+    if field.starts_with('#') {
+        return None;
+    }
+    if field.starts_with('@') {
+        field = fields.next()?;
+    }
+    if !field.contains(char::REPLACEMENT_CHARACTER) {
+        return None;
+    }
+    let hosts = parse_host_field(&field.replace(char::REPLACEMENT_CHARACTER, "")).ok()?;
+    Some(ParseIssue {
+        line: line_no,
+        kind: ParseIssueKind::InvalidHostPattern("bytes that are not UTF-8".into()),
+        hosts: Some(hosts),
+    })
+}
+
 fn parse_host_field(field: &str) -> Result<HostSpec, ParseIssueKind> {
     if let Some(hashed) = field.strip_prefix(HASH_MAGIC) {
         let (salt, hash) = hashed
@@ -533,9 +649,7 @@ fn parse_host_field(field: &str) -> Result<HostSpec, ParseIssueKind> {
     let mut patterns = Vec::new();
     for part in field.split(',').filter(|p| !p.is_empty()) {
         if patterns.len() == MAX_HOST_PATTERNS {
-            return Err(ParseIssueKind::InvalidHostPattern(format!(
-                "more than {MAX_HOST_PATTERNS} patterns"
-            )));
+            return Err(ParseIssueKind::too_many_patterns());
         }
         let (negated, pattern) = match part.strip_prefix('!') {
             Some(rest) => (true, rest),
@@ -1013,13 +1127,17 @@ fn without_name(raw: &[u8], hosts: &HostSpec, name: &HostName) -> Option<Vec<u8>
     let HostSpec::Patterns(patterns) = hosts else {
         return None;
     };
-    let text = std::str::from_utf8(raw.strip_suffix(b"\r").unwrap_or(raw)).ok()?;
-    let trimmed = text.trim_start_matches(is_field_space);
-    let field_end = trimmed.find(is_field_space).unwrap_or(trimmed.len());
+    // Split as bytes: what follows the host field stays as it is, a comment in any encoding
+    // included.
+    let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+    let is_space = |byte: &u8| is_field_space(char::from(*byte));
+    let start = line.iter().position(|byte| !is_space(byte))?;
+    let trimmed = &line[start..];
+    let field_end = trimmed.iter().position(is_space).unwrap_or(trimmed.len());
     let (field, rest) = trimmed.split_at(field_end);
-    let kept: Vec<&str> = field
-        .split(',')
-        .filter(|part| !part.is_empty() && !part.eq_ignore_ascii_case(name.lookup()))
+    let kept: Vec<&[u8]> = field
+        .split(|&byte| byte == b',')
+        .filter(|part| !part.is_empty() && !part.eq_ignore_ascii_case(name.lookup().as_bytes()))
         .collect();
     let positive_left = patterns
         .iter()
@@ -1027,7 +1145,9 @@ fn without_name(raw: &[u8], hosts: &HostSpec, name: &HostName) -> Option<Vec<u8>
     if !positive_left || kept.is_empty() {
         return None;
     }
-    Some(format!("{}{rest}", kept.join(",")).into_bytes())
+    let mut replaced = kept.join(&b","[..]);
+    replaced.extend_from_slice(rest);
+    Some(replaced)
 }
 
 #[cfg(test)]

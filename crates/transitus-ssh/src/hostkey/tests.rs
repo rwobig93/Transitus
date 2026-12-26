@@ -760,3 +760,46 @@ async fn a_ca_covered_host_without_its_certificate_gets_the_danger_prompt_or_a_r
     );
     assert_eq!(prompter.0.lock().unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn a_stray_byte_in_a_host_field_never_ends_in_silent_trust() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_line = |key: &KeyData| crate::known_hosts::format_key(key).unwrap();
+    let bad = HostKeyContext {
+        host: "bad.lan".into(),
+        port: 22,
+    };
+    let presented = new_host_key();
+    let trusted = key_line(key_data(&presented));
+    let ca = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let ca_line = key_line(ca.public_key().key_data());
+    let verifier = |name: &str, text: Vec<u8>| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("store")));
+        let prompter = Arc::new(Recorded::default());
+        let verifier = KnownHostsVerifier::new(store, prompter.clone())
+            .with_read_only(Arc::new(ReadOnlyKnownHosts::new(&path)));
+        (verifier, prompter)
+    };
+    let line = |field: &[u8], key: &str| [field, b" ", key.as_bytes(), b"\n"].concat();
+
+    let excluded = line(b"*.lan,!bad\xe9.lan", &trusted);
+    let (plain, asked) = verifier("plain", excluded);
+    plain.verify(&bad, &presented).await;
+    assert_eq!(asked.0.lock().unwrap().len(), 1, "the user is asked");
+
+    let excluded = line(b"@cert-authority *.lan,!bad\xe9.lan", &ca_line);
+    let (authority, asked) = verifier("authority", excluded);
+    authority
+        .verify(&bad, &host_certificate(&ca, "bad.lan"))
+        .await;
+    assert_eq!(asked.0.lock().unwrap().len(), 1, "the user is asked");
+
+    let mut both = line(b"@revoked bad.lan\xe9", &trusted);
+    both.extend(line(b"bad.lan", &trusted));
+    let (revoked, asked) = verifier("revoked", both);
+    let reason = rejection(revoked.verify(&bad, &presented).await);
+    assert!(reason.contains("is revoked"), "{reason}");
+    assert!(asked.0.lock().unwrap().is_empty());
+}

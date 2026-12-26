@@ -168,7 +168,10 @@ fn malformed_lines_are_skipped_and_reported() {
         file.issues()[3].kind,
         ParseIssueKind::InvalidHashedHost
     ));
-    assert!(matches!(file.issues()[5].kind, ParseIssueKind::NotUtf8));
+    assert!(matches!(
+        file.issues()[5].kind,
+        ParseIssueKind::MissingFields
+    ));
     assert!(matches!(
         file.issues()[7].kind,
         ParseIssueKind::InvalidKey(_)
@@ -496,4 +499,154 @@ fn openssh_sources_list_user_global_and_extra_files_once_in_order() {
         ]
     );
     assert!(OpenSshKnownHosts::default().sources(&[]).is_empty());
+}
+
+/// `text` followed by a comment in Latin-1.
+fn with_latin1_comment(text: &str) -> Vec<u8> {
+    let mut line = format!("{text} caf").into_bytes();
+    line.extend_from_slice(b"\xe9\n");
+    line
+}
+
+#[test]
+fn a_revocation_with_a_latin1_comment_still_revokes() {
+    let revoked = key();
+    let file = parse_known_hosts(&with_latin1_comment(&format!(
+        "@revoked {}",
+        line("host", &revoked)
+    )));
+
+    assert!(file.issues().is_empty(), "{:?}", file.issues());
+    let host = name("host", 22);
+    let entry = file.matching(&host).next().expect("an entry");
+    assert_eq!(entry.marker, Some(Marker::Revoked));
+    assert_eq!(entry.key.key_data(), revoked.key_data());
+}
+
+#[test]
+fn a_trusted_line_with_a_latin1_comment_matches() {
+    let trusted = key();
+    let file = parse_known_hosts(&with_latin1_comment(&line("host", &trusted)));
+
+    let host = name("host", 22);
+    let entry = file.matching(&host).next().expect("an entry");
+    assert_eq!(entry.marker, None);
+    assert_eq!(entry.key.key_data(), trusted.key_data());
+}
+
+#[test]
+fn removing_a_name_keeps_the_comment_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("known_hosts");
+    let trusted = key();
+    std::fs::write(&path, with_latin1_comment(&line("host,alias", &trusted))).unwrap();
+
+    KnownHostsStore::new(&path)
+        .remove_host(&name("host", 22))
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        with_latin1_comment(&line("alias", &trusted))
+    );
+}
+
+#[test]
+fn a_non_utf8_key_field_is_still_an_issue() {
+    let mut text = line("host", &key()).into_bytes();
+    text.push(0xe9);
+    let file = parse_known_hosts(&text);
+
+    assert!(file.entries().is_empty());
+    assert!(matches!(
+        file.issues()[0].kind,
+        ParseIssueKind::InvalidKey(_)
+    ));
+    assert_eq!(file.malformed_lines_for(&name("host", 22)), [1]);
+}
+
+#[test]
+fn a_stray_byte_in_a_host_name_or_marker_never_opens_a_host_up() {
+    let rest = line("", &key());
+    let mut text = b"server.lan\xa0,other".to_vec();
+    text.extend_from_slice(rest.as_bytes());
+    text.extend_from_slice(b"\n@revoked\xa0 gone.lan");
+    text.extend_from_slice(rest.as_bytes());
+    text.extend_from_slice(b"\n# caf\xe9\n");
+    let file = parse_known_hosts(&text);
+
+    // Not trusted under the damaged name, and not asked about as a new host either.
+    assert_eq!(file.matching(&name("server.lan", 22)).count(), 0);
+    assert_eq!(file.malformed_lines_for(&name("server.lan", 22)), [1]);
+    assert_eq!(file.matching(&name("other", 22)).count(), 1);
+    let gone = name("gone.lan", 22);
+    let revocation = file.matching(&gone).next().expect("an entry");
+    assert_eq!(revocation.marker, Some(Marker::Revoked));
+    assert_eq!(file.issues().len(), 1, "{:?}", file.issues());
+}
+
+/// One line `<field> <key>`, where `field` can hold any bytes.
+fn raw_line(field: &[u8], key: &PublicKey) -> Vec<u8> {
+    [field, line("", key).as_bytes()].concat()
+}
+
+#[test]
+fn a_damaged_exclusion_still_excludes_its_host() {
+    // The byte came on top of the name, replaced a letter, the `!` or the comma before it.
+    let fields: [&[u8]; 5] = [
+        b"*.lan,!bad\xe9.lan",
+        b"*.lan,!b\xe9d.lan",
+        b"*.lan,\xe9bad.lan",
+        b"*.lan,!bad.lan\xe9!worse.lan",
+        b"*.lan,other.lan\xe9!bad.lan",
+    ];
+    for marker in [&b""[..], b"@cert-authority "] {
+        for field in fields {
+            let file = parse_known_hosts(&raw_line(&[marker, field].concat(), &key()));
+            let shown = String::from_utf8_lossy(field);
+
+            assert_eq!(file.entries().len(), 1, "{shown}");
+            assert_eq!(file.matching(&name("bad.lan", 22)).count(), 0, "{shown}");
+            assert_eq!(file.matching(&name("good.lan", 22)).count(), 1, "{shown}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_name_next_to_intact_ones_changes_nothing_for_them() {
+    let file = parse_known_hosts(&raw_line(b"*.lan,serv\xe9r.net,\xe9", &key()));
+
+    assert_eq!(file.matching(&name("good.lan", 22)).count(), 1);
+    assert_eq!(file.matching(&name("server.net", 22)).count(), 0);
+}
+
+#[test]
+fn a_damaged_revocation_revokes_its_key_for_every_host() {
+    let hashed = b"@revoked |1|F1E1KeoE/eEWhi10WpGv4\xe9OdiO6Y=|3988QV0VE8wmZL7suNrYQLITLCg=";
+    let fields: [&[u8]; 7] = [
+        b"@revoked host\xe9",
+        b"@revoked h\xe9st",
+        b"@revoked host\xe9other",
+        b"@revoked *,!host\xe9",
+        b"@rev\xe9ked h\xe9st",
+        b"@revoked\xa0host",
+        hashed,
+    ];
+    for field in fields {
+        let revoked = key();
+        let file = parse_known_hosts(&raw_line(field, &revoked));
+        let shown = String::from_utf8_lossy(field);
+
+        let host = name("host", 22);
+        let entry = file.matching(&host).next().expect(&shown);
+        assert_eq!(entry.marker, Some(Marker::Revoked), "{shown}");
+        assert_eq!(entry.key.key_data(), revoked.key_data(), "{shown}");
+    }
+
+    // The byte stands for the space before the key.
+    let revoked = key();
+    let mut text = b"@revoked host\xa0".to_vec();
+    text.extend_from_slice(line("", &revoked).trim_start().as_bytes());
+    let file = parse_known_hosts(&text);
+    assert_eq!(file.matching(&name("host", 22)).count(), 1);
 }

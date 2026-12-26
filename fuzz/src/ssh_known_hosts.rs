@@ -57,8 +57,8 @@ fn check_file(input: &[u8]) {
     let lines = input.split(|&b| b == b'\n').count() - usize::from(input.ends_with(b"\n"));
     let lines = if input.is_empty() { 0 } else { lines };
     assert!(
-        file.entries().len() + file.issues().len() <= lines + 1,
-        "more results than lines"
+        file.entries().len() + file.issues().len() <= 2 * lines + 1,
+        "more results than an entry or issue and a damaged host field per line"
     );
     assert!(
         !file.is_truncated(),

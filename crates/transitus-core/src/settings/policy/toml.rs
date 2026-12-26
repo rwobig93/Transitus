@@ -33,7 +33,7 @@ fn toml_protocol_profiles(
             issues,
             source,
             "protocol_profiles",
-            toml_value_display(&value),
+            value.type_str(),
             "expected an array of tables ([[protocol_profiles]])",
         );
         return provided;
@@ -51,7 +51,7 @@ fn toml_protocol_profiles(
             }
             other => (
                 Err("expected a table".to_owned()),
-                toml_value_display(&other),
+                other.type_str().to_owned(),
             ),
         };
         admit_provided(&mut provided, parsed, source, &key, &unparsed, issues);

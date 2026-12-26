@@ -68,7 +68,7 @@ use crate::profiles::{
 };
 use crate::settings::{SETTINGS_FILE_NAME, UserSettings};
 use crate::storage::{
-    LoadError, SingletonStore, StoredEntity, TypedStore, Versioned, ensure_private_dir,
+    LoadError, SingletonStore, StoredEntity, TomlProblem, TypedStore, Versioned, ensure_private_dir,
 };
 use crate::variables::DateTime;
 
@@ -803,7 +803,10 @@ fn collect_files(
 fn read_schema_1(path: &Path) -> Option<Session> {
     let parsed = fs::read_to_string(path)
         .map_err(|err| err.to_string())
-        .and_then(|text| toml::from_str::<toml::Value>(&text).map_err(|err| err.to_string()));
+        .and_then(|text| {
+            toml::from_str::<toml::Value>(&text)
+                .map_err(|err| TomlProblem::syntax(&err, &text).to_string())
+        });
     let value = match parsed {
         Ok(value) => value,
         Err(err) => {
@@ -821,6 +824,7 @@ fn read_schema_1(path: &Path) -> Option<Session> {
     value
         .try_into()
         .map_err(|err: toml::de::Error| {
+            let err = TomlProblem::mismatch(&err);
             tracing::warn!(path = %path.display(), error = %err, "a session file is not readable");
         })
         .ok()

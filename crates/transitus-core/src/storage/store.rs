@@ -18,6 +18,7 @@ use super::atomic_write::{AtomicWriteError, AtomicWriter};
 use super::backup::BackupRotator;
 use super::lock::{FileLock, LockError};
 use super::migration::{MigrationError, Migrator};
+use super::toml_problem::TomlProblem;
 
 /// A store's write lock is only ever held for the duration of one save,
 /// delete, purge or update (see [`super::lock`]); a stuck lock past this
@@ -149,7 +150,7 @@ enum ParseFailure {
     #[error("failed to read file: {0}")]
     Io(#[from] io::Error),
     #[error("failed to parse TOML: {0}")]
-    Toml(#[from] toml::de::Error),
+    Toml(TomlProblem),
     #[error("file has no `schema_version` field")]
     MissingSchemaVersion,
     #[error("file's schema_version {0} is not a valid version number")]
@@ -159,14 +160,15 @@ enum ParseFailure {
     #[error(transparent)]
     Migration(#[from] MigrationError),
     #[error("migrated value does not match the target type: {0}")]
-    Deserialize(String),
+    Deserialize(TomlProblem),
 }
 
 fn parse_with_migration<T: Versioned>(
     raw: &str,
     migrator: &Migrator<T>,
 ) -> Result<T, ParseFailure> {
-    let value: toml::Value = toml::from_str(raw)?;
+    let value: toml::Value =
+        toml::from_str(raw).map_err(|err| ParseFailure::Toml(TomlProblem::syntax(&err, raw)))?;
     let stored_version = match &value {
         toml::Value::Table(table) => table
             .get("schema_version")
@@ -190,7 +192,7 @@ fn parse_with_migration<T: Versioned>(
 
     value
         .try_into()
-        .map_err(|err: toml::de::Error| ParseFailure::Deserialize(err.to_string()))
+        .map_err(|err| ParseFailure::Deserialize(TomlProblem::mismatch(&err)))
 }
 
 fn read_and_parse<T: Versioned>(path: &Path, migrator: &Migrator<T>) -> Result<T, ParseFailure> {
@@ -587,7 +589,7 @@ fn typed_step<T: Versioned + 'static>(
     move |value| {
         let mut typed: T = value
             .try_into()
-            .map_err(|err: toml::de::Error| err.to_string())?;
+            .map_err(|err| TomlProblem::mismatch(&err).to_string())?;
         upgrade(&mut typed);
         toml::Value::try_from(&typed).map_err(|err| err.to_string())
     }
@@ -1405,6 +1407,163 @@ name = \"x\"
             fs::write(store.entity_path(id()), newer).expect("write");
 
             assert!(store.load(id()).is_err());
+        }
+    }
+
+    /// Damaged session files whose port knock sequence must stay out of every message.
+    mod knock_sequences {
+        use std::fs::File;
+        use std::sync::Arc;
+
+        use super::*;
+        use crate::model::{
+            KnockProtocol, KnockSequence, KnockStep, ProtocolConfig, SshSessionConfig,
+            TerminalSettings,
+        };
+
+        const PORTS: [&str; 2] = ["47001", "47002"];
+
+        fn session() -> Session {
+            let mut config = SshSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
+                host: "h".into(),
+                port: None,
+                auth_method: None,
+                algorithm_profile: None,
+                credential: None,
+                proxy: None,
+                username: None,
+                transfer_mode: None,
+                transfer_limit: None,
+                options: Default::default(),
+            };
+            config.options.knock = Some(KnockSequence(
+                PORTS
+                    .iter()
+                    .map(|port| KnockStep {
+                        port: port.parse().expect("port"),
+                        protocol: KnockProtocol::Tcp,
+                        delay_ms: 5,
+                    })
+                    .collect(),
+            ));
+            Session {
+                accent: None,
+                id: SessionId::random(),
+                name: "s".into(),
+                folder: None,
+                tags: Vec::new(),
+                protocol: ProtocolConfig::Ssh(config),
+                schema_version: Session::SCHEMA_VERSION,
+                terminal: TerminalSettings::default(),
+                order: None,
+                description: String::new(),
+                notes: String::new(),
+                protocol_profile: None,
+            }
+        }
+
+        /// The stored session with `from` replaced by `to` in its file.
+        fn damaged(dir: &Path, from: &str, to: &str) -> (TypedStore<Session>, Session) {
+            let store = TypedStore::open(dir, 5).expect("open");
+            let session = session();
+            store.save(&session).expect("save");
+            damage(&store, &session, from, to);
+            (store, session)
+        }
+
+        fn damage(store: &TypedStore<Session>, session: &Session, from: &str, to: &str) {
+            let path = store.entity_path(session.id);
+            let text = fs::read_to_string(&path).expect("read");
+            assert!(text.contains(from), "{text}");
+            fs::write(&path, text.replacen(from, to, 1)).expect("damage");
+        }
+
+        /// The message of the failed load and its `last_error`.
+        fn failure(from: &str, to: &str) -> (String, String) {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (store, session) = damaged(dir.path(), from, to);
+            let err = store.load(session.id).expect_err("does not load");
+            let shown = err.to_string();
+            let LoadError::CorruptNoBackup { last_error, .. } = err else {
+                panic!("{err:?}");
+            };
+            for port in PORTS {
+                assert!(!last_error.contains(port), "{last_error}");
+                assert!(!shown.contains(port), "{shown}");
+            }
+            (shown, last_error)
+        }
+
+        #[test]
+        fn a_syntax_error_names_the_place_but_not_the_line_text() {
+            let text = toml::to_string_pretty(&session()).expect("toml");
+            let line = 1 + text
+                .lines()
+                .position(|line| line.contains(PORTS[0]))
+                .expect("the port is stored");
+            let (shown, last_error) = failure("port = 47001", "port = 47001 47003");
+            for text in [shown, last_error] {
+                assert!(text.contains(&format!("line {line}, column ")), "{text}");
+                assert!(!text.contains("47003"), "{text}");
+            }
+        }
+
+        #[test]
+        fn a_wrong_type_names_what_was_expected_but_not_the_value() {
+            let (_, last_error) = failure("port = 47001", "port = \"47001\"");
+            assert!(
+                last_error.ends_with("invalid type: string, expected u16"),
+                "{last_error}"
+            );
+            let (_, last_error) = failure("port = 47001", "port = 470011");
+            assert!(
+                last_error.ends_with("invalid value: integer, expected u16"),
+                "{last_error}"
+            );
+        }
+
+        #[test]
+        fn an_unknown_variant_is_not_quoted() {
+            let (_, last_error) = failure("protocol = \"tcp\"", "protocol = \"47001\"");
+            assert!(
+                last_error.ends_with("unknown variant, expected `tcp` or `udp`"),
+                "{last_error}"
+            );
+        }
+
+        #[test]
+        fn a_missing_field_is_still_named() {
+            let (_, last_error) = failure("port = 47001\n", "");
+            assert!(last_error.ends_with("missing field `port`"), "{last_error}");
+        }
+
+        #[test]
+        fn the_backup_fallback_warning_holds_no_port() {
+            for to in ["port = 47001 47003", "port = \"47001\""] {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let store = TypedStore::open(dir.path(), 5).expect("open");
+                let session = session();
+                store.save(&session).expect("save");
+                store.save(&session).expect("save again, backs up");
+                damage(&store, &session, "port = 47001", to);
+                let log = dir.path().join("log.txt");
+                let subscriber = tracing_subscriber::fmt()
+                    .with_writer(Arc::new(File::create(&log).expect("log")))
+                    .finish();
+
+                let loaded = tracing::subscriber::with_default(subscriber, || {
+                    store.load(session.id).expect("the backup loads")
+                });
+
+                assert!(loaded.used_backup());
+                let logged = fs::read_to_string(log).expect("log");
+                assert!(logged.contains("store file failed to load"), "{logged}");
+                for port in PORTS {
+                    assert!(!logged.contains(port), "{logged}");
+                }
+            }
         }
     }
 }

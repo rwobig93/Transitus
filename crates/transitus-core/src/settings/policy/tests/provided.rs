@@ -321,3 +321,38 @@ fn an_unreadable_protocol_profiles_subkey_is_reported() {
     assert_eq!(issues[0].key, PROTOCOL_PROFILES_SUBKEY);
     assert!(issues[0].reason.contains("denied"));
 }
+
+#[test]
+fn a_provided_profile_that_does_not_parse_is_reported_without_its_port_knock() {
+    let profile = |knock: &str| {
+        format!(
+            "protocol = \"ssh\"\nid = \"5d2e3f9a-69b7-4c9f-8e1d-3c7a2b4f8d01\"\nname = \"A\"\n{knock}\n"
+        )
+    };
+    let assert_hidden = |text: &str| assert!(!text.contains("47001"), "{text}");
+    for (knock, reason) in [
+        (
+            "[ssh]\nknock = [{ port = \"47001\" }]",
+            "invalid type: string",
+        ),
+        ("[ssh]\nknock = [{ port = 47001 47001 }]", "line 5, column "),
+    ] {
+        let err = ProvidedProfile::from_text(&profile(knock)).expect_err("refused");
+        assert!(err.contains(reason), "{err}");
+        assert_hidden(&err);
+    }
+    let err = ProvidedProfile::from_text("{ knock = 47001 47001 }").expect_err("refused");
+    assert!(err.starts_with("line 1, column 11: "), "{err}");
+    assert_hidden(&err);
+
+    // One pair of brackets instead of two.
+    let file = format!(
+        "[protocol_profiles]\n{}",
+        profile("ssh.knock = [{ port = 47001 }]")
+    );
+    for file in [file, "protocol_profiles = [[47001]]\n".to_owned()] {
+        let (_, issues) = parse_policy_toml(&file, "test.toml").expect("toml");
+        assert_eq!(issues.len(), 1);
+        assert_hidden(&format!("{issues:?}"));
+    }
+}

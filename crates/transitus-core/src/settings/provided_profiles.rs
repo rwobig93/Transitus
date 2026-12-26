@@ -17,6 +17,7 @@ use crate::model::{
     adopt_legacy_reconnect_attempts,
 };
 use crate::profiles::{MAX_NAME_CHARS, NameProblem, ProfileEntry, ProfileLayer, check_name};
+use crate::storage::TomlProblem;
 
 /// The provided profiles of this process ([`ProvidedProfiles::install`]).
 static INSTALLED: RwLock<Option<Arc<ProvidedProfiles>>> = RwLock::new(None);
@@ -81,7 +82,7 @@ macro_rules! provided_profiles {
                         let unknown = unknown_keys(&table, field_names::<$ty>());
                         let profile = toml::Value::Table(table)
                             .try_into::<$ty>()
-                            .map_err(|err| err.to_string().trim().to_owned())?;
+                            .map_err(|err| TomlProblem::mismatch(&err).to_string())?;
                         Ok((Self::$variant(profile), unknown))
                     })*
                 }
@@ -139,14 +140,19 @@ impl ProvidedProfile {
     /// Group Policy list entry holds).
     pub fn from_text(text: &str) -> Result<ParsedProfile, String> {
         let table = if text.trim_start().starts_with('{') {
-            let mut wrapped: toml::Table = toml::from_str(&format!("profile = {text}"))
-                .map_err(|err| err.to_string().trim().to_owned())?;
+            const PREFIX: &str = "profile = ";
+            let wrapped = format!("{PREFIX}{text}");
+            let mut wrapped: toml::Table = toml::from_str(&wrapped).map_err(|err| {
+                TomlProblem::syntax(&err, &wrapped)
+                    .without_prefix(PREFIX.len())
+                    .to_string()
+            })?;
             match wrapped.remove("profile") {
                 Some(toml::Value::Table(table)) => table,
                 _ => return Err("expected one inline table".to_owned()),
             }
         } else {
-            toml::from_str(text).map_err(|err| err.to_string().trim().to_owned())?
+            toml::from_str(text).map_err(|err| TomlProblem::syntax(&err, text).to_string())?
         };
         Self::from_table(table)
     }

@@ -14,6 +14,7 @@ mod lock;
 mod migration;
 mod pins;
 mod store;
+mod toml_problem;
 mod watch;
 #[cfg(windows)]
 pub mod windows_acl;
@@ -31,6 +32,7 @@ pub use store::fuzzing;
 pub use store::{
     LoadError, Loaded, SingletonStore, StoreError, StoredEntity, TypedStore, Versioned,
 };
+pub(crate) use toml_problem::TomlProblem;
 pub use watch::{StoreChange, StoreWatcher};
 
 use std::io;

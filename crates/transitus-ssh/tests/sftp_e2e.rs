@@ -6,7 +6,8 @@
 //!
 //! Environment: `TRANSITUS_SFTP_E2E_HOST` (default `localhost`), `_PORT` (default 22), `_USER`
 //! (required), `_HOST_KEY_FILE` (required, the server's `ssh_host_*_key.pub`, pinned so no host
-//! key is trusted blindly). The login password is the fixture's `hunter2`.
+//! key is trusted blindly), `_SHARED_FILE` (required, a file of another user with mode `664` that
+//! the account may write through a group). The login password is the fixture's `hunter2`.
 //!
 //! Checksums are verified twice: by downloading the file again, and by running `sha256sum` on
 //! the server, so a bug that mirrors on both directions cannot hide.
@@ -197,6 +198,22 @@ async fn sftp_interoperates_with_openssh_sftp_server() {
         on_server.starts_with(&sha256(&newer)),
         "server says {on_server}"
     );
+
+    // The file of another user becomes ours, but its group can still use it.
+    let shared = env("TRANSITUS_SFTP_E2E_SHARED_FILE").expect("TRANSITUS_SFTP_E2E_SHARED_FILE");
+    let request = TransferRequest::upload(
+        TransferProtocol::Sftp,
+        local.path().join("data.bin"),
+        shared.clone(),
+    )
+    .with_options(TransferOptions::default().agreed_to_replace());
+    let replaced = bounded(queue.wait(queue.enqueue(request).unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(replaced.state, TransferState::Completed, "{replaced:?}");
+    let on_server = remote(&client, &format!("stat -c '%U %G %a' '{shared}'; id -un")).await;
+    let lines: Vec<&str> = on_server.lines().collect();
+    assert_eq!(lines[0], format!("{} shared 664", lines[1]));
 
     // chmod through SFTP shows on the next listing and on the server.
     sftp.set_permissions(&remote_file, mode::parse_mode("750").unwrap())

@@ -3,8 +3,9 @@
 #
 # Starts a real OpenSSH sshd (with its stock sftp-server) inside a Debian container and runs the
 # ignored test against it: upload and download with checksums verified on the server, replacing
-# an existing file, chmod, and a folder download whose names a server should not send. Nothing
-# here touches the host: it all lives in the container.
+# an existing file (also one of another user that is shared with a group), chmod, and a folder
+# download whose names a server should not send. Nothing here touches the host: it all lives in
+# the container.
 #
 # Usage:
 #   scripts/sftp-e2e.sh            run on a host with Docker (starts the container)
@@ -31,6 +32,12 @@ SRC="${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
 sshd_install_packages
 sshd_create_user
+# A file of root that the account may change through a group both are in.
+shared=/srv/shared
+groupadd shared
+usermod -a -G shared "${TEST_USER}"
+install -d -m 775 -g shared "${shared}"
+install -m 664 -g shared /dev/null "${shared}/team.txt"
 # openssh-server brings the stock sftp-server.
 sshd_start "PubkeyAuthentication no" "Subsystem sftp /usr/lib/openssh/sftp-server"
 
@@ -38,6 +45,7 @@ export TRANSITUS_SFTP_E2E=1 \
     TRANSITUS_SFTP_E2E_HOST=localhost \
     TRANSITUS_SFTP_E2E_PORT="${SSHD_PORT}" \
     TRANSITUS_SFTP_E2E_USER="${TEST_USER}" \
+    TRANSITUS_SFTP_E2E_SHARED_FILE="${shared}/team.txt" \
     TRANSITUS_SFTP_E2E_HOST_KEY_FILE=/tmp/e2e_host_key.pub
 
 cd "${SRC}"

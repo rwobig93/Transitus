@@ -10,7 +10,9 @@
 //! (required), `_HOST_KEY_FILE` (required, the server's `ssh_host_*_key.pub`, pinned so no host
 //! key is trusted blindly), `_REAL_FILE` and `_REAL_SHA256` (a file the real `scp -O` client put
 //! on the server and its checksum; optional), `_BENCH_MIB` (size of the benchmark transfer,
-//! default 64). The login password is the fixture's `hunter2`.
+//! default 64), `_BUSYBOX_USER` (an account whose shell and programs are BusyBox) and
+//! `_SMALL_DISK` (an empty folder on a file system of 64 MiB). The login password is the
+//! fixture's `hunter2`.
 //!
 //! The benchmark prints `scp-bench: ...` lines with the size, time and rate of one upload and one
 //! download; there is no pass or fail threshold, the values are recorded by the script.
@@ -106,13 +108,18 @@ fn mtime(path: &Path) -> u64 {
 
 /// The authenticated client of the test server, or `None` when `TRANSITUS_SCP_E2E=1` is unset.
 async fn connect() -> Option<SshClient> {
+    connect_as("TRANSITUS_SCP_E2E_USER").await
+}
+
+/// [`connect`] as the user that the environment variable `user` names.
+async fn connect_as(user: &str) -> Option<SshClient> {
     if env("TRANSITUS_SCP_E2E").as_deref() != Some("1") {
         eprintln!("TRANSITUS_SCP_E2E=1 not set; skipping the OpenSSH SCP test");
         return None;
     }
     let host = env("TRANSITUS_SCP_E2E_HOST").unwrap_or_else(|| "localhost".into());
     let port = env("TRANSITUS_SCP_E2E_PORT").map_or(22, |port| port.parse().expect("port"));
-    let user = env("TRANSITUS_SCP_E2E_USER").expect("TRANSITUS_SCP_E2E_USER");
+    let user = env(user).unwrap_or_else(|| panic!("{user} is not set"));
     let key_file = env("TRANSITUS_SCP_E2E_HOST_KEY_FILE").expect("TRANSITUS_SCP_E2E_HOST_KEY_FILE");
     let host_key = PublicKey::from_openssh(&std::fs::read_to_string(key_file).expect("host key"))
         .expect("host key parses");
@@ -509,6 +516,232 @@ async fn scp_interoperates_with_openssh_scp() {
     // The script downloads `data.bin`, `tree` and `big.bin` with the real scp; leave them.
     remote(&client, &format!("rm -f '{work}'/it* '{work}'/photo*")).await;
     client.disconnect().await.expect("disconnect");
+}
+
+/// Uploads against the shell of one account, checked on the server itself.
+struct Uploads {
+    client: SshClient,
+    queue: TransferQueue,
+    local: tempfile::TempDir,
+    /// A folder of the server that needs quoting.
+    work: String,
+}
+
+impl Uploads {
+    async fn start(user: &str) -> Option<Self> {
+        let client = connect_as(user).await?;
+        let queue = TransferQueue::current();
+        Arc::new(ScpBackend::over_client(&client, ScpOptions::default()).unwrap()).register(&queue);
+        let home = remote(&client, "pwd").await.trim().to_owned();
+        let uploads = Self {
+            client,
+            queue,
+            local: tempfile::tempdir().unwrap(),
+            work: format!("{home}/staged uploads"),
+        };
+        uploads.sh("mkdir \"$W\"").await;
+        Some(uploads)
+    }
+
+    /// Runs `command` on the server, where `$W` is the work folder, and returns its trimmed
+    /// output.
+    async fn sh(&self, command: &str) -> String {
+        let command = format!("W='{}'; {command}", self.work);
+        remote(&self.client, &command).await.trim().to_owned()
+    }
+
+    fn request(&self, content: &[u8], name: &str) -> TransferRequest {
+        let local = self.local.path().join("upload.bin");
+        std::fs::write(&local, content).unwrap();
+        let to = format!("{}/{name}", self.work);
+        TransferRequest::upload(TransferProtocol::Scp, local, to)
+    }
+
+    async fn replace(&self, content: &[u8], name: &str) -> TransferJob {
+        let request = self.request(content, name);
+        let agreed = TransferOptions::default().agreed_to_replace();
+        finish(&self.queue, request.with_options(agreed)).await
+    }
+
+    /// Uploads while the server runs `command` as soon as the temporary file is there.
+    async fn upload_during(&self, request: TransferRequest, command: &str) -> TransferJob {
+        let folder = request.remote_path.rsplit_once('/').unwrap().0;
+        let wait = format!("until ls '{folder}'/*.transitus-part >/dev/null 2>&1 ; do : ; done");
+        let command = format!("{wait} ; {command}");
+        tokio::join!(finish(&self.queue, request), self.sh(&command)).0
+    }
+
+    async fn replacing_keeps_mode_and_links(&self) {
+        self.sh("printf old > \"$W/f\" ; chmod 640 \"$W/f\" ; ln \"$W/f\" \"$W/other\"")
+            .await;
+
+        let job = self.replace(b"new", "f").await;
+
+        assert_eq!(job.state, TransferState::Completed, "{job:?}");
+        assert_eq!(self.sh("cat \"$W/other\"").await, "new");
+        assert_eq!(self.sh("stat -c %a \"$W/f\"").await, "640");
+    }
+
+    async fn a_name_taken_meanwhile_is_kept_unless_agreed(&self) {
+        let content = noise(32 * 1024 * 1024, 5);
+        for (name, agreed) in [("taken", false), ("agreed", true)] {
+            let mut request = self.request(&content, name);
+            if agreed {
+                request = request.with_options(TransferOptions::default().agreed_to_replace());
+            }
+            let theirs = format!("printf theirs > \"$W/{name}\"");
+            let job = self.upload_during(request, &theirs).await;
+
+            let size = self.sh(&format!("wc -c < \"$W/{name}\"")).await;
+            if agreed {
+                assert_eq!(job.state, TransferState::Completed, "{job:?}");
+                assert_eq!(size, content.len().to_string());
+            } else {
+                assert!(
+                    matches!(&job.state, TransferState::Failed(why) if why.contains("already exists")),
+                    "{job:?}"
+                );
+                assert_eq!(size, "6");
+            }
+        }
+    }
+
+    async fn a_locked_folder_does_not_lock_its_files(&self) {
+        self.sh("mkdir \"$W/ro\" ; printf old > \"$W/ro/f\" ; chmod 555 \"$W/ro\"")
+            .await;
+        let before = self.sh("ls -i \"$W/ro\"").await;
+
+        let job = self.replace(b"new", "ro/f").await;
+
+        assert_eq!(job.state, TransferState::Completed, "{job:?}");
+        assert_eq!(self.sh("cat \"$W/ro/f\"").await, "new");
+        assert_eq!(self.sh("ls -i \"$W/ro\"").await, before);
+        self.sh("chmod 755 \"$W/ro\"").await;
+    }
+
+    async fn a_locked_file_is_refused(&self) {
+        self.sh("printf old > \"$W/locked\" ; chmod 444 \"$W/locked\"")
+            .await;
+
+        let job = self.replace(b"new", "locked").await;
+
+        assert!(
+            matches!(&job.state, TransferState::Failed(why) if why.contains("permission denied")),
+            "{job:?}"
+        );
+        assert_eq!(self.sh("cat \"$W/locked\"").await, "old");
+    }
+
+    async fn a_folder_is_merged(&self) {
+        let tree = self.local.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        let agreed = TransferOptions::default().agreed_to_replace();
+        for content in ["one", "two"] {
+            std::fs::write(tree.join("a"), content).unwrap();
+            let to = format!("{}/tree", self.work);
+            let request = TransferRequest::upload(TransferProtocol::Scp, tree.clone(), to);
+            let job = finish(&self.queue, request.with_options(agreed)).await;
+            assert_eq!(job.state, TransferState::Completed, "{job:?}");
+            assert_eq!(self.sh("cat \"$W/tree/a\"").await, content);
+            self.sh("test -e \"$W/tree/own\" || printf keep > \"$W/tree/own\"")
+                .await;
+        }
+        assert_eq!(self.sh("cat \"$W/tree/own\"").await, "keep");
+    }
+
+    async fn a_short_disk_is_enough_for_one_copy_and_for_a_restart(&self, disk: &str) {
+        const MIB: usize = 1024 * 1024;
+        let fill = |name: &str, mib: usize| {
+            format!("dd if=/dev/zero of='{disk}/{name}' bs=1048576 count={mib} 2>/dev/null")
+        };
+        let request = |content: &[u8]| {
+            let mut request = self.request(content, "unused");
+            request.remote_path = format!("{disk}/f");
+            request.with_options(TransferOptions::default().agreed_to_replace())
+        };
+
+        // 24 MiB are free: too little for a second copy, enough to write over the old file.
+        self.sh(&fill("f", 40)).await;
+        let job = finish(&self.queue, request(&noise(30 * MIB, 6))).await;
+        assert_eq!(job.state, TransferState::Completed, "{job:?}");
+        let size = self.sh(&format!("wc -c < '{disk}/f'")).await;
+        assert_eq!(size, (30 * MIB).to_string());
+
+        // The disk fills up during the upload, so its last step fails half way.
+        self.sh(&format!(
+            "rm '{disk}/f' ; {} ; chmod 644 '{disk}/f'",
+            fill("f", 8)
+        ))
+        .await;
+        let content = noise(24 * MIB, 7);
+        let stopped = self
+            .upload_during(request(&content), &fill("other", 28))
+            .await;
+        let part = stopped.remote_part();
+        assert!(
+            matches!(&stopped.state, TransferState::Failed(why)
+                if why.contains(&part) && why.contains("make space")),
+            "{stopped:?}"
+        );
+        assert!(stopped.part_is_only_copy);
+        let sum = self.sh(&format!("sha256sum < '{part}'")).await;
+        assert!(sum.starts_with(&sha256(&content)), "{sum}");
+
+        // The disk is still full, and the local file is gone.
+        std::fs::remove_file(&stopped.local_path).unwrap();
+        assert!(self.queue.retry(stopped.id));
+        let again = self.queue.wait(stopped.id).await.expect("job");
+        assert!(!again.part_is_only_copy, "{again:?}");
+        let sum = self.sh(&format!("sha256sum < '{disk}/f'")).await;
+        assert!(sum.starts_with(&sha256(&content)), "{sum}");
+        assert_eq!(self.sh(&format!("stat -c %a '{disk}/f'")).await, "600");
+        assert_eq!(self.sh(&format!("ls -A '{disk}'")).await, "f\nother");
+        self.sh(&format!("rm '{disk}/f' '{disk}/other'")).await;
+    }
+
+    async fn a_leftover_is_discarded(&self) {
+        let job = self.replace(b"new", "f").await;
+        self.sh(&format!("printf part > '{}'", job.remote_part()))
+            .await;
+
+        self.queue.discard_part(job).await;
+    }
+
+    async fn finish(self) {
+        let left = self.sh("find \"$W\" -name '*.transitus-part'").await;
+        assert_eq!(left, "", "no temporary file is left");
+        self.sh("rm -rf \"$W\"").await;
+        self.client.disconnect().await.expect("disconnect");
+    }
+}
+
+/// Uploads that go to a temporary name first, with the shell and the programs of a Debian
+/// account that has `noclobber` set and of a BusyBox account.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an OpenSSH server; run scripts/scp-e2e.sh"]
+async fn uploads_replace_files_safely_in_real_shells() {
+    for user in ["TRANSITUS_SCP_E2E_USER", "TRANSITUS_SCP_E2E_BUSYBOX_USER"] {
+        let Some(uploads) = Uploads::start(user).await else {
+            return;
+        };
+        let flags = uploads.sh("echo \"$-\"").await;
+        assert_eq!(
+            flags.contains('C'),
+            user == "TRANSITUS_SCP_E2E_USER",
+            "only this account has noclobber set: {flags}"
+        );
+        uploads.replacing_keeps_mode_and_links().await;
+        uploads.a_name_taken_meanwhile_is_kept_unless_agreed().await;
+        uploads.a_locked_folder_does_not_lock_its_files().await;
+        uploads.a_locked_file_is_refused().await;
+        uploads.a_folder_is_merged().await;
+        let disk = env("TRANSITUS_SCP_E2E_SMALL_DISK").expect("TRANSITUS_SCP_E2E_SMALL_DISK");
+        uploads
+            .a_short_disk_is_enough_for_one_copy_and_for_a_restart(&disk)
+            .await;
+        uploads.a_leftover_is_discarded().await;
+        uploads.finish().await;
+    }
 }
 
 /// The shell file system of an SCP session against OpenSSH's shell and GNU coreutils, on a

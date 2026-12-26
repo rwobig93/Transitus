@@ -20,7 +20,7 @@ use super::{
     RemoteExit, ScpOptions, ScpPipe, Server, exit_failure, explain, hang_up, or_cancel, wait_exit,
 };
 use crate::BoxFuture;
-use crate::sftp::EntryKind;
+use crate::sftp::{EntryKind, SftpError};
 use crate::transfer::paths::{self, remote_file_name, remote_parent};
 use crate::transfer::{
     ConflictPolicy, TransferContext, TransferError, TransferJob, TransferOutcome,
@@ -35,10 +35,9 @@ const DIR_MODE: u32 = 0o755;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How scp words a path that does not exist (`strerror(ENOENT)`).
 const NOT_FOUND: &str = "No such file or directory";
-/// Modes sent for the temporary sibling of an upload that replaces something, which may be
+/// The mode sent for the temporary sibling of an upload that replaces a file, which may be
 /// private.
 const PRIVATE_FILE_MODE: u32 = 0o600;
-const PRIVATE_DIR_MODE: u32 = 0o700;
 /// The note of an upload that stopped while it wrote to the real name.
 const INCOMPLETE_NOTE: &str = "What is on the server may be incomplete";
 
@@ -94,18 +93,14 @@ impl Plan {
         }
     }
 
-    /// Sends the whole upload to the temporary sibling `part` instead.
+    /// Sends the whole upload to the temporary sibling `part` instead, a file that only the user
+    /// can read when `private`.
     fn send_to(&mut self, part: &str, private: bool) {
-        let name_of = |name: &mut String| part.rsplit('/').next().unwrap_or(part).clone_into(name);
+        let part = part.rsplit('/').next().unwrap_or(part);
         match self.ops.first_mut() {
-            Some(Op::Enter { name, mode, .. }) => {
-                name_of(name);
-                if private {
-                    *mode = PRIVATE_DIR_MODE;
-                }
-            }
+            Some(Op::Enter { name, .. }) => part.clone_into(name),
             Some(Op::File { name, mode, .. }) => {
-                name_of(name);
+                part.clone_into(name);
                 if private {
                     *mode = PRIVATE_FILE_MODE;
                 }
@@ -232,12 +227,16 @@ pub(super) async fn upload(
 ) -> Result<TransferOutcome, TransferError> {
     let source = job.local_path.as_path();
     paths::check_local_target(source)?;
-    let stage = match or_cancel(ctx, stage::is_available(server)).await {
-        Ok(Ok(true)) => Some(Stage::new(server.connector, job, options.preserve_times)?),
+    let (stage, unanswered) = match or_cancel(ctx, stage::is_available(server)).await {
+        Ok(Ok(true)) => {
+            let stage = Stage::new(server.connector, job, options.preserve_times)?;
+            (Some(stage), None)
+        }
         // Nothing is written before the whole file that is there already has the real name.
         _ if job.part_is_only_copy => return Err(stage::unreachable_shell(job)),
-        Ok(Ok(false)) => None,
-        Ok(Err(err)) | Err(err) => return Err(err),
+        Ok(Ok(false)) => (None, None),
+        Ok(Err(err)) => (None, Some(err)),
+        Err(cancelled) => return Err(cancelled),
     };
     if let Some(stage) = stage.as_ref().filter(|_| job.part_is_only_copy) {
         stage.rescue(ctx).await?;
@@ -274,39 +273,82 @@ pub(super) async fn upload(
     }
 
     let Some(stage) = stage else {
-        let (result, wrote) = send(server, options, &parent, &plan, ctx).await;
-        if wrote && result.is_err() {
-            ctx.progress.set_note(INCOMPLETE_NOTE);
+        if let Some(unanswered) = unanswered {
+            let look = nothing_to_lose(server, job, &plan, unanswered);
+            or_cancel(ctx, look).await??;
         }
-        return result.map(|()| TransferOutcome::Completed);
+        return send_in_place(server, options, &parent, &plan, ctx).await;
     };
-    let existing = or_cancel(ctx, stage.prepare()).await??;
-    match (existing, plan.is_tree) {
-        (Existing::Folder, false) => {
-            return Err(TransferError::Remote(format!("`{shown}` is a directory")));
-        }
-        (Existing::File, true) => {
-            return Err(TransferError::Remote(format!(
-                "`{shown}` exists and is not a directory"
-            )));
-        }
-        (Existing::Nothing, _) => {}
-        // It appeared after the first look.
-        _ if !job.options.may_replace() => return kept(job),
-        _ => {}
+    let look = or_cancel(ctx, stage.prepare(plan.total)).await??;
+    if look.existing != Existing::Nothing
+        && let Some(outcome) = keep_or_go_on(job, plan.is_tree, look.existing)?
+    {
+        return Ok(outcome);
     }
-    plan.send_to(&job.remote_part(), existing != Existing::Nothing);
+    if look.locked {
+        return Err(SftpError::PermissionDenied(shown).into());
+    }
+    if look.existing == Existing::Folder || !look.staged {
+        return send_in_place(server, options, &parent, &plan, ctx).await;
+    }
+    plan.send_to(&job.remote_part(), look.existing == Existing::File);
     let result = match send(server, options, &parent, &plan, ctx).await.0 {
-        Ok(()) => place(&stage, job, &plan, existing, ctx).await,
+        Ok(()) => place(&stage, job, &plan, look.existing, ctx).await,
         Err(err) => Err(err),
     };
-    if !matches!(
+    if matches!(
         result,
         Ok(TransferOutcome::Completed) | Err(TransferError::Stranded(_))
-    ) {
-        stage.discard().await;
+    ) || stage.discard().await
+    {
+        return result;
     }
-    result
+    let left = format!(
+        "A temporary file may be left at `{}`",
+        display_safe(&job.remote_part())
+    );
+    match result {
+        Err(err) if !matches!(err, TransferError::Cancelled | TransferError::Exists(_)) => {
+            Err(TransferError::Other(format!("{err}. {left}")))
+        }
+        result => {
+            ctx.progress.set_note(&left);
+            result
+        }
+    }
+}
+
+/// Sends `plan` to its real name right away.
+async fn send_in_place(
+    server: Server<'_>,
+    options: &ScpOptions,
+    parent: &str,
+    plan: &Plan,
+    ctx: &TransferContext,
+) -> Result<TransferOutcome, TransferError> {
+    let (result, wrote) = send(server, options, parent, plan, ctx).await;
+    if wrote && result.is_err() {
+        ctx.progress.set_note(INCOMPLETE_NOTE);
+    }
+    result.map(|()| TransferOutcome::Completed)
+}
+
+/// Refuses an upload over an existing file while the server gives no answer about its shell
+/// (`unanswered`): with one, the old file might be safe until the new one is complete.
+async fn nothing_to_lose(
+    server: Server<'_>,
+    job: &TransferJob,
+    plan: &Plan,
+    unanswered: TransferError,
+) -> Result<(), TransferError> {
+    match (probe(server, &job.remote_path).await, plan.is_tree) {
+        (Remote::Missing, _) | (Remote::Dir, true) => Ok(()),
+        _ => Err(TransferError::Other(format!(
+            "{unanswered}, so `{}` was not replaced; restart the transfer, or delete the file on \
+             the server first",
+            display_safe(&job.remote_path)
+        ))),
+    }
 }
 
 /// Sends `plan` into the server's folder `parent`. Also returns whether the server had agreed to
@@ -338,8 +380,8 @@ async fn send(
     (result, sender.wrote)
 }
 
-/// Puts the complete upload at the temporary sibling in place, over what `existing` says is
-/// there only when the job may replace it.
+/// Puts the complete upload at the temporary sibling in place, over the file that `existing`
+/// says is there only when the job may replace it.
 async fn place(
     stage: &Stage<'_>,
     job: &TransferJob,
@@ -347,22 +389,43 @@ async fn place(
     existing: Existing,
     ctx: &TransferContext,
 ) -> Result<TransferOutcome, TransferError> {
-    if existing == Existing::Nothing && or_cancel(ctx, stage.move_in_place()).await?? {
-        return Ok(TransferOutcome::Completed);
+    if existing == Existing::Nothing {
+        let taken_by = or_cancel(ctx, stage.move_in_place()).await??;
+        if taken_by == Existing::Nothing {
+            return Ok(TransferOutcome::Completed);
+        }
+        if let Some(outcome) = keep_or_go_on(job, plan.is_tree, taken_by)? {
+            return Ok(outcome);
+        }
+        if taken_by == Existing::Folder {
+            return Err(TransferError::Other(format!(
+                "the folder `{}` appeared during the upload; restart the transfer to add to it",
+                display_safe(&job.remote_path)
+            )));
+        }
     }
-    if !job.options.may_replace() {
-        return kept(job);
-    }
-    stage.replace(plan.is_tree, ctx).await?;
+    stage.replace(ctx).await?;
     Ok(TransferOutcome::Completed)
 }
 
-/// The end of an upload whose destination exists and may not be replaced.
-fn kept(job: &TransferJob) -> Result<TransferOutcome, TransferError> {
-    if job.options.conflict == ConflictPolicy::Skip {
-        return Ok(TransferOutcome::Skipped);
+/// What an upload does about `existing` at its destination: end, or (`Ok(None)`) go on.
+fn keep_or_go_on(
+    job: &TransferJob,
+    is_tree: bool,
+    existing: Existing,
+) -> Result<Option<TransferOutcome>, TransferError> {
+    let shown = display_safe(&job.remote_path);
+    match (existing, is_tree) {
+        (Existing::Folder, false) => {
+            Err(TransferError::Remote(format!("`{shown}` is a directory")))
+        }
+        (Existing::File, true) => Err(TransferError::Remote(format!(
+            "`{shown}` exists and is not a directory"
+        ))),
+        _ if job.options.may_replace() => Ok(None),
+        _ if job.options.conflict == ConflictPolicy::Skip => Ok(Some(TransferOutcome::Skipped)),
+        _ => Err(TransferError::Exists(shown)),
     }
-    Err(TransferError::Exists(display_safe(&job.remote_path)))
 }
 
 /// What the remote path is right now.

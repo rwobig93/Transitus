@@ -620,6 +620,36 @@ async fn ftp_e2e_overwrite_follows_the_conflict_policy() {
     work.finish().await;
 }
 
+/// vsftpd leaves dotfiles out of a plain `LIST`, which is the only place it tells modes.
+#[tokio::test]
+#[ignore = "needs vsftpd or ProFTPD; run scripts/ftp-e2e.sh"]
+async fn ftp_e2e_a_replaced_private_dotfile_stays_private() {
+    let target = Target::from_env();
+    let work = Workspace::open(&target, "dotfile").await;
+    work.put(".env", b"old").await;
+    let path = work.remote(".env");
+    bounded(work.fs.set_permissions(&path, 0o600))
+        .await
+        .expect("chmod");
+
+    let source = work.local("new.env");
+    std::fs::write(&source, b"new").expect("write");
+    let job = work
+        .upload(&source, ".env", ConflictPolicy::Overwrite)
+        .await;
+
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(job.note, None);
+    let stat = bounded(work.fs.stat(&path)).await.expect("stat");
+    let mode = match stat.expect("exists").mode {
+        Some(mode) => Some(mode),
+        None => bounded(work.fs.listed_mode(&path)).await.expect("listed"),
+    };
+    assert_eq!(mode, Some(0o600), "{}", target.server);
+    bounded(work.fs.remove_file(&path)).await.expect("delete");
+    work.finish().await;
+}
+
 #[tokio::test]
 #[ignore = "needs vsftpd or ProFTPD; run scripts/ftp-e2e.sh"]
 async fn ftp_e2e_creates_renames_and_deletes() {

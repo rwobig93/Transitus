@@ -131,6 +131,12 @@ impl Filesystems {
                 MarkOfTheWeb::mark_all(paths).await;
                 Message::DownloadsMarked
             }
+            Effect::DiscardScpParts { jobs, queue } => {
+                for job in jobs {
+                    queue.discard_part(job).await;
+                }
+                Message::PartsDiscarded
+            }
             effect => match self.remote {
                 Some(remote) => run_remote_effect(effect, remote).await,
                 None => Message::Planned(Err(strings::SFTP_TYPED_DISABLED.to_owned())),
@@ -193,6 +199,7 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
         | Effect::ResolveRenames { .. }
         | Effect::CollectDrops
         | Effect::MarkDownloads { .. }
+        | Effect::DiscardScpParts { .. }
         | Effect::CreateDir {
             side: Side::Local, ..
         }

@@ -34,11 +34,13 @@
 //!
 //! - No resume: [`ConflictPolicy::Resume`] skips a destination that already has the right size
 //!   and otherwise starts over.
-//! - The protocol has no rename. On a server with a POSIX shell an upload goes to a temporary
-//!   sibling and the shell puts it in place ([`stage`]). Elsewhere it is written under the real
-//!   name, so one that fails or is cancelled can leave a truncated file there (the SFTP backend
-//!   never does); one queue writes a destination with one job at a time, but such uploads from
-//!   two queues can interleave.
+//! - The protocol has no rename. On a server with a POSIX shell the upload of a file, or of a
+//!   folder that is not there yet, goes to a temporary sibling and the shell puts it in place
+//!   ([`stage`]). Elsewhere, into a folder that exists, and where the folder takes no new names or
+//!   has no space for two copies, it is written under the real name, so one that fails or is
+//!   cancelled can leave a truncated file there (the SFTP backend never does); one queue writes a
+//!   destination with one job at a time, but such uploads from two queues can interleave. A
+//!   server that gives no answer about its shell gets no upload over an existing file.
 //! - The protocol cannot ask whether a file exists, so [`ConflictPolicy::Fail`], `Skip` and
 //!   `Resume` on an upload first look with a short `scp -f` (an extra channel); a server that
 //!   cannot answer that makes the job fail with a hint to choose overwrite. For a directory
@@ -127,6 +129,8 @@ pub struct RemoteExit {
     pub signal: Option<String>,
     /// The tail of what it wrote to stderr, control characters removed.
     pub stderr: String,
+    /// The server ended the channel itself, rather than the connection being lost.
+    pub closed: bool,
 }
 
 impl RemoteExit {
@@ -150,6 +154,11 @@ impl RemoteExit {
         text
     }
 
+    /// Whether the server said that the command ended, if only by closing its channel.
+    fn answered(&self) -> bool {
+        self.closed || self.status.is_some() || self.signal.is_some()
+    }
+
     /// Whether the command reported a failure.
     fn failed(&self) -> bool {
         self.signal.is_some() || self.status.is_some_and(|status| status != 0)
@@ -168,7 +177,8 @@ pub struct ScpPipe {
 
 /// Starts remote commands for the backend.
 pub trait ScpConnector: Send + Sync {
-    /// Runs `command` (`scp -t ...` or `scp -f ...`) on a new exec channel.
+    /// Runs `command` (`scp -t ...` or `scp -f ...`) on a new exec channel. A server that
+    /// refuses the exec request is [`TransferError::ExecRefused`].
     fn open<'a>(&'a self, command: &'a str) -> BoxFuture<'a, Result<ScpPipe, TransferError>>;
 }
 
@@ -255,6 +265,21 @@ impl TransferBackend for ScpBackend {
                 TransferDirection::Download => {
                     sink::download(server, &self.options, &job, &ctx).await
                 }
+            }
+        })
+    }
+
+    fn discard_part(&self, job: TransferJob) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let server = Server {
+                connector: self.connector.as_ref(),
+                commands: &self.commands,
+            };
+            if job.direction == TransferDirection::Upload
+                && let Ok(true) = stage::is_available(server).await
+                && let Ok(stage) = stage::Stage::new(server.connector, &job, false)
+            {
+                stage.discard().await;
             }
         })
     }
@@ -445,6 +470,7 @@ mod tests {
             status: Some(127),
             signal: None,
             stderr: "sh: scp: command not found\n".into(),
+            closed: true,
         };
         assert!(exit.failed());
         assert_eq!(

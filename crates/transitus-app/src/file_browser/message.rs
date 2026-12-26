@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use iced::Point;
 use iced::keyboard::Modifiers;
 use transitus_ssh::sftp::{DeleteReport, PlanSkip};
-use transitus_ssh::transfer::{CancelToken, TransferId, TransferRequest};
+use transitus_ssh::transfer::{
+    CancelToken, TransferId, TransferJob, TransferQueue, TransferRequest,
+};
 
 use super::action::{Folder, PlanItem};
 use super::browser::{Listing, Side};
@@ -324,6 +326,11 @@ pub enum Effect {
     DiscardParts {
         local: Vec<PathBuf>,
         remote: Vec<String>,
+    },
+    /// Removes what removed SCP uploads left on the server under a temporary name.
+    DiscardScpParts {
+        jobs: Vec<TransferJob>,
+        queue: TransferQueue,
     },
     /// Writes the Mark of the Web on finished downloads into the user's folders.
     MarkDownloads {

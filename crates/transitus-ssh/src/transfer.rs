@@ -62,6 +62,16 @@ pub(crate) fn complete_upload_at(part: &str) -> String {
     format!("the complete upload is at `{}`", paths::display_safe(part))
 }
 
+/// The error for a finished upload that is neither at its temporary name nor in place.
+pub(crate) fn complete_upload_gone(job: &TransferJob) -> TransferError {
+    TransferError::Other(format!(
+        "neither `{}` nor `{}` is the complete upload now; check the folder on the server, \
+         then remove this transfer and upload the file again",
+        paths::display_safe(&job.remote_path),
+        paths::display_safe(&job.remote_part())
+    ))
+}
+
 /// The note of a queued job whose destination another job is writing.
 const WAITING_NOTE: &str = "Waiting for another transfer to this file";
 
@@ -408,6 +418,10 @@ pub enum TransferError {
     Local(String),
     #[error("remote error: {0}")]
     Remote(String),
+    /// The server opened a channel and refused to run the command on it: a definite answer,
+    /// unlike a channel it cannot open or a request it never answers.
+    #[error("remote error: {0}")]
+    ExecRefused(String),
     /// The upload is complete, but replacing the old file with it failed and may have damaged or
     /// removed the old one. The text says where the complete upload is, and the backend left it
     /// there.
@@ -520,6 +534,12 @@ pub trait TransferBackend: Send + Sync {
         job: TransferJob,
         ctx: TransferContext,
     ) -> BoxFuture<'_, Result<TransferOutcome, TransferError>>;
+
+    /// Removes the temporary file the finished `job` may have left on a server whose files are
+    /// not reached through a [`RemoteFs`](crate::sftp::RemoteFs). Nothing by default.
+    fn discard_part(&self, _job: TransferJob) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Looks at a path on the server when there is no file system to stat it with (SCP). One look
@@ -784,6 +804,15 @@ impl TransferQueue {
         self.shared.schedule();
     }
 
+    /// Lets the backend of `job` remove the temporary file it may have left on the server, unless
+    /// that may be the only whole copy.
+    pub async fn discard_part(&self, job: TransferJob) {
+        let backend = self.shared.lock().backends.get(&job.protocol).cloned();
+        if let Some(backend) = backend.filter(|_| !job.part_is_only_copy) {
+            backend.discard_part(job).await;
+        }
+    }
+
     /// How many jobs may run at once; `None` for no cap.
     pub fn max_concurrent(&self) -> Option<NonZeroUsize> {
         self.shared.lock().max_concurrent
@@ -996,4 +1025,4 @@ impl TransferQueue {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -496,6 +496,13 @@ impl russh::server::Handler for FixtureHandler {
         reply: russh::server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if (self.behavior.scp.as_ref()).is_some_and(|scp| scp.refuses_channel(self.channels.len()))
+        {
+            reply
+                .reject(russh::ChannelOpenFailure::ResourceShortage)
+                .await;
+            return Ok(());
+        }
         reply.accept().await;
         self.log("channel:session");
         self.logged.insert(channel.id());
@@ -562,7 +569,8 @@ impl russh::server::Handler for FixtureHandler {
         if scp_server::ScpServer::handles(&command)
             && let Some(server) = self.behavior.scp.clone()
         {
-            let Some(stream) = self.take_stream(channel) else {
+            let refused = server.refuses(&command);
+            let Some(stream) = (!refused).then(|| self.take_stream(channel)).flatten() else {
                 session.channel_failure(channel)?;
                 return Ok(());
             };

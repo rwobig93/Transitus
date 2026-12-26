@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
-use common::scp_server::{FakeShell, FakeTools, Finish, ScpServer};
+use common::scp_server::{BeforeUpload, FakeShell, FakeTools, Finish, ScpServer};
 use common::sftp_server::SftpFiles;
 use common::{Behavior, TestServer, bounded, connect_with_password, password_behavior, wait_idle};
 use sha2::{Digest, Sha256};
@@ -582,6 +582,8 @@ fn names_in(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect()
 }
 
@@ -1906,8 +1908,21 @@ async fn a_failed_scp_replace_keeps_the_whole_upload_and_says_where() {
     assert!(job.part_is_only_copy);
     assert_eq!(std::fs::read(f.remote_file(&part)).unwrap(), b"new");
 
-    // The kept upload goes in place even when the local file has gone since.
+    // With the disk still full the upload takes the place of the damaged file.
+    let second = f.upload(&f.local("x.txt"), "/srv/y.txt", overwrite()).await;
+    assert_eq!(second.state, TransferState::Completed, "{second:?}");
+    let second = f.upload(&f.local("x.txt"), "/srv/y.txt", overwrite()).await;
+    assert!(second.part_is_only_copy, "{second:?}");
     std::fs::remove_file(f.local("x.txt")).unwrap();
+    assert!(f.queue.retry(second.id));
+    let retried = bounded(f.queue.wait(second.id)).await.unwrap();
+    assert!(!retried.part_is_only_copy, "{retried:?}");
+    let note = retried.note.as_deref().unwrap_or_default();
+    assert!(note.contains("only your account"), "{retried:?}");
+    assert_eq!(std::fs::read(f.remote_file("/srv/y.txt")).unwrap(), b"new");
+    std::fs::remove_file(f.remote_file("/srv/y.txt")).unwrap();
+
+    // The kept upload goes in place even when the local file has gone since.
     full.store(false, Ordering::SeqCst);
     assert!(f.queue.retry(job.id));
     let retried = bounded(f.queue.wait(job.id)).await.unwrap();
@@ -1915,6 +1930,175 @@ async fn a_failed_scp_replace_keeps_the_whole_upload_and_says_where() {
     assert!(!retried.part_is_only_copy, "{retried:?}");
     assert_eq!(std::fs::read(f.remote_file("/srv/x.txt")).unwrap(), b"new");
     assert_eq!(names_in(&f.remote_file("/srv")), ["x.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_scp_upload_goes_in_place_where_a_second_copy_cannot() {
+    let no_new_names = BeforeUpload {
+        no_new_names: true,
+        ..BeforeUpload::default()
+    };
+    let short_disk = BeforeUpload {
+        free_kib: Some(1),
+        ..BeforeUpload::default()
+    };
+    for limits in [no_new_names, short_disk] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let f = staging(|mut server| {
+            server.before_upload = limits;
+            let (seen, srv) = (seen.clone(), server.root.join("srv"));
+            server.after_sink(move || seen.lock().unwrap().extend(names_in(&srv)))
+        })
+        .await;
+        std::fs::write(f.local("x.txt"), [b'n'; 4000]).unwrap();
+        std::fs::write(f.remote_file("/srv/x.txt"), b"old").unwrap();
+
+        let job = f.upload(&f.local("x.txt"), "/srv/x.txt", overwrite()).await;
+
+        assert_eq!(job.state, TransferState::Completed, "{job:?}");
+        let content = std::fs::read(f.remote_file("/srv/x.txt")).unwrap();
+        assert_eq!(content, [b'n'; 4000]);
+        assert_eq!(*seen.lock().unwrap(), ["x.txt"], "{limits:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_scp_upload_over_a_file_that_cannot_be_written_sends_nothing() {
+    let f = staging(|mut server| {
+        server.before_upload.locked = true;
+        server
+    })
+    .await;
+    std::fs::write(f.local("x.txt"), b"new").unwrap();
+    std::fs::write(f.remote_file("/srv/x.txt"), b"old").unwrap();
+
+    let job = f.upload(&f.local("x.txt"), "/srv/x.txt", overwrite()).await;
+
+    assert!(failed_reason(&job).contains("permission denied"), "{job:?}");
+    assert!(f.commands().is_empty(), "{:?}", f.commands());
+    assert_eq!(std::fs::read(f.remote_file("/srv/x.txt")).unwrap(), b"old");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_scp_upload_into_a_folder_that_exists_says_it_may_be_incomplete() {
+    let f = staging(ScpServer::stalling).await;
+    std::fs::create_dir(f.local("t")).unwrap();
+    std::fs::write(f.local("t/big.bin"), noise(16 * 1024 * 1024, 9)).unwrap();
+    std::fs::create_dir(f.remote_file("/srv/t")).unwrap();
+    std::fs::write(f.remote_file("/srv/t/own.txt"), b"keep").unwrap();
+    let request = TransferRequest::upload(TransferProtocol::Scp, f.local("t"), "/srv/t");
+    let id = f.start_sending(request.with_options(overwrite())).await;
+
+    assert!(f.queue.cancel(id));
+    let job = bounded(f.queue.wait(id)).await.unwrap();
+
+    let note = job.note.as_deref().unwrap_or_default();
+    assert!(note.contains("incomplete"), "{job:?}");
+    assert_eq!(names_in(&f.remote_file("/srv")), ["t"]);
+    assert_eq!(names_in(&f.remote_file("/srv/t")), ["big.bin", "own.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_appears_during_an_scp_upload_is_left_alone() {
+    let f = staging(|server| {
+        let taken = server.root.join("srv/t");
+        server.after_sink(move || {
+            let _ = std::fs::create_dir(&taken);
+        })
+    })
+    .await;
+    std::fs::create_dir(f.local("t")).unwrap();
+    std::fs::write(f.local("t/a.txt"), b"mine").unwrap();
+
+    let job = f.upload(&f.local("t"), "/srv/t", overwrite()).await;
+    assert!(failed_reason(&job).contains("restart"), "{job:?}");
+    assert!(names_in(&f.remote_file("/srv/t")).is_empty());
+    assert_eq!(names_in(&f.remote_file("/srv")), ["t"]);
+
+    assert!(f.queue.retry(job.id));
+    let job = bounded(f.queue.wait(job.id)).await.unwrap();
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(names_in(&f.remote_file("/srv/t")), ["a.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_answer_about_the_shell_an_scp_upload_replaces_nothing() {
+    let refuse = Arc::new(AtomicBool::new(false));
+    let f = staging(|mut server| {
+        server.refuse_next_channel = refuse.clone();
+        server
+    })
+    .await;
+    std::fs::write(f.local("x.txt"), b"new").unwrap();
+    std::fs::create_dir(f.local("t")).unwrap();
+    std::fs::write(f.local("t/a.txt"), b"new").unwrap();
+    std::fs::write(f.remote_file("/srv/x.txt"), b"old").unwrap();
+    std::fs::create_dir(f.remote_file("/srv/t")).unwrap();
+
+    // The first channel of the upload is the one for the check.
+    refuse.store(true, Ordering::SeqCst);
+    let refused = f.upload(&f.local("x.txt"), "/srv/x.txt", overwrite()).await;
+    let reason = failed_reason(&refused);
+    assert!(reason.contains("did not answer"), "{reason}");
+    assert!(reason.contains("restart"), "{reason}");
+    assert_eq!(std::fs::read(f.remote_file("/srv/x.txt")).unwrap(), b"old");
+    // Nothing is lost where nothing has the name, or where the upload is added to a folder.
+    for (local, remote) in [("x.txt", "/srv/new.txt"), ("t", "/srv/t")] {
+        refuse.store(true, Ordering::SeqCst);
+        let job = f.upload(&f.local(local), remote, overwrite()).await;
+        assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    }
+
+    assert!(f.queue.retry(refused.id));
+    let job = bounded(f.queue.wait(refused.id)).await.unwrap();
+    assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    assert_eq!(std::fs::read(f.remote_file("/srv/x.txt")).unwrap(), b"new");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_only_runs_scp_has_its_files_replaced_in_place() {
+    let f = Fixture::start_with(
+        |mut server| {
+            server.scp_only = true;
+            server
+        },
+        ScpOptions::default(),
+    )
+    .await;
+    std::fs::write(f.local("x.txt"), b"new").unwrap();
+    std::fs::write(f.remote_file("/srv/x.txt"), b"old").unwrap();
+    let agreed = TransferOptions::default().agreed_to_replace();
+
+    for _ in 0..2 {
+        let job = f.upload(&f.local("x.txt"), "/srv/x.txt", agreed).await;
+        assert_eq!(job.state, TransferState::Completed, "{job:?}");
+    }
+
+    assert_eq!(std::fs::read(f.remote_file("/srv/x.txt")).unwrap(), b"new");
+    assert_eq!(f.shell_checks(), 1, "the refusal is an answer");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_upload_to_a_device_that_only_runs_scp_says_it_may_be_incomplete() {
+    let f = Fixture::start_with(
+        |mut server| {
+            server.scp_only = true;
+            server.stalling()
+        },
+        ScpOptions::default(),
+    )
+    .await;
+    std::fs::write(f.local("big.bin"), noise(16 * 1024 * 1024, 9)).unwrap();
+    std::fs::write(f.remote_file("/srv/big.bin"), b"old").unwrap();
+    let request =
+        TransferRequest::upload(TransferProtocol::Scp, f.local("big.bin"), "/srv/big.bin");
+    let id = f.start_sending(request.with_options(overwrite())).await;
+
+    assert!(f.queue.cancel(id));
+    let job = bounded(f.queue.wait(id)).await.unwrap();
+
+    let note = job.note.as_deref().unwrap_or_default();
+    assert!(note.contains("incomplete"), "{job:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

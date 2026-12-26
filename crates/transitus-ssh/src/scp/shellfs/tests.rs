@@ -36,6 +36,8 @@ type Script = Box<dyn Fn(&str) -> Option<Reply> + Send + Sync>;
 /// command through `script` (`None` refuses to open the channel), recording what was asked.
 struct Scripted {
     shell: &'static [u8],
+    /// Whether the connection is lost instead of a command ending.
+    lost: Mutex<bool>,
     script: Script,
     asked: Mutex<Vec<String>>,
 }
@@ -51,6 +53,7 @@ impl Scripted {
     ) -> Arc<Self> {
         Arc::new(Self {
             shell,
+            lost: Mutex::default(),
             script: Box::new(script),
             asked: Mutex::new(Vec::new()),
         })
@@ -84,12 +87,14 @@ impl ScpConnector for Scripted {
         } else {
             (self.script)(command)
         };
+        let lost = *self.lost.lock().unwrap();
         Box::pin(async move {
             let reply = reply.ok_or_else(|| TransferError::Remote("refused".into()))?;
             let exit = RemoteExit {
-                status: Some(reply.status),
+                status: (!lost).then_some(reply.status),
                 signal: None,
                 stderr: reply.stderr,
+                closed: !lost,
             };
             Ok(ScpPipe {
                 reader: Box::new(std::io::Cursor::new(reply.stdout)),
@@ -294,6 +299,22 @@ async fn a_shell_that_is_not_posix_gets_no_command_at_all() {
         assert_eq!(fs.check().await, Err(ShellFsUnavailable::NotPosix));
         assert_eq!(server.asked(), [RemoteShell::PROBE]);
     }
+}
+
+#[tokio::test]
+async fn a_shell_that_did_not_answer_is_asked_again() {
+    let server = Scripted::with_shell(b"", all_ok);
+    *server.lost.lock().unwrap() = true;
+    let fs = server.fs();
+    let unavailable = fs.check().await;
+    assert!(
+        matches!(&unavailable, Err(ShellFsUnavailable::CheckFailed(why)) if why.contains("did not answer")),
+        "{unavailable:?}"
+    );
+    assert!(server.commands().is_empty(), "nothing else was sent");
+
+    *server.lost.lock().unwrap() = false;
+    assert_eq!(fs.check().await, Err(ShellFsUnavailable::NotPosix));
 }
 
 #[tokio::test]

@@ -148,6 +148,24 @@ fn finished_and_active_states_are_classified() {
     assert!(!TransferState::Running.is_finished());
 }
 
+/// A queued upload to `remote`, outside any queue.
+pub(crate) fn upload_job(protocol: TransferProtocol, remote: &str) -> TransferJob {
+    TransferJob {
+        id: TransferId(1),
+        direction: TransferDirection::Upload,
+        protocol,
+        local_path: "a".into(),
+        remote_path: remote.into(),
+        state: TransferState::Queued,
+        bytes_done: 0,
+        bytes_total: None,
+        options: TransferOptions::default(),
+        note: None,
+        part_tag: "0a1b2c3d".into(),
+        part_is_only_copy: false,
+    }
+}
+
 #[test]
 fn an_invalid_transition_is_refused_and_changes_nothing() {
     let mut job = TransferJob {

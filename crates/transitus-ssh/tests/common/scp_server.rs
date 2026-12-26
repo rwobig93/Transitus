@@ -70,6 +70,17 @@ impl FakeShell {
     }
 }
 
+/// The limits of the server's files and folders, as the look before an upload finds them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BeforeUpload {
+    /// Existing files cannot be written.
+    pub locked: bool,
+    /// Folders take no new names from the shell.
+    pub no_new_names: bool,
+    /// The free space `df` prints.
+    pub free_kib: Option<u64>,
+}
+
 /// Serves `scp -t` and `scp -f` from `root`.
 #[derive(Clone)]
 pub struct ScpServer {
@@ -87,6 +98,11 @@ pub struct ScpServer {
     pub exit_status: u32,
     /// What answers the shell check.
     pub shell: FakeShell,
+    /// Refuse to run every command but `scp` and allow one open channel, as some network devices
+    /// do.
+    pub scp_only: bool,
+    /// When set, the server refuses to open the next channel.
+    pub refuse_next_channel: Arc<AtomicBool>,
     /// The commands of the POSIX shell for the client's shell file system (`ScpShellFs`);
     /// `None` answers them like a shell that has none of them.
     pub tools: Option<FakeTools>,
@@ -95,9 +111,11 @@ pub struct ScpServer {
     /// Permission bits set by `chmod` or by `scp -t` for what it creates (the files on disk keep
     /// theirs), by remote path.
     pub modes: Arc<Mutex<HashMap<String, u32>>>,
-    /// While set, a command that writes over existing files empties the first one and fails, like
-    /// a full disk.
+    /// While set, a command that writes over an existing file empties it and fails, like a full
+    /// disk.
     pub full_disk: Arc<AtomicBool>,
+    /// What the shell says about a file that is there before an upload over it.
+    pub before_upload: BeforeUpload,
     /// Called when everything an `scp -t` received is on disk, before the client hears of it.
     pub after_sink: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -112,10 +130,13 @@ impl ScpServer {
             finish: Finish::InOrder,
             exit_status: 0,
             shell: FakeShell::Posix,
+            scp_only: false,
+            refuse_next_channel: Arc::default(),
             tools: None,
             hostile_ls: None,
             modes: Arc::default(),
             full_disk: Arc::default(),
+            before_upload: BeforeUpload::default(),
             after_sink: None,
         }
     }
@@ -135,6 +156,16 @@ impl ScpServer {
     pub fn with_shell(mut self, shell: FakeShell) -> Self {
         self.shell = shell;
         self
+    }
+
+    /// Whether the server refuses to run `command` at all.
+    pub fn refuses(&self, command: &str) -> bool {
+        self.scp_only && !command.starts_with("scp ")
+    }
+
+    /// Whether the server refuses to open this channel while `open` others are.
+    pub fn refuses_channel(&self, open: usize) -> bool {
+        (self.scp_only && open > 0) || self.refuse_next_channel.swap(false, Ordering::SeqCst)
     }
 
     /// Whether `command` is for this server: `scp`, the client's shell check or a command of its
@@ -692,7 +723,7 @@ impl ScpServer {
             return shell_ok(found);
         }
         let rest = &command[SHELL_PREFIX.len()..];
-        if rest.starts_with("for c in cat cp mv rm ;") {
+        if rest.starts_with("for c in cat mv rm ;") {
             return shell_ok("transitus:ready\n");
         }
         if let Some(cd) = rest.strip_prefix("unset CDPATH; ") {
@@ -708,6 +739,9 @@ impl ScpServer {
         }
         let words = shell_split(rest);
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        if let Some(run) = self.staging_command(rest, &words) {
+            return run;
+        }
         match words.as_slice() {
             ["TZ=UTC0", "ls", options @ .., "--", path] => match tools.ls {
                 Some(flavour) => self.ls(flavour, &options.join(" "), path),
@@ -716,38 +750,6 @@ impl ScpServer {
             ["mkdir", "--", path] => self.mkdir(path),
             ["rm", "--", path] => self.rm(path),
             ["rm", "-rf", "--", part] => self.rm_tree(part),
-            // The first step of an upload that goes to a temporary name.
-            ["rm", "-rf", "--", part, "&&", "if", "test", "-d", dest, ..] => {
-                self.rm_tree(part);
-                let kind = self.resolve(dest).and_then(|(_, at)| at.metadata().ok());
-                shell_ok(match kind {
-                    Some(meta) if meta.is_dir() => "transitus:folder\n",
-                    Some(_) => "transitus:file\n",
-                    None => "",
-                })
-            }
-            // Its last step over something that exists, and that step tried again.
-            ["cat", "<", part, ">", dest, "&&", ..] => self.put_over(part, dest),
-            ["cp", "-R", "--", entries, dest, "&&", ..] => {
-                self.put_over(entries.trim_end_matches("/."), dest)
-            }
-            [
-                "if",
-                "test",
-                "-d",
-                part,
-                ";",
-                "then",
-                "cp",
-                "-R",
-                "--",
-                _,
-                dest,
-                ..,
-            ] => match self.resolve(part) {
-                Some((_, at)) if at.exists() => self.put_over(part, dest),
-                _ => shell_ok(Vec::new()),
-            },
             ["rmdir", "--", path] => self.rmdir(path),
             ["chmod", "--", bits, path] if tools.chmod => self.chmod(bits, path),
             [
@@ -987,34 +989,110 @@ impl ScpServer {
         shell_ok(Vec::new())
     }
 
-    /// Copies the contents of `part` over `dest` with their times, then removes `part`.
-    fn put_over(&self, part: &str, dest: &str) -> ShellRun {
-        fn copy(from: &Path, to: &Path, full: bool) -> std::io::Result<()> {
-            let meta = from.metadata()?;
-            if meta.is_dir() {
-                let _ = std::fs::create_dir(to);
-                for entry in std::fs::read_dir(from)? {
-                    let entry = entry?;
-                    copy(&entry.path(), &to.join(entry.file_name()), full)?;
-                }
-            } else {
-                std::fs::write(to, b"")?;
-                if full {
-                    return Err(std::io::Error::other("No space left on device"));
-                }
-                std::fs::write(to, std::fs::read(from)?)?;
+    /// Runs `rest` if it is a command of an upload that goes to a temporary name.
+    fn staging_command(&self, rest: &str, words: &[&str]) -> Option<ShellRun> {
+        let after = |before: &[&str]| {
+            let found = words
+                .windows(before.len() + 1)
+                .find(|w| w.starts_with(before));
+            found.map(|found| found[before.len()])
+        };
+        if rest.contains("echo transitus:sibling") {
+            Some(self.look_before_upload(after(&["rm", "-f", "--"])?, after(&["test", "-d"])?))
+        } else if rest.contains("echo transitus:gone") {
+            Some(self.finish_again(after(&["!", "-f"])?, after(&["ls", "-ldnL"])?))
+        } else if rest.contains("echo transitus:exists ; echo transitus:folder") {
+            let (part, dest) = (after(&["mv", "--"])?, after(&["test", "-d"])?);
+            Some(match self.kind_mark(dest) {
+                Some(kind) => shell_ok(format!("transitus:exists\n{kind}\n")),
+                None => self.mv_unless_taken(part, dest, ""),
+            })
+        } else if let ["cat", "<", part, ">|", dest, "&&", ..] = words {
+            Some(self.put_over(part, dest))
+        } else {
+            None
+        }
+    }
+
+    /// What the client's commands print about the thing at `path`, if there is one.
+    fn kind_mark(&self, path: &str) -> Option<&'static str> {
+        let (_, local) = self.resolve(path)?;
+        let meta = local.metadata().ok()?;
+        Some(if meta.is_dir() {
+            "transitus:folder"
+        } else {
+            "transitus:file"
+        })
+    }
+
+    fn look_before_upload(&self, part: &str, dest: &str) -> ShellRun {
+        self.rm_tree(part);
+        let kind = self.kind_mark(dest);
+        let mut out = kind.map_or_else(String::new, |kind| format!("{kind}\n"));
+        if kind == Some("transitus:file") {
+            if self.before_upload.locked {
+                out.push_str("transitus:locked\n");
             }
-            if let Ok(since) = meta.modified()?.duration_since(UNIX_EPOCH) {
-                set_mtime(to, since.as_secs());
+            let size = std::fs::metadata(self.local(dest)).map_or(0, |meta| meta.len());
+            out.push_str(&format!(
+                "-rw-r--r-- 1 1000 1000 {size} Jan  1 00:00 {dest}\n"
+            ));
+            if let Some(free) = self.before_upload.free_kib {
+                out.push_str("Filesystem 1024-blocks Used Available Capacity Mounted on\n");
+                out.push_str(&format!("/dev/sda1 1000000 1 {free} 50% /\n"));
+            }
+        }
+        if !self.before_upload.no_new_names {
+            out.push_str("transitus:sibling\n");
+        }
+        shell_ok(out)
+    }
+
+    /// Writes the contents of `part` over the file `dest` with its time, then removes `part`.
+    fn put_over(&self, part: &str, dest: &str) -> ShellRun {
+        let (from, to) = (self.local(part), self.local(dest));
+        let copied = || -> std::io::Result<()> {
+            let modified = from.metadata()?.modified()?;
+            std::fs::write(&to, b"")?;
+            if self.full_disk.load(Ordering::SeqCst) {
+                return Err(std::io::Error::other("No space left on device"));
+            }
+            std::fs::write(&to, std::fs::read(&from)?)?;
+            if let Ok(since) = modified.duration_since(UNIX_EPOCH) {
+                set_mtime(&to, since.as_secs());
             }
             Ok(())
-        }
-        let (Some((_, from)), Some((_, to))) = (self.resolve(part), self.resolve(dest)) else {
-            return shell_fail(1, "cannot open: No such file or directory");
         };
-        match copy(&from, &to, self.full_disk.load(Ordering::SeqCst)) {
+        match copied() {
             Ok(()) => self.rm_tree(part),
             Err(err) => shell_fail(1, format!("write error: {err}")),
+        }
+    }
+
+    fn finish_again(&self, part: &str, dest: &str) -> ShellRun {
+        let (from, to) = (self.local(part), self.local(dest));
+        if !from.is_file() {
+            let listed = std::fs::metadata(&to).map_or_else(
+                |_| String::new(),
+                |meta| {
+                    format!(
+                        "-rw-r--r-- 1 1000 1000 {} Jan  1 00:00 {dest}\n",
+                        meta.len()
+                    )
+                },
+            );
+            return shell_ok(format!("transitus:gone\n{listed}"));
+        }
+        if !to.exists() {
+            return self.mv_unless_taken(part, dest, "");
+        }
+        let written = self.put_over(part, dest);
+        if written.1.status == 0 {
+            return written;
+        }
+        match std::fs::rename(&from, &to) {
+            Ok(()) => shell_ok("transitus:moved\n"),
+            Err(err) => shell_fail(1, io_text(&err)),
         }
     }
 

@@ -46,7 +46,7 @@ use crate::transfer::paths::{self, display_safe};
 use crate::transfer::place::{self, Placed, Placement};
 use crate::transfer::{
     ConflictPolicy, TransferBackend, TransferContext, TransferDirection, TransferError,
-    TransferJob, TransferOutcome, complete_upload_at,
+    TransferJob, TransferOutcome, complete_upload_at, complete_upload_gone,
 };
 
 /// Bytes moved per read/write step; progress is reported and cancellation checked between steps.
@@ -520,12 +520,7 @@ impl FsTransferBackend {
             ctx.progress.release_only_copy();
             return Ok(());
         }
-        Err(TransferError::Other(format!(
-            "neither `{}` nor `{}` is the complete upload now; check the folder on the server, \
-             then remove this transfer and upload the file again",
-            display_safe(dest),
-            display_safe(&part)
-        )))
+        Err(complete_upload_gone(job))
     }
 
     /// Puts the complete upload at `part` over `old`, or over what took the name since.

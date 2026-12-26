@@ -60,7 +60,13 @@ impl SshExecConnector {
         let guard = Arc::new(self.probe.track(Resource::Channel));
         channel.exec(true, command.as_bytes()).await?;
         let mut pending = VecDeque::new();
-        crate::pty::wait_reply(&mut channel, "exec", self.timeout, &mut pending).await?;
+        if let Err(err) =
+            crate::pty::wait_reply(&mut channel, "exec", self.timeout, &mut pending).await
+        {
+            // A dropped channel stays open on the server, and some devices allow only one.
+            let _ = channel.close().await;
+            return Err(err);
+        }
 
         let (read, write) = channel.split();
         let (stdout_tx, stdout_rx) = mpsc::channel(STDOUT_QUEUE);
@@ -92,9 +98,13 @@ impl ScpConnector for SshExecConnector {
     fn open<'a>(&'a self, command: &'a str) -> BoxFuture<'a, Result<ScpPipe, TransferError>> {
         Box::pin(async move {
             self.open_channel(command).await.map_err(|err| {
-                TransferError::Remote(crate::transfer::paths::display_safe(&format!(
+                let reason = crate::transfer::paths::display_safe(&format!(
                     "cannot run scp on the server: {err}"
-                )))
+                ));
+                match err {
+                    SshError::ChannelRequestRefused(_) => TransferError::ExecRefused(reason),
+                    _ => TransferError::Remote(reason),
+                }
             })
         })
     }
@@ -162,9 +172,13 @@ async fn pump(
             // The remote ended its output; the exit report may still follow before the close.
             ChannelMsg::Eof => {
                 stdout = None;
+                exit.closed = true;
                 deadline.get_or_insert_with(|| Instant::now() + EXIT_GRACE);
             }
-            ChannelMsg::Close => break,
+            ChannelMsg::Close => {
+                exit.closed = true;
+                break;
+            }
             _ => {}
         }
     }

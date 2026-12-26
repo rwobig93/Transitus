@@ -2624,6 +2624,51 @@ async fn removing_failed_jobs_deletes_the_parts_they_kept() {
 }
 
 #[tokio::test]
+async fn removing_a_failed_scp_upload_asks_its_backend_to_discard_the_part() {
+    struct Fails(TransferError, std::sync::Mutex<Vec<String>>);
+    impl TransferBackend for Fails {
+        fn run(
+            &self,
+            _: TransferJob,
+            _: TransferContext,
+        ) -> BoxFuture<'_, Result<TransferOutcome, TransferError>> {
+            Box::pin(async {
+                Err(match &self.0 {
+                    TransferError::Stranded(why) => TransferError::Stranded(why.clone()),
+                    other => TransferError::Remote(other.to_string()),
+                })
+            })
+        }
+
+        fn discard_part(&self, job: TransferJob) -> BoxFuture<'_, ()> {
+            self.1.lock().unwrap().push(job.remote_part());
+            Box::pin(async {})
+        }
+    }
+    let only_copy = TransferError::Stranded("the complete upload is at `x`".to_owned());
+    for (error, discards) in [(connection_lost(), true), (only_copy, false)] {
+        let mut rig = Rig::new().await;
+        let queue = rig.browser.queue().clone();
+        let backend = Arc::new(Fails(error, std::sync::Mutex::default()));
+        queue.register_backend(TransferProtocol::Scp, backend.clone());
+        let mut parts = Vec::new();
+        let buttons: [fn(TransferId) -> Message; 2] = [Message::Remove, |_| Message::ClearFinished];
+        for button in buttons {
+            let upload = TransferRequest::upload(TransferProtocol::Scp, "f.bin", "/srv/f.bin");
+            let id = queue.enqueue(upload).unwrap();
+            let job = queue.wait(id).await.unwrap();
+            parts.push(job.remote_part());
+
+            rig.send(button(id)).await;
+
+            assert!(jobs(&rig).is_empty());
+        }
+        let discarded = backend.1.lock().unwrap().clone();
+        assert_eq!(discarded, if discards { parts } else { Vec::new() });
+    }
+}
+
+#[tokio::test]
 async fn a_part_that_another_job_still_writes_is_not_deleted() {
     let mut rig = Rig::new().await;
     let (down, part, _) = failed_jobs_with_parts(&mut rig).await;

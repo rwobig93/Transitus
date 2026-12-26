@@ -10,7 +10,7 @@ use transitus_ssh::sftp::mode;
 use transitus_ssh::transfer::paths::display_safe;
 use transitus_ssh::transfer::{
     CancelToken, ConflictPolicy, TransferDirection, TransferId, TransferJob, TransferProtocol,
-    TransferState,
+    TransferQueue, TransferState,
 };
 
 use super::action::{ActionItem, Folder, TransferAction};
@@ -710,7 +710,7 @@ impl FileBrowser {
             Message::Remove(id) => {
                 let job = self.queue.job(id);
                 match job.filter(|_| self.queue.remove(id)) {
-                    Some(job) => discard_parts_of(&[job]),
+                    Some(job) => discard_parts_of(&[job], &self.queue),
                     None => Vec::new(),
                 }
             }
@@ -722,7 +722,7 @@ impl FileBrowser {
                     .filter(|job| job.state.is_finished())
                     .collect();
                 self.queue.clear_finished();
-                discard_parts_of(&finished)
+                discard_parts_of(&finished, &self.queue)
             }
             Message::DismissNotice => {
                 self.notice = None;
@@ -1248,25 +1248,32 @@ impl FileBrowser {
     }
 }
 
-/// The effect that removes the temporary files the `gone` SFTP and FTP jobs left behind, except
-/// one that may be the only whole copy of its file.
-pub(super) fn discard_parts_of(gone: &[TransferJob]) -> Vec<Effect> {
-    let (mut local, mut remote) = (Vec::new(), Vec::new());
+/// The effects that remove the temporary files the `gone` jobs of `queue` left behind, except one
+/// that may be the only whole copy of its file. An SCP download never leaves any.
+pub(super) fn discard_parts_of(gone: &[TransferJob], queue: &TransferQueue) -> Vec<Effect> {
+    let (mut local, mut remote, mut scp) = (Vec::new(), Vec::new(), Vec::new());
     for job in gone.iter().filter(|job| {
-        matches!(job.protocol, TransferProtocol::Sftp | TransferProtocol::Ftp)
-            && matches!(
-                job.state,
-                TransferState::Failed(_) | TransferState::Cancelled
-            )
-            && !job.part_is_only_copy
+        matches!(
+            job.state,
+            TransferState::Failed(_) | TransferState::Cancelled
+        ) && !job.part_is_only_copy
     }) {
-        match job.direction {
-            TransferDirection::Download => local.push(job.local_part()),
-            TransferDirection::Upload => remote.push(job.remote_part()),
+        match (job.protocol, job.direction) {
+            (TransferProtocol::Scp, TransferDirection::Upload) => scp.push(job.clone()),
+            (TransferProtocol::Scp, TransferDirection::Download) => {}
+            (_, TransferDirection::Download) => local.push(job.local_part()),
+            (_, TransferDirection::Upload) => remote.push(job.remote_part()),
         }
     }
-    if local.is_empty() && remote.is_empty() {
-        return Vec::new();
+    let mut effects = Vec::new();
+    if !local.is_empty() || !remote.is_empty() {
+        effects.push(Effect::DiscardParts { local, remote });
     }
-    vec![Effect::DiscardParts { local, remote }]
+    if !scp.is_empty() {
+        effects.push(Effect::DiscardScpParts {
+            jobs: scp,
+            queue: queue.clone(),
+        });
+    }
+    effects
 }

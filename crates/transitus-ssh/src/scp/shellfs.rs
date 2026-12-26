@@ -16,7 +16,7 @@
 //!
 //! - Nothing is sent before the server's shell answered the probe like a POSIX shell
 //!   ([`RemoteShell::PROBE`], asked once per connection and shared with [`ScpBackend`]); any
-//!   other answer refuses every method without sending its command.
+//!   other answer, or none, refuses every method without sending its command.
 //! - Every path is one single-quoted word ([`RemoteShell::quote`]: no control characters, at
 //!   most 4096 bytes, `./` before a relative path that starts with `-`) after the `--` that
 //!   ends the options. No command has a recursive or forced flag, and `rename` refuses an
@@ -30,6 +30,7 @@
 
 mod parse;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -46,6 +47,7 @@ use crate::sftp::mode::MODE_MASK;
 use crate::sftp::{
     EntryKind, FileEntry, FsAbilities, RemoteFs, RemoteRead, RemoteWrite, SftpError, WriteMode,
 };
+use crate::transfer::TransferError;
 use crate::transfer::paths::{display_safe, remote_file_name};
 
 /// How long one command may take, from opening its channel to its exit report.
@@ -119,15 +121,19 @@ impl ScpShellFs {
 
     /// Whether the server can be browsed this way, and which changes it can make: the shell is
     /// POSIX, it has `ls`, and one form of `ls` lists the home folder. Asked once; later calls
-    /// give the same answer.
+    /// give the same answer, unless the server gave none about its shell.
     pub async fn check(&self) -> Result<FsAbilities, ShellFsUnavailable> {
-        self.checked.get_or_init(|| self.examine()).await.clone()
+        let checked = self.checked.get_or_try_init(|| async {
+            match self.shell.shell(self.connector.as_ref()).await {
+                Ok(RemoteShell::Posix) => Ok(self.examine().await),
+                Ok(RemoteShell::Other) => Ok(Err(ShellFsUnavailable::NotPosix)),
+                Err(err) => Err(ShellFsUnavailable::CheckFailed(err.to_string())),
+            }
+        });
+        checked.await?.clone()
     }
 
     async fn examine(&self) -> Result<FsAbilities, ShellFsUnavailable> {
-        if self.shell.shell(self.connector.as_ref()).await != RemoteShell::Posix {
-            return Err(ShellFsUnavailable::NotPosix);
-        }
         let ran = self
             .run(Self::TOOLS_PROBE, SHORT_OUTPUT_LIMIT)
             .await
@@ -164,11 +170,12 @@ impl ScpShellFs {
     /// Refuses unless the server's shell is POSIX (asking it the first time).
     async fn posix(&self) -> Result<(), SftpError> {
         match self.shell.shell(self.connector.as_ref()).await {
-            RemoteShell::Posix => Ok(()),
-            RemoteShell::Other => Err(SftpError::Protocol(format!(
+            Ok(RemoteShell::Posix) => Ok(()),
+            Ok(RemoteShell::Other) => Err(SftpError::Protocol(format!(
                 "{}, so files cannot be listed or changed over SCP",
                 ShellFsUnavailable::NotPosix
             ))),
+            Err(err) => Err(SftpError::Protocol(err.to_string())),
         }
     }
 
@@ -235,14 +242,22 @@ pub(super) async fn run_command(
     command: &str,
     limit: usize,
 ) -> Result<Ran, SftpError> {
+    let pipe = connector.open(command).await.map_err(not_opened)?;
+    read_command(pipe, limit).await
+}
+
+/// The error for a command that could not be started.
+pub(super) fn not_opened(err: TransferError) -> SftpError {
+    SftpError::Protocol(display_safe(&err.to_string()))
+}
+
+/// Reads at most `limit` bytes of the stdout of a started command, and how it ended.
+pub(super) async fn read_command(pipe: ScpPipe, limit: usize) -> Result<Ran, SftpError> {
     let ScpPipe {
         mut reader,
         mut writer,
         exit,
-    } = connector
-        .open(command)
-        .await
-        .map_err(|err| SftpError::Protocol(display_safe(&err.to_string())))?;
+    } = pipe;
     // Nothing is ever written to these commands; EOF makes one that reads stdin end.
     hang_up(writer.as_mut()).await;
     let mut stdout = Vec::new();
@@ -332,6 +347,15 @@ impl Ran {
         self.exit
             .as_ref()
             .is_some_and(|exit| exit.status.is_some() || exit.signal.is_some())
+    }
+
+    /// Whether the server said that the command ended, if only by closing its channel.
+    pub(super) fn answered(&self) -> bool {
+        self.exit.as_ref().is_some_and(RemoteExit::answered)
+    }
+
+    pub(super) fn output(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.stdout)
     }
 
     /// Whether `line` is one of the lines it printed.

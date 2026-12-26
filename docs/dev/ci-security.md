@@ -57,6 +57,8 @@ To update a pin, change `CI_SEMGREP_IMAGE`, `SEMGREP_RULES_COMMIT` and `SEMGREP_
 - `[bans]`: `wildcards = "deny"` rejects a `version = "*"` dependency, and `multiple-versions = "warn"`
 - `[sources]`: `unknown-registry` and `unknown-git` are `deny`
 
+The crates under `vendor/` are path patches without a registry source, so cargo-deny skips them. `cargo xtask deny` checks them itself after its advisory passes (also with `--only advisories`): it reads each vendored name and version, matches them against the advisory database cargo-deny fetched into `$CARGO_HOME/advisory-dbs`, and fails on any advisory that covers the version, `unmaintained` and `unsound` ones included. A missing or unreadable database fails too. The job log has one line per vendored crate. An id in `[advisories] ignore` is accepted, but when no registry crate matches it, cargo-deny reports `advisory-not-detected` and fails, so fix an advisory against a vendored crate by updating or patching that crate
+
 ### Supply-chain jobs and schedules
 
 cargo-deny runs as two merge request jobs, and the pipeline sources are split so that nothing which can fail on time-dependent data runs after a merge

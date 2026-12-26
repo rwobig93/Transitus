@@ -1,12 +1,14 @@
 //! `xtask deny`: runs the `cargo-deny` checks, all at once or one section at a time.
 
+use super::vendor_advisories::VendorAdvisories;
 use super::{XtaskCommand, run_streaming_in, workspace_root};
 use crate::cli::DenySection;
 use anyhow::Result;
 
 /// Runs `cargo deny` on the workspace, then the checks that apply to the separate `fuzz/`
 /// workspace. `only` narrows the run to one [`DenySection`] so the merge request pipeline can run
-/// the fast policy checks and the network-bound advisory checks as separate jobs.
+/// the fast policy checks and the network-bound advisory checks as separate jobs. The advisory run
+/// also checks the vendored crates ([`VendorAdvisories`]), which cargo-deny skips.
 pub struct DenyCommand {
     pub only: Option<DenySection>,
 }
@@ -77,6 +79,9 @@ impl XtaskCommand for DenyCommand {
         let root = workspace_root();
         for args in Self::passes(self.only) {
             run_streaming_in(Some(&root), "cargo", args)?;
+        }
+        if self.only != Some(DenySection::Policy) {
+            VendorAdvisories::for_workspace(&root)?.run()?;
         }
         Ok(())
     }

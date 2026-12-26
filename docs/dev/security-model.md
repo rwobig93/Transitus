@@ -172,6 +172,7 @@ Implemented in `crates/transitus-app/src/credential_origin.rs` and the connect p
 ## Supply chain and CI
 
 - `cargo-deny` runs on merge request pipelines as `deny:policy` (bans, licenses, sources) and `deny:advisories`, and `deny:advisories` also runs daily on a schedule
+- cargo-deny skips the path patches under `vendor/`, so `xtask deny` matches their names and versions against the same RustSec database
 - The toolchain is pinned (`rust-toolchain.toml`), `Cargo.lock` is committed, and images and components are pinned by digest
 - The `CI_JOB_TOKEN` allowlist is scoped, variables are protected and masked, and the minisign key exists only in the protected release job
 - Rust SAST is the `sast:semgrep-rust` job (pinned Semgrep image and rules, see [ci-security.md](ci-security.md)); confirm the ruleset coverage when it changes

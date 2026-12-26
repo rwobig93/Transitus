@@ -24,6 +24,7 @@ mod screenshots;
 mod test;
 mod third_party_notices;
 mod tool;
+mod vendor_advisories;
 mod version;
 
 pub use changelog::ChangelogCommand;

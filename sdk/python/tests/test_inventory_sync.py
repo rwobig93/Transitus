@@ -7,6 +7,7 @@ binary, or run scripts/python-client-tests.sh). Every assertion about what a run
 # region Imports
 
 # Python native packages
+import ast
 import contextlib
 import importlib.util
 import inspect
@@ -1497,6 +1498,59 @@ class ManifestTests(unittest.TestCase):
 			self.assertNotIn("environ", source, script)
 			self.assertNotIn("getenv", source, script)
 			self.assertFalse([name for name in names if any(word in name for word in ("token", "secret", "credential", "api_key", "password"))], script)
+
+
+class ScriptTwinTests(unittest.TestCase):
+	"""The two scripts are self-contained copies, so the code they share has to stay the same in both."""
+
+	SCRIPTS = ("inventory_netbox.py", "inventory_nautobot.py")
+	# The members that differ because the products do
+	PRODUCT_MEMBERS = frozenset({"InventoryClient.__init__", "InventoryClient.rows", "DesiredTree.__init__", "DesiredTree.read", "DesiredTree.__add", "DesiredTree.__location"})
+
+	@classmethod
+	def members(cls, script: str) -> dict[str, str]:
+		"""Every top-level constant, class and function of `script`, classes member by member, without docstrings and with the product names replaced."""
+		tree = ast.parse((BUILTIN_INVENTORY_DIR / script).read_text(encoding="utf-8"))
+		for node in ast.walk(tree):
+			if isinstance(node, ast.Constant) and isinstance(node.value, str):
+				node.value = node.value.replace("NetBox", "Product").replace("Nautobot", "Product").replace("netbox", "product").replace("nautobot", "product")
+			if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and ast.get_docstring(node, clean=False) is not None:
+				del node.body[0]
+		found: dict[str, str] = {}
+
+		def name_of(node: ast.stmt) -> str | None:
+			if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+				return node.name
+			if isinstance(node, ast.Assign):
+				return ", ".join(ast.unparse(target) for target in node.targets)
+			return ast.unparse(node.target) if isinstance(node, ast.AnnAssign) else None
+
+		for node in tree.body:
+			name = name_of(node)
+			if name is None:
+				continue
+			if not isinstance(node, ast.ClassDef):
+				found[name] = ast.dump(node)
+				continue
+			found[name] = ast.dump(ast.ClassDef(name=name, bases=node.bases, keywords=node.keywords, body=[], decorator_list=node.decorator_list))
+			for member in node.body:
+				key = f"{name}.{name_of(member) or ast.unparse(member)}"
+				found[key] = found.get(key, "") + ast.dump(member)
+		return found
+
+	def differences(self) -> set[str]:
+		netbox, nautobot = (self.members(script) for script in self.SCRIPTS)
+		return {name for name in netbox.keys() | nautobot.keys() if netbox.get(name) != nautobot.get(name)}
+
+	def test_the_two_scripts_share_every_member_outside_the_product_list(self) -> None:
+		drifted = sorted(self.differences() - self.PRODUCT_MEMBERS)
+
+		self.assertEqual(drifted, [], f"{' and '.join(self.SCRIPTS)} differ in these members; make the same change in both files")
+
+	def test_every_listed_difference_is_still_a_difference(self) -> None:
+		stale = sorted(self.PRODUCT_MEMBERS - self.differences())
+
+		self.assertEqual(stale, [], "these members are the same in both scripts now; remove them from PRODUCT_MEMBERS")
 
 
 class NetboxSyncTests(SyncCases):

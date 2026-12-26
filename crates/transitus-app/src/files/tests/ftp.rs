@@ -17,6 +17,7 @@ use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 
 use self::server::{CutAfter, FtpServer, Options, PASSWORD, Security, TestCert, USER, noise};
 use super::*;
+use crate::session::spec::Target;
 
 #[path = "../../../../transitus-ftp/tests/common/mod.rs"]
 pub(super) mod server;
@@ -754,4 +755,85 @@ async fn a_saved_credential_that_is_not_a_password_fails_the_connect_without_a_l
     );
     assert_eq!(rig.h.auth_asked.len(), 1, "it does not ask again");
     assert_eq!(server.count("PASS"), 0, "nothing was sent");
+}
+
+/// A quick connect to `server` as `username`, over plain FTP.
+fn quick(server: &FtpServer, username: Option<&str>) -> ConnectSpec {
+    let mut spec = ConnectSpec::quick(
+        &QuickConnect {
+            protocol: QuickProtocol::Ftp,
+            username: username.map(str::to_owned),
+            host: "127.0.0.1".into(),
+            port: server.addr.port(),
+            port_typed: true,
+        },
+        &crate::session::spec::no_profiles(),
+        &ProxyMode::System,
+    )
+    .expect("quick ftp");
+    let Target::Ftp(target) = &mut spec.target else {
+        panic!("an FTP target");
+    };
+    target.config.security = Some(FtpSecurity::Plain);
+    spec
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_connect_without_a_user_offers_the_sign_in_choice() {
+    let server = FtpServer::start(Options::plain()).await;
+    let mut rig = ftp_rig(None, &Arc::default());
+    // The dialog is confirmed as it opens; the refused sign-in after it is cancelled.
+    rig.h.auth_answers = VecDeque::from([vec![String::new()]]);
+
+    let tab = rig.open(quick(&server, None), None);
+    rig.down_reason(tab).await;
+
+    assert_eq!(rig.h.auth_asked[0].name, strings::FTP_SIGN_IN);
+    assert_eq!(rig.h.auth_asked[0].username, "anonymous");
+    assert_eq!(users(&server), ["USER anonymous"]);
+
+    let cancelled = rig.open(quick(&server, None), None);
+    assert_eq!(
+        rig.down_reason(cancelled).await.detail(),
+        strings::FTP_SIGN_IN_CANCELLED
+    );
+    assert_eq!(users(&server).len(), 1, "Cancel signs in as nobody");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn choosing_a_saved_credential_signs_in_with_it() {
+    let server = FtpServer::start(Options::plain()).await;
+    let (_dir, vault, _key, password) = mixed_vault();
+    let mut rig = ftp_rig(None, &Arc::default());
+    rig.h.sessions.set_vault(vault, None);
+    rig.h.credential_answer = Some(password);
+
+    let tab = rig.open(quick(&server, None), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert_eq!(rig.h.prompts_answered, 1);
+    assert_eq!(users(&server), [format!("USER {USER}")]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_anonymous_session_is_not_asked() {
+    let server = FtpServer::start(Options::plain()).await;
+    let mut unattended = quick(&server, None);
+    unattended.unattended = true;
+    for spec in [
+        saved(&server, FtpSecurity::Plain, None, None),
+        quick(&server, Some("anonymous")),
+        unattended,
+    ] {
+        let mut rig = ftp_rig(None, &Arc::default());
+        let before = users(&server).len();
+        let tab = rig.open(spec, None);
+        rig.down_reason(tab).await;
+        assert_eq!(users(&server)[before..], ["USER anonymous"]);
+        assert_eq!(
+            rig.h.auth_asked[0].name,
+            strings::FTP_RETRY_TITLE,
+            "only the refusal is asked about"
+        );
+    }
 }

@@ -5,7 +5,9 @@
 //! - Sign-in: the user name is one typed for this connect, else the session's, else the vault
 //!   credential's, else `anonymous`; the password is one typed for this connect, else the
 //!   credential's (a locked vault asks to be unlocked, unless the connect is unattended). A
-//!   named user without a password is asked for one before connecting; a refused sign-in asks
+//!   named user without a password is asked for one before connecting, and so is a quick connect
+//!   that names nobody, where the answer it starts with is the anonymous sign-in; a saved session
+//!   that names nobody signs in as `anonymous` unasked. A refused sign-in asks
 //!   for the user name and password again, up to [`MAX_SIGN_INS`] attempts. What was typed
 //!   serves that connect only, so a reconnect asks again, and is never written to the vault;
 //!   the credential of a one-time connect (`spec::one_time`) serves every connect of its tab.
@@ -55,7 +57,7 @@ use crate::session::Sessions;
 use crate::session::connect::ConnectError;
 use crate::session::failure_cause::FailureCause;
 use crate::session::prompt::{CertificateRequest, PromptHub};
-use crate::session::spec::{ConnectSpec, OneTimeLogin, Target, local_username};
+use crate::session::spec::{ConnectSpec, OneTimeLogin, SessionKey, Target, local_username};
 use crate::session::status_bar::clean_remote_text;
 use crate::session_lock::{ExternalSources, Reader, UnlockHub};
 use crate::strings;
@@ -174,6 +176,9 @@ struct Inner {
     notice: Option<String>,
     /// The password typed for a one-time connect, which every sign-in of the tab uses first.
     typed: Option<Secret<String>>,
+    /// A quick connect that names no user: the sign-in dialog offers a saved credential or a
+    /// login before signing in anonymously. Not for a connect nobody attends.
+    offer_choice: bool,
 }
 
 impl FtpFiles {
@@ -216,6 +221,13 @@ impl FtpFiles {
                     .as_ref()
                     .and_then(OneTimeLogin::typed_password)
                     .map(|password| Secret::new(password.as_str().to_owned())),
+                offer_choice: matches!(spec.key, SessionKey::Quick(_))
+                    && !spec.unattended
+                    && target
+                        .config
+                        .username
+                        .as_deref()
+                        .is_none_or(|name| name.trim().is_empty()),
             }),
         })
     }
@@ -294,7 +306,7 @@ impl Inner {
         };
         if login.password.is_none() {
             let user = self.user(&login, &stored);
-            if user != ANONYMOUS {
+            if user != ANONYMOUS || (self.offer_choice && self.hub.is_some()) {
                 login = match self.ask_account(&user).await {
                     Some(Answered::Typed(login)) => login,
                     Some(Answered::Saved(credential)) => self.read_chosen(credential).await?,

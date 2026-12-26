@@ -92,6 +92,12 @@ fn not_implemented(reply: &Reply) -> bool {
     matches!(reply.code, 500 | 501 | 502 | 504)
 }
 
+/// Whether a reply says there is nothing at the path. Servers give the same code when the user
+/// may not see it.
+fn absent(reply: &Reply) -> bool {
+    reply.code == 550
+}
+
 /// One signed-in control connection.
 pub struct FtpClient {
     control: Control,
@@ -332,8 +338,10 @@ impl FtpClient {
                     Some(link) => return self.probe(path, link.name).await,
                     None => {}
                 }
-            } else if !not_implemented(&reply) {
+            } else if absent(&reply) {
                 return Ok(None);
+            } else if !not_implemented(&reply) {
+                return Err(FtpError::reply(&reply));
             }
         }
         let name = path
@@ -345,7 +353,7 @@ impl FtpClient {
     }
 
     /// Finds out what `path` is without `MLST`: a file if `SIZE` answers, a directory if `CWD`
-    /// works, else from its parent's listing.
+    /// works, nothing if both say there is none, else from its parent's listing.
     async fn probe(&mut self, path: &str, name: String) -> Result<Option<ListedEntry>, FtpError> {
         let size = self.control.command("SIZE", Some(path)).await?;
         if size.code == 213 {
@@ -358,6 +366,9 @@ impl FtpClient {
                 modified,
             }));
         }
+        if !absent(&size) && !not_implemented(&size) {
+            return Err(FtpError::reply(&size));
+        }
         let cwd = self.control.command("CWD", Some(path)).await?;
         if cwd.is_positive() {
             return Ok(Some(ListedEntry {
@@ -368,7 +379,10 @@ impl FtpClient {
                 modified: None,
             }));
         }
-        if !not_implemented(&size) {
+        if !absent(&cwd) && !not_implemented(&cwd) {
+            return Err(FtpError::reply(&cwd));
+        }
+        if absent(&size) && absent(&cwd) {
             return Ok(None);
         }
         let parent = match path.trim_end_matches('/').rsplit_once('/') {

@@ -10,6 +10,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -144,6 +145,7 @@ struct Shared {
     sessions: Mutex<Vec<JoinHandle<()>>>,
     refuse_logins: AtomicBool,
     presented: Mutex<Option<TestCert>>,
+    answers: Mutex<HashMap<String, String>>,
 }
 
 impl Shared {
@@ -191,6 +193,7 @@ impl FtpServer {
             sessions: Mutex::default(),
             refuse_logins: AtomicBool::new(false),
             presented: Mutex::default(),
+            answers: Mutex::default(),
         });
         let accepting = shared.clone();
         let task = tokio::spawn(async move {
@@ -236,6 +239,16 @@ impl FtpServer {
     /// Answers every later sign-in with `530`.
     pub fn refuse_logins(&self) {
         self.shared.refuse_logins.store(true, Ordering::Relaxed);
+    }
+
+    /// Answers every later `verb` with `reply` and does nothing else. After a `421` the
+    /// connection closes.
+    pub fn answer(&self, verb: &str, reply: &str) {
+        self.shared
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(verb.to_owned(), reply.to_owned());
     }
 
     /// Presents `cert` on every later TLS handshake (control and data).
@@ -425,6 +438,21 @@ impl Session {
 
     async fn handle(&mut self, verb: &str, arg: &str) -> std::io::Result<()> {
         let options = self.shared.options.clone();
+        let scripted = self
+            .shared
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(verb)
+            .cloned();
+        if let Some(reply) = scripted {
+            self.reply(&reply).await?;
+            return if reply.starts_with("421") {
+                Err(std::io::ErrorKind::ConnectionAborted.into())
+            } else {
+                Ok(())
+            };
+        }
         match verb {
             "AUTH" if options.auth_tls && options.security == Security::Explicit => {
                 self.reply("234 AUTH TLS ok").await?;

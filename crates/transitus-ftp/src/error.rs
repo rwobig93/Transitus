@@ -179,12 +179,13 @@ impl FtpError {
     }
 
     /// Whether the control connection is still in a known state after this error; if not it is
-    /// closed instead of reused.
+    /// closed instead of reused. After a `421` reply the server closes it.
     pub(crate) fn keeps_connection(&self) -> bool {
-        matches!(
-            self,
-            Self::Reply { .. } | Self::Unsupported(_) | Self::LineBreak(_) | Self::Exists(_)
-        )
+        match self {
+            Self::Reply { code, .. } => *code != 421,
+            Self::Unsupported(_) | Self::LineBreak(_) | Self::Exists(_) => true,
+            _ => false,
+        }
     }
 }
 

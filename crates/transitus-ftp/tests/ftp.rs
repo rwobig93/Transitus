@@ -471,6 +471,77 @@ async fn resume_after_already_exists_keeps_the_file() {
     assert_eq!(server.fs.contents("/srv/up.bin"), Some(b"theirs".to_vec()));
 }
 
+fn without_mlst() -> Options {
+    Options {
+        mlst: false,
+        ..Options::plain()
+    }
+}
+
+#[tokio::test]
+async fn a_temporary_failure_on_stat_is_an_error_not_a_missing_file() {
+    for (options, verb) in [
+        (Options::plain(), "MLST"),
+        (without_mlst(), "SIZE"),
+        (without_mlst(), "CWD"),
+    ] {
+        for reply in ["450 busy", "451 local error", "530 not signed in"] {
+            let (server, fs) = start(&options).await;
+            server.answer(verb, reply);
+
+            let looked = bounded(fs.stat("/srv/none.txt")).await;
+
+            let Err(SftpError::Protocol(why)) = &looked else {
+                panic!("{verb} {reply}: {looked:?}");
+            };
+            assert!(why.contains(reply), "{verb}: {why}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_550_is_still_missing() {
+    for options in [Options::plain(), without_mlst()] {
+        let (_server, fs) = start(&options).await;
+        let missing = bounded(fs.stat("/srv/none.txt")).await;
+        assert_eq!(missing.expect("stat"), None);
+    }
+    // Without `SIZE` the listing of the folder decides.
+    let (server, fs) = start(&without_mlst()).await;
+    server.answer("SIZE", "502 not implemented");
+    let missing = bounded(fs.stat("/srv/none.txt")).await;
+    assert_eq!(missing.expect("stat"), None);
+    let there = bounded(fs.stat("/srv/a.txt")).await.expect("stat");
+    assert_eq!(there.expect("exists").kind, EntryKind::File);
+}
+
+#[tokio::test]
+async fn a_rename_is_refused_when_the_target_cannot_be_checked() {
+    let (server, fs) = start(&Options::plain()).await;
+    server.fs.add_file("/srv/b.txt", b"theirs");
+    server.answer("MLST", "450 busy");
+
+    let refused = bounded(fs.rename("/srv/a.txt", "/srv/b.txt")).await;
+
+    assert!(
+        matches!(refused, Err(SftpError::Protocol(_))),
+        "{refused:?}"
+    );
+    assert_eq!(server.count("RNFR"), 0, "{:?}", server.log());
+    assert_eq!(server.fs.contents("/srv/b.txt"), Some(b"theirs".to_vec()));
+}
+
+#[tokio::test]
+async fn a_connection_the_server_closes_with_421_is_not_used_again() {
+    let (server, fs) = start(&Options::plain()).await;
+    server.answer("MLST", "421 timeout, closing the connection");
+    assert!(bounded(fs.stat("/srv/a.txt")).await.is_err());
+
+    bounded(fs.list("/srv")).await.expect("a new connection");
+
+    assert_eq!(server.count("USER"), 2, "{:?}", server.log());
+}
+
 /// Replaces `/srv/f`, which has `mode`, over a server with `options`.
 async fn replace_over_ftp(options: Options, mode: u32) -> (FtpServer, TransferJob) {
     let (server, fs) = start(&options).await;

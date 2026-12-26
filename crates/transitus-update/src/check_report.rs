@@ -10,7 +10,7 @@
 //!
 //! | Exit | Status       | Meaning                                                        |
 //! |------|--------------|----------------------------------------------------------------|
-//! | 0    | `up_to_date` | Nothing newer (or nothing published yet)                       |
+//! | 0    | `up_to_date` | Nothing newer (or the latest release is not a stable one)       |
 //! | 10   | `available`  | A newer stable release with a valid signature exists           |
 //! | 11   | `disabled`   | The admin policy turned updates off; no request was made       |
 //! | 12   | `failed`     | The check failed (network, proxy, server, signature, manifest) |
@@ -61,7 +61,7 @@ pub struct CheckReport {
     pub status: CheckStatus,
     pub current_version: Version,
     /// The newest release the server named; `None` when the check did not get that far, or
-    /// nothing is published yet.
+    /// the latest release is not a stable one.
     pub latest_version: Option<Version>,
     pub install_kind: InstallKind,
     pub error_class: Option<CheckErrorClass>,
@@ -357,6 +357,25 @@ mod tests {
     }
 
     #[test]
+    fn a_404_from_both_sources_is_a_failed_check_exiting_12() {
+        let missing = || MockServer::start(|_| MockResponse::status(404));
+        let (github, gitlab) = (missing(), missing());
+        let checker = checker(&github.base_url(), true).with_source(
+            ReleaseSource::insecure_for_tests_with_fallback(
+                &format!("{}/repos/x/releases/latest", github.base_url()),
+                Some(&format!("{}{LATEST_PATH}", gitlab.base_url())),
+            ),
+        );
+
+        let report = CheckReport::run(&checker, InstallKind::Deb);
+
+        assert_eq!(gitlab.request_count(), 1);
+        assert_eq!(report.exit_code(), 12);
+        assert_eq!(report.error_class, Some(CheckErrorClass::Server));
+        assert_eq!(report.text_line(), "transitus 1.0.0: check failed (server)");
+    }
+
+    #[test]
     fn disabled_by_policy_makes_no_request_and_exits_11() {
         let server = release_server("1.2.3", TestKey::new(1));
 
@@ -384,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_published_yet_is_up_to_date_without_a_latest_version() {
+    fn an_unpublished_latest_release_is_up_to_date_without_a_latest_version() {
         let report = CheckReport::from_result(
             Version::parse("0.0.0-dev").expect("version"),
             &UpdateCheckResult::NoRelease,

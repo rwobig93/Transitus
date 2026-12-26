@@ -150,7 +150,7 @@ For a copy Transitus cannot update itself, or when updates are turned off
 
 ## What Transitus checks and sends
 
-- A check asks the project's GitHub releases over https for the latest stable release, and the GitLab release server when GitHub is rate limiting, failing or unreachable, and sends nothing but a `User-Agent` of `Transitus/<version>` (the GitHub request adds the standard `Accept` and `X-GitHub-Api-Version` headers). Pre-releases are ignored. The default interval is 24 hours
+- A check asks the project's GitHub releases over https for the latest stable release, and the GitLab release server when GitHub has no release to offer, is rate limiting, failing or unreachable, and sends nothing but a `User-Agent` of `Transitus/<version>` (the GitHub request adds the standard `Accept` and `X-GitHub-Api-Version` headers). Pre-releases are ignored. The default interval is 24 hours
 - Before installing, Transitus verifies the release manifest's signature against keys built into it, refuses any version that is not newer than the one running, and checks the package's size and SHA-256 against the signed manifest. If anything fails, your installed version is left alone
 - Release notes come from the signed manifest and are shown as plain text
 - Updates use the same proxy as your connections; [Proxy and firewall](../admin/update-check-policy.md#proxy-and-firewall) lists what a network has to allow

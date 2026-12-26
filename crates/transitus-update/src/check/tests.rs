@@ -522,13 +522,7 @@ fn requests_carry_only_a_plain_product_user_agent() {
 }
 
 #[test]
-fn no_published_release_is_its_own_non_error_state() {
-    let not_found = MockServer::start(|_| MockResponse::status(404));
-    assert_eq!(
-        checker(&not_found, "1.0.0").check_now(),
-        UpdateCheckResult::NoRelease
-    );
-
+fn an_upcoming_release_is_its_own_non_error_state() {
     let upcoming = MockServer::start(|_| {
         MockResponse::json(&json!({"tag_name": "v9.9.9", "upcoming_release": true}))
     });
@@ -1174,25 +1168,59 @@ fn a_rate_limit_a_server_error_or_a_network_failure_falls_back_to_gitlab() {
 }
 
 #[test]
-fn a_missing_github_release_or_a_bad_answer_does_not_fall_back() {
+fn a_github_404_falls_back_to_gitlab() {
+    for status in [404, 401, 403, 410] {
+        let primary = MockServer::start(move |_| MockResponse::status(status));
+        assert_falls_back(&primary, &gitlab_fallback());
+    }
+}
+
+#[test]
+fn a_manifest_github_does_not_deliver_falls_back_to_gitlab() {
+    let release = github_release();
+    let primary = MockServer::start(move |request| {
+        if request.target == GITHUB_LATEST_PATH {
+            release.respond(request)
+        } else {
+            MockResponse::status(404)
+        }
+    });
+    assert_falls_back(&primary, &gitlab_fallback());
+}
+
+#[test]
+fn a_404_from_every_source_is_an_error_not_up_to_date() {
+    let primary = MockServer::start(|_| MockResponse::status(404));
+    let fallback = MockServer::start(|_| MockResponse::status(404));
+
+    let result =
+        github_checker(&primary.base_url(), Some(&fallback.base_url()), "1.0.0").check_now();
+
+    assert_eq!(
+        result,
+        UpdateCheckResult::Error(UpdateCheckError::HttpStatus(404))
+    );
+    assert_eq!(fallback.request_count(), 1);
+}
+
+#[test]
+fn a_bad_answer_from_github_does_not_fall_back() {
+    let mut foreign_links = github_release();
+    foreign_links.link_host = Some("evil.example".into());
     let primaries = [
         (
-            MockServer::start(|_| MockResponse::status(404)),
-            UpdateCheckResult::NoRelease,
-        ),
-        (
             MockServer::start(|_| MockResponse::bytes(b"{".to_vec())),
-            UpdateCheckResult::Error(UpdateCheckError::InvalidRelease(
+            UpdateCheckError::InvalidRelease(
                 "EOF while parsing an object at line 1 column 1".into(),
-            )),
+            ),
         ),
         (
-            MockServer::start(|_| MockResponse::status(403)),
-            UpdateCheckResult::Error(UpdateCheckError::HttpStatus(403)),
+            MockServer::start(|_| MockResponse::json(&json!({"tag_name": "nightly"}))),
+            UpdateCheckError::InvalidTag("nightly".into()),
         ),
         (
-            MockServer::start(|_| MockResponse::status(401)),
-            UpdateCheckResult::Error(UpdateCheckError::HttpStatus(401)),
+            release_server(foreign_links),
+            UpdateCheckError::UntrustedAssetUrl(MANIFEST_ASSET_NAME),
         ),
     ];
     for (primary, expected) in primaries {
@@ -1201,13 +1229,13 @@ fn a_missing_github_release_or_a_bad_answer_does_not_fall_back() {
         let result =
             github_checker(&primary.base_url(), Some(&fallback.base_url()), "1.0.0").check_now();
 
-        assert_eq!(result, expected);
+        assert_eq!(result, UpdateCheckResult::Error(expected));
         assert_eq!(fallback.request_count(), 0);
     }
 }
 
 #[test]
-fn a_github_release_that_fails_its_signature_is_not_worked_around_by_the_fallback() {
+fn a_bad_signature_on_github_never_asks_gitlab() {
     let mut release = github_release();
     release.signature = Some(TestKey::new(9).sign(b"other"));
     let primary = release_server(release);

@@ -77,7 +77,7 @@ pub enum CheckSummary {
     Available {
         version: Version,
     },
-    /// The project has not published a release yet.
+    /// The latest release is a draft, pre-release or upcoming one.
     NoRelease,
     Failed {
         error: CheckErrorClass,

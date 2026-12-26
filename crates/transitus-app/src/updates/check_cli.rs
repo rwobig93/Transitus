@@ -16,7 +16,7 @@
 //!
 //! | Exit | Meaning                                                     |
 //! |------|-------------------------------------------------------------|
-//! | 0    | up to date (or nothing published yet)                       |
+//! | 0    | up to date (or the latest release is not a stable one)      |
 //! | 10   | update available                                            |
 //! | 11   | updates are turned off by policy (no request made)          |
 //! | 12   | check failed (network, proxy, server, signature, manifest)  |

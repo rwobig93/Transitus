@@ -175,7 +175,7 @@ impl ReleaseEndpoint {
 /// instead and never the official source.
 ///
 /// The endpoints are tried in order: the next one is asked only when the previous one is rate
-/// limiting, failing with a server error or unreachable.
+/// limiting, answers with an error status or is unreachable.
 #[derive(Clone, Debug)]
 pub struct ReleaseSource {
     endpoints: Vec<ReleaseEndpoint>,

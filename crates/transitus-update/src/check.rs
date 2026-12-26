@@ -1,7 +1,7 @@
 //! The update check: ask the release source (GitHub, then GitLab when GitHub is rate limiting,
-//! failing or unreachable) for the latest stable release, compare it with the running version
-//! and, when it is newer, fetch the release manifest and its minisign signature and verify them
-//! against the embedded release keys.
+//! answers with an error status or is unreachable) for the latest stable release, compare it with
+//! the running version and, when it is newer, fetch the release manifest and its minisign
+//! signature and verify them against the embedded release keys.
 //!
 //! A release whose signature does not verify is a check error, so the app never announces a
 //! version (or shows release notes) that was not signed. The install step verifies again on its
@@ -44,7 +44,7 @@ pub use source::{GitHubReleases, ReleaseSource};
 use source::{ReleaseEndpoint, ReleaseShape};
 
 /// The GitLab release permalink (GitLab resolves `latest` to the newest release): the fallback
-/// when GitHub is rate limiting, failing or unreachable.
+/// when GitHub is rate limiting, answers with an error status or is unreachable.
 const OFFICIAL_GITLAB_LATEST_RELEASE_URL: &str =
     "https://gitlab.wobig.tech/api/v4/projects/applications%2Ftransitus/releases/permalink/latest";
 const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
@@ -169,7 +169,8 @@ pub enum UpdateCheckResult {
     },
     /// A newer stable release exists; its manifest is unverified.
     Available(Box<AvailableUpdate>),
-    /// The project has not published a release yet. Not an error.
+    /// The latest release is marked as a draft, pre-release or upcoming, so there is nothing to
+    /// offer. Not an error. A source without any release answers 404, which is one.
     NoRelease,
     /// An admin policy turned update checks off; nothing was requested.
     Disabled,
@@ -214,12 +215,13 @@ pub enum UpdateCheckError {
 
 impl UpdateCheckError {
     /// Whether the next release source may be asked instead: the server is rate limiting,
-    /// failing or unreachable. A refusal about the data itself (untrusted, invalid) is never
+    /// unreachable or not serving the release (any error status, so also a deleted or private
+    /// repository). A refusal about the data itself (untrusted, invalid) is never
     /// worked around by asking elsewhere.
     fn allows_fallback(&self) -> bool {
         matches!(
             self,
-            Self::RateLimited { .. } | Self::Network(_) | Self::HttpStatus(500..=599)
+            Self::RateLimited { .. } | Self::Network(_) | Self::HttpStatus(400..=599)
         )
     }
 }
@@ -643,7 +645,8 @@ impl UpdateChecker {
     }
 
     /// Asks the endpoints in order; the next one is asked only when the previous one is rate
-    /// limiting, failing or unreachable (a missing release or a bad answer ends the check).
+    /// limiting, answers with an error status or is unreachable (a bad answer ends the check).
+    /// When none can name a release, the last one's error is the result.
     fn check(&self) -> Result<UpdateCheckResult, UpdateCheckError> {
         let agent = self.build_agent(REQUEST_TIMEOUT)?;
         let endpoints = self.source.endpoints();
@@ -681,7 +684,6 @@ impl UpdateChecker {
         )?;
         match response.status {
             200 => {}
-            404 => return Ok(UpdateCheckResult::NoRelease),
             status => return Err(UpdateCheckError::HttpStatus(status)),
         }
         let release = ReleaseInfo::parse(endpoint.shape(), &response.body)?;

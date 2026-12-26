@@ -4,7 +4,7 @@ Audience: administrators
 
 ## What it does
 
-Transitus looks for new releases by asking the project's GitHub releases (`api.github.com`, over https only) for the latest stable release and, when it is newer than the installed version, for that release's manifest and its signature. When GitHub is rate limiting, answers with a server error (5xx) or cannot be reached, it asks the GitLab release server (`gitlab.wobig.tech`) instead. A release that GitHub does not have (HTTP 404) is not looked up on GitLab. The request carries nothing but a `User-Agent` of `Transitus/<version>`; the GitHub request adds the standard `Accept: application/vnd.github+json` and `X-GitHub-Api-Version` headers. Pre-release tags are ignored. A check announces the update in the status bar and in Settings, and installs nothing by itself. Users install it from the notice, and what happens next depends on the install type and the update mode ([updates](../user/updates.md), [update mode](policy-reference.md#update-mode-values))
+Transitus looks for new releases by asking the project's GitHub releases (`api.github.com`, over https only) for the latest stable release and, when it is newer than the installed version, for that release's manifest and its signature. When GitHub is rate limiting, answers with an error status (such as 404 for a missing release, or a 5xx server error) or cannot be reached, it asks the GitLab release server (`gitlab.wobig.tech`) instead, and verifies its release against the same keys. When GitLab does not answer with a release either, the check fails and is not reported as up to date. Release data that is invalid or fails its signature ends the check: GitLab is not asked. The request carries nothing but a `User-Agent` of `Transitus/<version>`; the GitHub request adds the standard `Accept: application/vnd.github+json` and `X-GitHub-Api-Version` headers. Pre-release tags are ignored. A check announces the update in the status bar and in Settings, and installs nothing by itself. Users install it from the notice, and what happens next depends on the install type and the update mode ([updates](../user/updates.md), [update mode](policy-reference.md#update-mode-values))
 
 - Interval: a background check every 24 hours unless the policy sets another interval. Each launch also checks once, about 10 seconds after start, whatever the time since the last check
 - Proxy: the system proxy settings, unless a custom proxy is configured, unless the `proxy` policy manages it, which wins over both. See [Proxy and firewall](#proxy-and-firewall)
@@ -82,7 +82,7 @@ Allow outbound https (TCP 443) to these hosts
 | `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | The file storage GitHub redirects those downloads to |
 | `gitlab.wobig.tech` | The fallback: the release API and the package downloads are both served from that origin (`/api/v4/projects/applications%2Ftransitus/...`) |
 
-Transitus follows at most three redirects. A GitHub download may only be redirected between `github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com`, and any other target is refused, so these hosts are all that is needed. If you block GitHub, checks still work through `gitlab.wobig.tech`, after a failed attempt on each check. The GitLab server may hand a download over to another host (for example object storage behind it), which must then be allowed too
+Transitus follows at most three redirects. A GitHub download may only be redirected between `github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com`, and any other target is refused, so these hosts are all that is needed. If you block GitHub, checks still work through `gitlab.wobig.tech`, after a failed attempt on each check, whether GitHub cannot be reached or a filter answers for it with an error page. The GitLab server may hand a download over to another host (for example object storage behind it), which must then be allowed too
 
 ## Check from a script
 
@@ -97,7 +97,7 @@ transitus 0.90.0: check failed (network)
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Up to date, or nothing published yet |
+| 0 | Up to date, or the latest release is not a stable one |
 | 10 | A newer release with a valid signature is available |
 | 11 | Updates are turned off by policy, no request was made |
 | 12 | The check failed |

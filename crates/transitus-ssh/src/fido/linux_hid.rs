@@ -1,5 +1,6 @@
-//! CTAP2-over-HID backend on `transitus-fido`: its CTAPHID transport over `hidapi`
-//! (`linux-static-hidraw`), getAssertion, PIN tokens and credential management.
+//! USB HID backend on `transitus-fido`: its CTAPHID transport over `hidapi`
+//! (`linux-static-hidraw`), CTAP2 getAssertion, PIN tokens and credential management, and U2F
+//! (CTAP1) signing for keys without CTAP2.
 //!
 //! The default backend on Linux, and the elevated-only fallback on Windows through
 //! [`super::windows_hid`] (hence compiled on both). Device access on Linux needs read/write on
@@ -10,13 +11,13 @@
 //! through [`transitus_fido::run_blocking`]; a panic inside it surfaces as
 //! [`FidoError::Backend`] instead of unwinding into the session. The client data hash is
 //! `sha256(message)`, sent as is. An assertion whose future is dropped (the user cancelled the
-//! touch notice) sends CTAPHID_CANCEL, so the key stops waiting for the touch. Nothing here logs
-//! CTAP traffic.
+//! touch notice) sends CTAPHID_CANCEL, so the key stops waiting for the touch; a U2F-only key is
+//! just not asked again. Nothing here logs CTAP traffic.
 //!
-//! Limits: CTAP2 only - U2F/CTAP1-only keys are not supported (`transitus-fido` speaks no
-//! CTAP1). USB keys only; NFC and BLE keys are not offered for SSH. With several keys connected,
-//! a silent (`up=false`) probe picks the key that holds the credential, like OpenSSH's
-//! `sk-usbhid`.
+//! Limits: a U2F-only key signs for `ecdsa-sk` keys without user verification, and lists no
+//! resident keys since it has none. USB keys only; NFC and BLE keys are not offered for SSH.
+//! With several keys connected, a probe that takes no touch (`up=false`, or the U2F check) picks
+//! the key that holds the credential, like OpenSSH's `sk-usbhid`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +32,7 @@ use transitus_fido::hid::HidDeviceInfo;
 use transitus_fido::open::{SecurityKeys, SystemKeys};
 use transitus_fido::pin::{PinToken, TokenRequest};
 use transitus_fido::run_blocking;
+use transitus_fido::u2f::{U2fAuthenticate, U2fChannel};
 use zeroize::Zeroizing;
 
 use super::{
@@ -66,7 +68,15 @@ struct OwnedRequest {
     application: String,
     client_data_hash: [u8; 32],
     key_handle: Vec<u8>,
+    algorithm: SkAlgorithm,
+    user_verification: bool,
     pin: Option<Zeroizing<String>>,
+}
+
+impl OwnedRequest {
+    fn u2f(&self) -> U2fAuthenticate<'_> {
+        U2fAuthenticate::new(&self.application, &self.client_data_hash, &self.key_handle)
+    }
 }
 
 impl FidoAuthenticator for HidAuthenticator {
@@ -118,6 +128,8 @@ fn owned(request: &AssertionRequest<'_>) -> OwnedRequest {
         application: request.application.to_owned(),
         client_data_hash: request.client_data_hash(),
         key_handle: request.key_handle.to_vec(),
+        algorithm: request.algorithm,
+        user_verification: request.user_verification,
         pin: request
             .pin
             .map(|pin| Zeroizing::new(pin.expose_secret().clone())),
@@ -127,7 +139,7 @@ fn owned(request: &AssertionRequest<'_>) -> OwnedRequest {
 /// The USB keys SSH reaches: listed and opened through a [`SecurityKeys`], with the PIN token
 /// taken over the open channel.
 trait UsbSource: Send + Sync + 'static {
-    type Channel: CtapChannel;
+    type Channel: CtapChannel + U2fChannel;
 
     fn list(&self) -> Result<Vec<HidDeviceInfo>, FidoError>;
     fn open(&self, device: &HidDeviceInfo) -> Result<Self::Channel, FidoError>;
@@ -208,24 +220,34 @@ fn blocking_assertion<S: UsbSource>(
         [only] => keys.open(only)?,
         several => select_device(keys, several, request, cancelled)?,
     };
-    let token = match &request.pin {
-        // pinUvAuthParam over the client data hash yields UV in the assertion.
-        Some(pin) => Some(keys.pin_token(&mut channel, pin, TokenRequest::Default)?),
-        None => None,
+    let touch = Exchange {
+        timeout: TOUCH_TIMEOUT,
+        cancelled: Some(cancelled),
+        on_keepalive: None,
     };
-    let assertion = GetAssertion {
-        allow_list: &[&request.key_handle],
-        pin_token: token.as_ref(),
-        ..GetAssertion::new(&request.application, &request.client_data_hash)
-    }
-    .send(
-        &mut channel,
-        Exchange {
-            timeout: TOUCH_TIMEOUT,
-            cancelled: Some(cancelled),
-            on_keepalive: None,
-        },
-    )?;
+    let assertion = if channel.supports_ctap2() {
+        let token = match &request.pin {
+            // pinUvAuthParam over the client data hash yields UV in the assertion.
+            Some(pin) => Some(keys.pin_token(&mut channel, pin, TokenRequest::Default)?),
+            None => None,
+        };
+        GetAssertion {
+            allow_list: &[&request.key_handle],
+            pin_token: token.as_ref(),
+            ..GetAssertion::new(&request.application, &request.client_data_hash)
+        }
+        .send(&mut channel, touch)?
+    } else if request.algorithm != SkAlgorithm::EcdsaP256
+        || request.user_verification
+        || request.pin.is_some()
+    {
+        return Err(FidoError::NotSupported(
+            "this security key supports only U2F: it has no Ed25519, PIN or user verification"
+                .into(),
+        ));
+    } else {
+        request.u2f().sign(&mut channel, touch)?
+    };
     Ok(AssertionResponse {
         authenticator_data: assertion.auth_data,
         signature: assertion.signature,
@@ -233,7 +255,7 @@ fn blocking_assertion<S: UsbSource>(
 }
 
 /// With several authenticators connected, returns the first one that recognises the key
-/// handle in a silent (no touch) probe, as OpenSSH does.
+/// handle in a probe that takes no touch, as OpenSSH does.
 fn select_device<S: UsbSource>(
     keys: &S,
     devices: &[HidDeviceInfo],
@@ -249,6 +271,14 @@ fn select_device<S: UsbSource>(
         let Ok(mut channel) = keys.open(info) else {
             continue;
         };
+        if !channel.supports_ctap2() {
+            if request.algorithm == SkAlgorithm::EcdsaP256
+                && request.u2f().check(&mut channel) == Ok(true)
+            {
+                return Ok(channel);
+            }
+            continue;
+        }
         let answer = probe.send(&mut channel, quick(Some(cancelled)).exchange());
         match answer.map_err(FidoError::from) {
             Ok(_) | Err(FidoError::PinRequired) => return Ok(channel),
@@ -267,8 +297,13 @@ fn blocking_resident_keys<S: UsbSource>(
         return Err(FidoError::NoDevice);
     }
     let mut found = Vec::new();
+    let mut u2f_only = Vec::new();
     for info in &devices {
         let mut channel = keys.open(info)?;
+        if !channel.supports_ctap2() {
+            u2f_only.push(info.product.as_str());
+            continue;
+        }
         let manager = CredentialManagement::read(&mut channel, quick(None))?.ok_or_else(|| {
             FidoError::NotSupported(format!("credential management on {}", info.product))
         })?;
@@ -304,6 +339,12 @@ fn blocking_resident_keys<S: UsbSource>(
                 }
             }
         }
+    }
+    if u2f_only.len() == devices.len() {
+        return Err(FidoError::NotSupported(format!(
+            "resident keys on {}, which supports only U2F",
+            u2f_only.join(", ")
+        )));
     }
     Ok(found)
 }

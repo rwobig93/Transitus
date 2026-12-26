@@ -23,6 +23,8 @@ const BROADCAST_CID: [u8; 4] = [0xFF; 4];
 
 /// CTAPHID command bytes (bit 7 set marks an initialisation packet).
 pub mod cmd {
+    /// A raw U2F (CTAP1) message.
+    pub const MSG: u8 = 0x83;
     pub const INIT: u8 = 0x86;
     pub const CBOR: u8 = 0x90;
     pub const CANCEL: u8 = 0x91;
@@ -112,11 +114,15 @@ const PACKET_GAP: Duration = Duration::from_secs(1);
 /// How long a cancelled exchange waits for the authenticator to answer the CANCEL.
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 const INIT_TIMEOUT: Duration = Duration::from_secs(3);
+/// The INIT capability bit of a device that takes CTAP2 (CBOR) commands.
+const CAPABILITY_CBOR: u8 = 0x04;
 
 /// A CTAPHID channel on one device.
 pub struct CtapHid<T> {
     io: T,
     cid: [u8; 4],
+    /// The capability byte of the INIT answer.
+    capabilities: u8,
 }
 
 impl<T: HidIo> CtapHid<T> {
@@ -132,6 +138,7 @@ impl<T: HidIo> CtapHid<T> {
         let mut channel = Self {
             io,
             cid: BROADCAST_CID,
+            capabilities: 0,
         };
         channel.send(cmd::INIT, &nonce)?;
         let deadline = Instant::now() + INIT_TIMEOUT;
@@ -149,18 +156,30 @@ impl<T: HidIo> CtapHid<T> {
                 continue;
             };
             // The answer to another application's INIT carries another nonce.
-            if len < 17 || data.len() < 12 || data[..8] != nonce {
+            if len < 17 || data.len() < 17 || data[..8] != nonce {
                 continue;
             }
             channel.cid = [data[8], data[9], data[10], data[11]];
+            channel.capabilities = data[16];
             return Ok(channel);
         }
         Err(FidoError::Timeout)
     }
 
-    /// A channel that already has `cid`, for tests and for devices set up elsewhere.
+    /// A channel of a CTAP2 device that already has `cid`, for tests and for devices set up
+    /// elsewhere.
     pub fn with_channel(io: T, cid: [u8; 4]) -> Self {
-        Self { io, cid }
+        Self {
+            io,
+            cid,
+            capabilities: CAPABILITY_CBOR,
+        }
+    }
+
+    /// Whether the device takes CTAP2 commands; one that does not speaks only U2F
+    /// ([`crate::u2f`]).
+    pub fn supports_ctap2(&self) -> bool {
+        self.capabilities & CAPABILITY_CBOR != 0
     }
 
     /// Hands the device back.
@@ -654,24 +673,29 @@ mod tests {
     #[test]
     fn open_takes_the_channel_from_the_matching_init_answer() {
         let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
-        let answer = |nonce: [u8; 8], cid: [u8; 4]| {
+        let answer = |nonce: [u8; 8], cid: [u8; 4], capabilities: u8| {
             let mut data = nonce.to_vec();
             data.extend_from_slice(&cid);
-            data.extend_from_slice(&[2, 1, 0, 0, 5]);
+            data.extend_from_slice(&[2, 1, 0, 0, capabilities]);
             packets(BROADCAST_CID, cmd::INIT, &data)[0]
         };
-        let device = FakeDevice {
-            written: Vec::new(),
-            incoming: [
-                answer([8; 8], [0xAA; 4]),
-                answer(nonce, [0xDE, 0xAD, 0xBE, 0xEF]),
-            ]
-            .into(),
+        let open = |capabilities| {
+            let device = FakeDevice {
+                written: Vec::new(),
+                incoming: [
+                    answer([8; 8], [0xAA; 4], 5),
+                    answer(nonce, [0xDE, 0xAD, 0xBE, 0xEF], capabilities),
+                ]
+                .into(),
+            };
+            CtapHid::open_with_nonce(device, nonce).expect("init")
         };
 
-        let channel = CtapHid::open_with_nonce(device, nonce).expect("init");
+        let channel = open(5);
 
         assert_eq!(channel.cid, [0xDE, 0xAD, 0xBE, 0xEF]);
+        assert!(channel.supports_ctap2(), "wink and CBOR");
+        assert!(!open(1).supports_ctap2(), "wink only: a U2F key");
         let written = channel.into_inner().written;
         assert_eq!(&written[0][..5], &[0xFF, 0xFF, 0xFF, 0xFF, cmd::INIT]);
         assert_eq!(&written[0][7..15], &nonce);

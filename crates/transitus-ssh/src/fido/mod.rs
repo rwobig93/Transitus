@@ -365,6 +365,8 @@ pub struct AssertionRequest<'a> {
     pub message: &'a [u8],
     /// The credential id to allow (the only entry of the allow list).
     pub key_handle: &'a [u8],
+    /// The key's algorithm; a U2F-only key signs with P-256 only.
+    pub algorithm: SkAlgorithm,
     /// User presence is always requested; this asks for user verification as well.
     pub user_verification: bool,
     /// PIN for CTAP2 `pinUvAuthParam`, when the user has entered one for this operation.
@@ -866,6 +868,7 @@ impl FidoSigner {
                 application: key.application(),
                 message,
                 key_handle: key.key_handle(),
+                algorithm: key.algorithm(),
                 user_verification: key.requires_user_verification(),
                 pin: pin.as_ref(),
             };

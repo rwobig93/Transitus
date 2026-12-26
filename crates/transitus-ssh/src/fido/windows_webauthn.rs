@@ -348,6 +348,7 @@ mod ffi {
                 application: "ssh:",
                 message: b"m",
                 key_handle: &[1],
+                algorithm: crate::fido::SkAlgorithm::Ed25519,
                 user_verification: false,
                 pin: None,
             };

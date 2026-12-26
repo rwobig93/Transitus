@@ -1,6 +1,6 @@
 //! The HID backend against scripted keys: each answers CTAP2 commands from a queue and records
 //! what it was sent, so the requests are checked byte for byte against `transitus-fido`'s
-//! encoding.
+//! encoding. A U2F-only key answers `U2F_AUTHENTICATE` with a software P-256 key.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -123,7 +123,54 @@ fn status(status: u8) -> (u8, Vec<u8>) {
 #[derive(Default)]
 struct Seen {
     commands: Vec<(u8, Vec<u8>)>,
+    /// The control bytes of the U2F requests.
+    u2f: Vec<u8>,
     cancelled: bool,
+}
+
+/// What a U2F-only key holds: one handle and its private key.
+#[derive(Clone)]
+struct U2fKey {
+    handle: &'static [u8],
+    key: p256::ecdsa::SigningKey,
+}
+
+impl U2fKey {
+    fn holding(handle: &'static [u8]) -> Self {
+        Self {
+            handle,
+            key: p256::ecdsa::SigningKey::from_slice(&[7; 32]).expect("a scalar"),
+        }
+    }
+
+    fn sk_key(&self) -> super::super::SkKey {
+        let point = self.key.verifying_key().to_sec1_point(false);
+        let public =
+            super::super::sk_public_key(SkAlgorithm::EcdsaP256, point.as_bytes(), APPLICATION)
+                .expect("public key");
+        super::super::SkKey::new(public, HANDLE.to_vec(), 0x01, "u2f").expect("sk key")
+    }
+
+    /// The answer of a key that is being touched.
+    fn answer(&self, apdu: &[u8]) -> Vec<u8> {
+        use p256::ecdsa::signature::Signer as _;
+
+        let (challenge, rest) = apdu[7..].split_at(32);
+        let (application, rest) = rest.split_at(32);
+        let handle = &rest[1..1 + usize::from(rest[0])];
+        if handle != self.handle {
+            return vec![0x6A, 0x80];
+        }
+        if apdu[2] == 0x07 {
+            return vec![0x69, 0x85];
+        }
+        let mut answer = vec![1, 0, 0, 0, 9];
+        let signed = [application, &answer, challenge].concat();
+        let signature: p256::ecdsa::Signature = self.key.sign(&signed);
+        answer.extend(signature.to_der().as_bytes());
+        answer.extend([0x90, 0x00]);
+        answer
+    }
 }
 
 struct Device {
@@ -133,9 +180,23 @@ struct Device {
     /// Holds the first command until the exchange is cancelled.
     hold: bool,
     unopenable: bool,
+    /// Set for a key without CTAP2.
+    u2f: Option<U2fKey>,
 }
 
 impl Device {
+    fn u2f(key: U2fKey) -> Self {
+        Self {
+            product: "U2F Fixture",
+            u2f: Some(key),
+            ..Self::answering([])
+        }
+    }
+
+    fn u2f_controls(&self) -> Vec<u8> {
+        self.seen.lock().unwrap().u2f.clone()
+    }
+
     fn answering(replies: impl IntoIterator<Item = (u8, Vec<u8>)>) -> Self {
         Self {
             product: "Fixture Key",
@@ -143,6 +204,7 @@ impl Device {
             seen: Arc::default(),
             hold: false,
             unopenable: false,
+            u2f: None,
         }
     }
 
@@ -155,6 +217,22 @@ struct Channel {
     replies: VecDeque<(u8, Vec<u8>)>,
     seen: Arc<Mutex<Seen>>,
     hold: bool,
+    u2f: Option<U2fKey>,
+}
+
+impl U2fChannel for Channel {
+    fn supports_ctap2(&self) -> bool {
+        self.u2f.is_none()
+    }
+
+    fn message(
+        &mut self,
+        apdu: &[u8],
+        _exchange: Exchange<'_>,
+    ) -> Result<Vec<u8>, transitus_fido::FidoError> {
+        self.seen.lock().unwrap().u2f.push(apdu[2]);
+        Ok(self.u2f.as_ref().expect("a U2F key").answer(apdu))
+    }
 }
 
 impl CtapChannel for Channel {
@@ -237,6 +315,7 @@ impl UsbSource for Keys {
             replies: std::mem::take(&mut *device.replies.lock().unwrap()),
             seen: device.seen.clone(),
             hold: device.hold,
+            u2f: device.u2f.clone(),
         })
     }
 
@@ -260,6 +339,8 @@ fn request(pin: Option<&str>) -> OwnedRequest {
         application: APPLICATION.to_owned(),
         client_data_hash: hash(MESSAGE).try_into().unwrap(),
         key_handle: HANDLE.to_vec(),
+        algorithm: SkAlgorithm::EcdsaP256,
+        user_verification: false,
         pin: pin.map(|pin| Zeroizing::new(pin.to_owned())),
     }
 }
@@ -588,5 +669,96 @@ fn listing_needs_a_pin_a_key_with_credential_management_and_a_key() {
     assert_eq!(
         blocking_resident_keys(&Keys::default(), Some(PIN)).err(),
         Some(FidoError::NoDevice)
+    );
+}
+
+#[test]
+fn an_ecdsa_sk_signature_from_a_u2f_key_verifies() {
+    let u2f = U2fKey::holding(HANDLE);
+    let keys = Keys::of([Device::u2f(u2f.clone())]);
+
+    let response = sign(&keys, None).expect("signed");
+
+    assert_eq!(response.authenticator_data, auth_data(0x01, 9));
+    let verified =
+        super::super::verify_assertion(&u2f.sk_key(), MESSAGE, &response).expect("verifies");
+    assert_eq!((verified.flags, verified.counter), (0x01, 9));
+    assert!(super::super::verify_assertion(&u2f.sk_key(), b"other data", &response).is_err());
+    assert_eq!(keys.devices[0].u2f_controls(), [0x03]);
+    assert!(keys.devices[0].commands().is_empty(), "no CTAP2 command");
+
+    let stranger = Keys::of([Device::u2f(U2fKey::holding(b"another"))]);
+    assert_eq!(sign(&stranger, None).err(), Some(FidoError::NoCredential));
+}
+
+#[test]
+fn an_ed25519_sk_key_on_a_u2f_key_is_not_supported() {
+    let refused = [
+        OwnedRequest {
+            algorithm: SkAlgorithm::Ed25519,
+            ..request(None)
+        },
+        OwnedRequest {
+            user_verification: true,
+            ..request(None)
+        },
+        request(Some(PIN)),
+    ];
+    for request in refused {
+        let keys = Keys::of([Device::u2f(U2fKey::holding(HANDLE))]);
+        let err = blocking_assertion(&keys, &request, &AtomicBool::new(false)).err();
+        assert!(
+            matches!(&err, Some(FidoError::NotSupported(text)) if text.contains("only U2F")),
+            "{err:?}"
+        );
+        assert!(
+            keys.devices[0].u2f_controls().is_empty(),
+            "nothing was sent"
+        );
+        assert!(keys.tokens().is_empty(), "and no PIN");
+    }
+}
+
+#[test]
+fn the_u2f_probe_picks_the_key_that_holds_the_handle() {
+    let keys = Keys::of([
+        Device::answering([status(0x2E)]),
+        Device::u2f(U2fKey::holding(b"another")),
+        Device::u2f(U2fKey::holding(HANDLE)),
+    ]);
+    sign(&keys, None).expect("signed");
+    assert_eq!(keys.devices[1].u2f_controls(), [0x07]);
+    assert_eq!(
+        keys.devices[2].u2f_controls(),
+        [0x07, 0x03],
+        "the check takes no touch, the signature does"
+    );
+
+    // A U2F key beside the CTAP2 key that holds the credential is passed over.
+    let keys = Keys::of([
+        Device::u2f(U2fKey::holding(b"another")),
+        Device::answering([signed(0), signed(3)]),
+    ]);
+    sign(&keys, None).expect("signed");
+    assert_eq!(keys.devices[1].commands().len(), 2);
+}
+
+#[test]
+fn resident_key_listing_skips_a_u2f_key() {
+    let keys = Keys::of([
+        Device::u2f(U2fKey::holding(HANDLE)),
+        Device::answering([info(&["credentialMgmtPreview"]), status(0x2E)]),
+    ]);
+    assert_eq!(
+        blocking_resident_keys(&keys, Some(PIN)).map(|found| found.len()),
+        Ok(0)
+    );
+    assert_eq!(keys.devices[1].commands().len(), 2, "the other key is read");
+
+    let keys = Keys::of([Device::u2f(U2fKey::holding(HANDLE))]);
+    let err = blocking_resident_keys(&keys, Some(PIN)).err();
+    assert!(
+        matches!(&err, Some(FidoError::NotSupported(text)) if text.contains("U2F Fixture")),
+        "{err:?}"
     );
 }

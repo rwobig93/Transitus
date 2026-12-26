@@ -6,7 +6,8 @@
 //! Application protocols (SSH sk-* signing, MS-RDPEWA) stay in their own crates.
 //!
 //! PIN tokens come from this crate's PIN/UV auth protocol 1 over any [`ctap::CtapChannel`]
-//! ([`pin::ClientPin`]). The crate speaks CTAP2 only, no CTAP1 (U2F) on any transport.
+//! ([`pin::ClientPin`]). CTAP1 (U2F) is spoken over USB only, and only to sign with a key handle
+//! that exists already ([`u2f`]); everything else is CTAP2.
 //!
 //! Nothing here logs report, APDU or BLE fragment contents, CBOR, PINs or tokens.
 
@@ -22,6 +23,7 @@ pub mod nfc;
 pub mod open;
 pub mod pin;
 pub mod select;
+pub mod u2f;
 
 pub use blocking::run_blocking;
 pub use error::FidoError;

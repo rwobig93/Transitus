@@ -37,12 +37,18 @@ impl ShellCheck {
 #[derive(Default)]
 pub(super) struct CommandLines {
     shell: ShellCheck,
+    stage: OnceCell<bool>,
 }
 
 impl CommandLines {
     /// The shell check these command lines use, for other commands on the same connection.
     pub(super) fn shell_check(&self) -> ShellCheck {
         self.shell.clone()
+    }
+
+    /// The remembered answer of [`super::stage::is_available`].
+    pub(super) fn stage_check(&self) -> &OnceCell<bool> {
+        &self.stage
     }
 
     /// `scp -t` into `directory`.

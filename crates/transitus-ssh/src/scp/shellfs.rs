@@ -57,9 +57,9 @@ const SHORT_OUTPUT_LIMIT: usize = 8 * 1024;
 /// Characters of the server's error text kept in an error.
 const MAX_DETAIL_CHARS: usize = 300;
 /// Starts every command line.
-const PREFIX: &str = "export LC_ALL=C; ";
+pub(super) const PREFIX: &str = "export LC_ALL=C; ";
 /// What the rename command prints instead of moving when its target exists.
-const EXISTS_MARK: &str = "transitus:exists";
+pub(super) const EXISTS_MARK: &str = "transitus:exists";
 
 /// Why a server cannot be browsed over its shell.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -174,32 +174,7 @@ impl ScpShellFs {
 
     /// Runs `command` and reads at most `limit` bytes of its stdout.
     async fn run(&self, command: &str, limit: usize) -> Result<Ran, SftpError> {
-        let ran = async {
-            let ScpPipe {
-                mut reader,
-                mut writer,
-                exit,
-            } = self
-                .connector
-                .open(command)
-                .await
-                .map_err(|err| SftpError::Protocol(display_safe(&err.to_string())))?;
-            // Nothing is ever written to these commands; EOF makes one that reads stdin end.
-            hang_up(writer.as_mut()).await;
-            let mut stdout = Vec::new();
-            let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-            (&mut reader).take(cap).read_to_end(&mut stdout).await?;
-            let truncated = stdout.len() > limit;
-            stdout.truncate(limit);
-            // Stops the channel's output if it was cut short.
-            drop(reader);
-            let exit = wait_exit(exit).await;
-            Ok(Ran {
-                stdout,
-                truncated,
-                exit,
-            })
-        };
+        let ran = run_command(self.connector.as_ref(), command, limit);
         tokio::time::timeout(COMMAND_TIMEOUT, ran)
             .await
             .map_err(|_| {
@@ -254,8 +229,39 @@ impl ScpShellFs {
     }
 }
 
+/// Runs `command` on a channel of its own and reads at most `limit` bytes of its stdout.
+pub(super) async fn run_command(
+    connector: &dyn ScpConnector,
+    command: &str,
+    limit: usize,
+) -> Result<Ran, SftpError> {
+    let ScpPipe {
+        mut reader,
+        mut writer,
+        exit,
+    } = connector
+        .open(command)
+        .await
+        .map_err(|err| SftpError::Protocol(display_safe(&err.to_string())))?;
+    // Nothing is ever written to these commands; EOF makes one that reads stdin end.
+    hang_up(writer.as_mut()).await;
+    let mut stdout = Vec::new();
+    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    (&mut reader).take(cap).read_to_end(&mut stdout).await?;
+    let truncated = stdout.len() > limit;
+    stdout.truncate(limit);
+    // Stops the channel's output if it was cut short.
+    drop(reader);
+    let exit = wait_exit(exit).await;
+    Ok(Ran {
+        stdout,
+        truncated,
+        exit,
+    })
+}
+
 /// `path` as one word for a POSIX shell.
-fn quote(path: &str) -> Result<String, SftpError> {
+pub(super) fn quote(path: &str) -> Result<String, SftpError> {
     RemoteShell::Posix
         .quote(path)
         .map_err(|err| SftpError::Protocol(format!("`{}`: {err}", display_safe(path))))
@@ -304,7 +310,7 @@ fn file_entry(entry: LsEntry) -> FileEntry {
 }
 
 /// A finished command.
-struct Ran {
+pub(super) struct Ran {
     stdout: Vec<u8>,
     /// The output was longer than the limit and was cut.
     truncated: bool,
@@ -321,7 +327,21 @@ enum PathProblem {
 }
 
 impl Ran {
-    fn succeeded(&self) -> bool {
+    /// Whether the server said how the command ended.
+    pub(super) fn ended(&self) -> bool {
+        self.exit
+            .as_ref()
+            .is_some_and(|exit| exit.status.is_some() || exit.signal.is_some())
+    }
+
+    /// Whether `line` is one of the lines it printed.
+    pub(super) fn printed(&self, line: &str) -> bool {
+        self.stdout
+            .split(|byte| *byte == b'\n')
+            .any(|printed| printed.trim_ascii() == line.as_bytes())
+    }
+
+    pub(super) fn succeeded(&self) -> bool {
         self.exit
             .as_ref()
             .is_some_and(|exit| exit.status == Some(0) && exit.signal.is_none())
@@ -346,7 +366,7 @@ impl Ran {
     }
 
     /// How the command ended, for an error: the server's words (shortened) or its status.
-    fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         let text = match &self.exit {
             Some(exit) => exit.describe(),
             None => String::new(),
@@ -362,7 +382,7 @@ impl Ran {
     }
 
     /// The error for a failed `what` of `path`.
-    fn failure(&self, what: &str, path: &str) -> SftpError {
+    pub(super) fn failure(&self, what: &str, path: &str) -> SftpError {
         let shown = display_safe(path);
         match self.path_problem() {
             Some(PathProblem::Missing) => SftpError::NotFound(shown),
@@ -512,7 +532,7 @@ impl RemoteFs for ScpShellFs {
                  else mv -- {source} {target} ; fi"
             );
             let ran = self.run(&command, SHORT_OUTPUT_LIMIT).await?;
-            if ran.stdout.trim_ascii() == EXISTS_MARK.as_bytes() {
+            if ran.printed(EXISTS_MARK) {
                 return Err(SftpError::Exists(display_safe(to)));
             }
             if ran.succeeded() {

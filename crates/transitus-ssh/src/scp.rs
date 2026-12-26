@@ -34,9 +34,11 @@
 //!
 //! - No resume: [`ConflictPolicy::Resume`] skips a destination that already has the right size
 //!   and otherwise starts over.
-//! - Uploads have no temporary file: the protocol has no rename, so a failed or cancelled upload
-//!   can leave a truncated file under the real name (the SFTP backend never does). One queue
-//!   writes a destination with one job at a time; uploads from two queues can interleave.
+//! - The protocol has no rename. On a server with a POSIX shell an upload goes to a temporary
+//!   sibling and the shell puts it in place ([`stage`]). Elsewhere it is written under the real
+//!   name, so one that fails or is cancelled can leave a truncated file there (the SFTP backend
+//!   never does); one queue writes a destination with one job at a time, but such uploads from
+//!   two queues can interleave.
 //! - The protocol cannot ask whether a file exists, so [`ConflictPolicy::Fail`], `Skip` and
 //!   `Resume` on an upload first look with a short `scp -f` (an extra channel); a server that
 //!   cannot answer that makes the job fail with a hint to choose overwrite. For a directory
@@ -56,6 +58,7 @@ mod shellfs;
 mod sink;
 mod source;
 mod space;
+mod stage;
 pub mod wire;
 
 use std::fmt;

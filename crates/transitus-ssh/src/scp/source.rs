@@ -15,6 +15,7 @@ use super::wire::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::stage::{self, Existing, Stage};
 use super::{
     RemoteExit, ScpOptions, ScpPipe, Server, exit_failure, explain, hang_up, or_cancel, wait_exit,
 };
@@ -34,15 +35,23 @@ const DIR_MODE: u32 = 0o755;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How scp words a path that does not exist (`strerror(ENOENT)`).
 const NOT_FOUND: &str = "No such file or directory";
+/// Modes sent for the temporary sibling of an upload that replaces something, which may be
+/// private.
+const PRIVATE_FILE_MODE: u32 = 0o600;
+const PRIVATE_DIR_MODE: u32 = 0o700;
+/// The note of an upload that stopped while it wrote to the real name.
+const INCOMPLETE_NOTE: &str = "What is on the server may be incomplete";
 
 /// One step of an upload.
 enum Op {
     Enter {
         name: String,
+        mode: u32,
         mtime: Option<SystemTime>,
     },
     File {
         name: String,
+        mode: u32,
         path: PathBuf,
         size: u64,
         mtime: Option<SystemTime>,
@@ -75,12 +84,33 @@ impl Plan {
         Self {
             ops: vec![Op::File {
                 name: remote_name.to_owned(),
+                mode: FILE_MODE,
                 path: path.to_owned(),
                 size: meta.len(),
                 mtime: meta.modified().ok(),
             }],
             total: meta.len(),
             is_tree: false,
+        }
+    }
+
+    /// Sends the whole upload to the temporary sibling `part` instead.
+    fn send_to(&mut self, part: &str, private: bool) {
+        let name_of = |name: &mut String| part.rsplit('/').next().unwrap_or(part).clone_into(name);
+        match self.ops.first_mut() {
+            Some(Op::Enter { name, mode, .. }) => {
+                name_of(name);
+                if private {
+                    *mode = PRIVATE_DIR_MODE;
+                }
+            }
+            Some(Op::File { name, mode, .. }) => {
+                name_of(name);
+                if private {
+                    *mode = PRIVATE_FILE_MODE;
+                }
+            }
+            Some(Op::Leave) | None => {}
         }
     }
 
@@ -97,6 +127,7 @@ impl Plan {
         }
         let mut ops = vec![Op::Enter {
             name: remote_name.to_owned(),
+            mode: DIR_MODE,
             mtime: meta.modified().ok(),
         }];
         let mut total = 0u64;
@@ -134,6 +165,7 @@ impl Plan {
                 }
                 ops.push(Op::Enter {
                     name,
+                    mode: DIR_MODE,
                     mtime: meta.modified().ok(),
                 });
                 let entries = list_dir(&path).await?.into_iter();
@@ -142,6 +174,7 @@ impl Plan {
                 total = total.saturating_add(meta.len());
                 ops.push(Op::File {
                     name,
+                    mode: FILE_MODE,
                     path,
                     size: meta.len(),
                     mtime: meta.modified().ok(),
@@ -199,6 +232,16 @@ pub(super) async fn upload(
 ) -> Result<TransferOutcome, TransferError> {
     let source = job.local_path.as_path();
     paths::check_local_target(source)?;
+    let stage = match or_cancel(ctx, stage::is_available(server)).await {
+        Ok(Ok(true)) => Some(Stage::new(server.connector, job, options.preserve_times)?),
+        // Nothing is written before the whole file that is there already has the real name.
+        _ if job.part_is_only_copy => return Err(stage::unreachable_shell(job)),
+        Ok(Ok(false)) => None,
+        Ok(Err(err)) | Err(err) => return Err(err),
+    };
+    if let Some(stage) = stage.as_ref().filter(|_| job.part_is_only_copy) {
+        stage.rescue(ctx).await?;
+    }
     let meta = tokio::fs::metadata(source)
         .await
         .map_err(|err| read_error(&err))?;
@@ -208,7 +251,7 @@ pub(super) async fn upload(
     wire_name(name, "the remote name")?;
     let parent = remote_parent(&job.remote_path).unwrap_or_else(|| ".".to_owned());
 
-    let plan = if meta.is_dir() {
+    let mut plan = if meta.is_dir() {
         if !options.recursive {
             return Err(TransferError::Local(format!(
                 "`{}` is a directory and directory transfers are not enabled",
@@ -230,19 +273,94 @@ pub(super) async fn upload(
         return Ok(outcome);
     }
 
+    let Some(stage) = stage else {
+        let (result, wrote) = send(server, options, &parent, &plan, ctx).await;
+        if wrote && result.is_err() {
+            ctx.progress.set_note(INCOMPLETE_NOTE);
+        }
+        return result.map(|()| TransferOutcome::Completed);
+    };
+    let existing = or_cancel(ctx, stage.prepare()).await??;
+    match (existing, plan.is_tree) {
+        (Existing::Folder, false) => {
+            return Err(TransferError::Remote(format!("`{shown}` is a directory")));
+        }
+        (Existing::File, true) => {
+            return Err(TransferError::Remote(format!(
+                "`{shown}` exists and is not a directory"
+            )));
+        }
+        (Existing::Nothing, _) => {}
+        // It appeared after the first look.
+        _ if !job.options.may_replace() => return kept(job),
+        _ => {}
+    }
+    plan.send_to(&job.remote_part(), existing != Existing::Nothing);
+    let result = match send(server, options, &parent, &plan, ctx).await.0 {
+        Ok(()) => place(&stage, job, &plan, existing, ctx).await,
+        Err(err) => Err(err),
+    };
+    if !matches!(
+        result,
+        Ok(TransferOutcome::Completed) | Err(TransferError::Stranded(_))
+    ) {
+        stage.discard().await;
+    }
+    result
+}
+
+/// Sends `plan` into the server's folder `parent`. Also returns whether the server had agreed to
+/// write something by the time it ended.
+async fn send(
+    server: Server<'_>,
+    options: &ScpOptions,
+    parent: &str,
+    plan: &Plan,
+    ctx: &TransferContext,
+) -> (Result<(), TransferError>, bool) {
     let flags = CommandFlags {
         recursive: plan.is_tree,
         preserve_times: options.preserve_times,
         target_is_directory: options.target_is_directory,
     };
-    let pipe = or_cancel(ctx, server.sink(&parent, flags)).await??;
+    let pipe = match or_cancel(ctx, server.sink(parent, flags)).await {
+        Ok(Ok(pipe)) => pipe,
+        Ok(Err(err)) | Err(err) => return (Err(err), false),
+    };
     let mut sender = Sender::new(pipe, options, ctx);
-    let result = sender.run(&plan).await;
+    let result = sender.run(plan).await;
     if result.is_err() {
         // Stdin EOF makes the remote scp stop now instead of waiting for the rest.
         hang_up(sender.writer.as_mut()).await;
     }
-    result
+    (result, sender.wrote)
+}
+
+/// Puts the complete upload at the temporary sibling in place, over what `existing` says is
+/// there only when the job may replace it.
+async fn place(
+    stage: &Stage<'_>,
+    job: &TransferJob,
+    plan: &Plan,
+    existing: Existing,
+    ctx: &TransferContext,
+) -> Result<TransferOutcome, TransferError> {
+    if existing == Existing::Nothing && or_cancel(ctx, stage.move_in_place()).await?? {
+        return Ok(TransferOutcome::Completed);
+    }
+    if !job.options.may_replace() {
+        return kept(job);
+    }
+    stage.replace(plan.is_tree, ctx).await?;
+    Ok(TransferOutcome::Completed)
+}
+
+/// The end of an upload whose destination exists and may not be replaced.
+fn kept(job: &TransferJob) -> Result<TransferOutcome, TransferError> {
+    if job.options.conflict == ConflictPolicy::Skip {
+        return Ok(TransferOutcome::Skipped);
+    }
+    Err(TransferError::Exists(display_safe(&job.remote_path)))
 }
 
 /// What the remote path is right now.
@@ -378,6 +496,8 @@ struct Sender<'a> {
     ctx: &'a TransferContext,
     acks: AckDecoder,
     done: u64,
+    /// The server accepted a file or folder, so something of the upload is there.
+    wrote: bool,
 }
 
 impl<'a> Sender<'a> {
@@ -390,6 +510,7 @@ impl<'a> Sender<'a> {
             ctx,
             acks: AckDecoder::new(),
             done: 0,
+            wrote: false,
         }
     }
 
@@ -459,27 +580,34 @@ impl<'a> Sender<'a> {
         }
     }
 
-    async fn run(&mut self, plan: &Plan) -> Result<TransferOutcome, TransferError> {
+    async fn run(&mut self, plan: &Plan) -> Result<(), TransferError> {
         // The sink says it is ready with a first acknowledgement.
         self.ack().await?;
         for op in &plan.ops {
             match op {
-                Op::Enter { name, mtime } => {
+                Op::Enter { name, mode, mtime } => {
                     self.send_times(*mtime).await?;
                     self.send_record(&Record::Dir {
-                        mode: DIR_MODE,
+                        mode: *mode,
                         name: name.clone(),
                     })
                     .await?;
+                    self.wrote = true;
                 }
                 Op::File {
                     name,
+                    mode,
                     path,
                     size,
                     mtime,
                 } => {
                     self.send_times(*mtime).await?;
-                    self.send_file(name, path, *size).await?;
+                    let header = Record::File {
+                        mode: *mode,
+                        size: *size,
+                        name: name.clone(),
+                    };
+                    self.send_file(&header, path, *size).await?;
                 }
                 Op::Leave => self.send_record(&Record::EndDir).await?,
             }
@@ -498,19 +626,20 @@ impl<'a> Sender<'a> {
         {
             return Err(exit_failure(&ended));
         }
-        Ok(TransferOutcome::Completed)
+        Ok(())
     }
 
-    async fn send_file(&mut self, name: &str, path: &Path, size: u64) -> Result<(), TransferError> {
+    async fn send_file(
+        &mut self,
+        header: &Record,
+        path: &Path,
+        size: u64,
+    ) -> Result<(), TransferError> {
         let mut file = tokio::fs::File::open(path)
             .await
             .map_err(|err| read_error(&err))?;
-        let header = Record::File {
-            mode: FILE_MODE,
-            size,
-            name: name.to_owned(),
-        };
-        self.send_record(&header).await?;
+        self.send_record(header).await?;
+        self.wrote = true;
 
         let ctx = self.ctx;
         let mut buffer = vec![0u8; CHUNK];

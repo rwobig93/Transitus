@@ -218,6 +218,7 @@ pub fn part_path(path: &Path, tag: &str) -> PathBuf {
 
 /// [`part_path`] for a remote path.
 pub fn remote_part_path(path: &str, tag: &str) -> String {
+    let path = path.trim_end_matches('/');
     let (dir, name) = path.split_at(path.rfind('/').map_or(0, |slash| slash + 1));
     format!("{dir}{}", part_name(name, tag))
 }

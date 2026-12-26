@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -78,7 +79,7 @@ pub struct ScpServer {
     pub hostile: Option<Arc<Vec<u8>>>,
     /// Behave like a host without an `scp` binary: exit 127 with a shell's complaint.
     pub missing: bool,
-    /// After acknowledging a file header, stop reading (a server that has stalled).
+    /// After acknowledging a file header, create or empty the file and stop reading (a server that has stalled).
     pub stall_sink: bool,
     /// How the channel ends after the run.
     pub finish: Finish,
@@ -91,8 +92,14 @@ pub struct ScpServer {
     pub tools: Option<FakeTools>,
     /// When set, every `ls` of a folder prints exactly these bytes.
     pub hostile_ls: Option<Arc<Vec<u8>>>,
-    /// Permission bits set by `chmod` (the files on disk keep theirs), by remote path.
+    /// Permission bits set by `chmod` or by `scp -t` for what it creates (the files on disk keep
+    /// theirs), by remote path.
     pub modes: Arc<Mutex<HashMap<String, u32>>>,
+    /// While set, a command that writes over existing files empties the first one and fails, like
+    /// a full disk.
+    pub full_disk: Arc<AtomicBool>,
+    /// Called when everything an `scp -t` received is on disk, before the client hears of it.
+    pub after_sink: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ScpServer {
@@ -108,6 +115,8 @@ impl ScpServer {
             tools: None,
             hostile_ls: None,
             modes: Arc::default(),
+            full_disk: Arc::default(),
+            after_sink: None,
         }
     }
 
@@ -135,6 +144,11 @@ impl ScpServer {
             || command == RemoteShell::PROBE
             || command == ScpShellFs::TOOLS_PROBE
             || command.starts_with(SHELL_PREFIX)
+    }
+
+    pub fn after_sink(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.after_sink = Some(Arc::new(hook));
+        self
     }
 
     pub fn stalling(mut self) -> Self {
@@ -207,7 +221,11 @@ impl ScpServer {
             dir_target: flag("-d"),
         };
         let result = if flag("-t") {
-            self.sink(&mut stream, &path, options).await
+            let result = self.sink(&mut stream, &path, options).await;
+            if let (Ok(()), Some(hook)) = (&result, &self.after_sink) {
+                hook();
+            }
+            result
         } else if flag("-f") {
             self.source(&mut stream, &path, options).await
         } else {
@@ -270,20 +288,24 @@ impl ScpServer {
                         if !flags.recursive {
                             return fatal(stream, "scp: D: unexpected record").await;
                         }
-                        let _ = tokio::fs::create_dir(&path).await;
+                        if tokio::fs::create_dir(&path).await.is_ok() {
+                            self.set_mode(&path, mode);
+                        }
                         current.push(path);
                         dir_times.push(times.take());
                         ack(stream).await;
                         continue;
                     }
-                    let _ = mode;
-                    ack(stream).await;
-                    if self.stall_sink {
-                        std::future::pending::<()>().await;
+                    if !path.exists() {
+                        self.set_mode(&path, mode);
                     }
+                    ack(stream).await;
                     let mut file = tokio::fs::File::create(&path)
                         .await
                         .map_err(|e| e.to_string())?;
+                    if self.stall_sink {
+                        std::future::pending::<()>().await;
+                    }
                     let mut left = size;
                     let mut buffer = vec![0u8; 32 * 1024];
                     while left > 0 {
@@ -334,6 +356,14 @@ impl ScpServer {
                     .await;
                 }
             }
+        }
+    }
+
+    /// Records the mode of an item below the root.
+    fn set_mode(&self, local: &Path, mode: u32) {
+        if let Ok(below) = local.strip_prefix(self.root.as_path()) {
+            let remote = format!("/{}", below.to_string_lossy().replace('\\', "/"));
+            self.modes.lock().unwrap().insert(remote, mode);
         }
     }
 
@@ -665,6 +695,9 @@ impl ScpServer {
             return shell_ok(found);
         }
         let rest = &command[SHELL_PREFIX.len()..];
+        if rest.starts_with("for c in cat cp mv rm ;") {
+            return shell_ok("transitus:ready\n");
+        }
         if let Some(cd) = rest.strip_prefix("unset CDPATH; ") {
             let words = shell_split(cd);
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -685,6 +718,39 @@ impl ScpServer {
             },
             ["mkdir", "--", path] => self.mkdir(path),
             ["rm", "--", path] => self.rm(path),
+            ["rm", "-rf", "--", part] => self.rm_tree(part),
+            // The first step of an upload that goes to a temporary name.
+            ["rm", "-rf", "--", part, "&&", "if", "test", "-d", dest, ..] => {
+                self.rm_tree(part);
+                let kind = self.resolve(dest).and_then(|(_, at)| at.metadata().ok());
+                shell_ok(match kind {
+                    Some(meta) if meta.is_dir() => "transitus:folder\n",
+                    Some(_) => "transitus:file\n",
+                    None => "",
+                })
+            }
+            // Its last step over something that exists, and that step tried again.
+            ["cat", "<", part, ">", dest, "&&", ..] => self.put_over(part, dest),
+            ["cp", "-R", "--", entries, dest, "&&", ..] => {
+                self.put_over(entries.trim_end_matches("/."), dest)
+            }
+            [
+                "if",
+                "test",
+                "-d",
+                part,
+                ";",
+                "then",
+                "cp",
+                "-R",
+                "--",
+                _,
+                dest,
+                ..,
+            ] => match self.resolve(part) {
+                Some((_, at)) if at.exists() => self.put_over(part, dest),
+                _ => shell_ok(Vec::new()),
+            },
             ["rmdir", "--", path] => self.rmdir(path),
             ["chmod", "--", bits, path] if tools.chmod => self.chmod(bits, path),
             [
@@ -910,6 +976,48 @@ impl ScpServer {
                 }
                 Err(err) => failed(&io_text(&err)),
             },
+        }
+    }
+
+    fn rm_tree(&self, path: &str) -> ShellRun {
+        if let Some((_, local)) = self.resolve(path) {
+            let _ = if local.is_dir() {
+                std::fs::remove_dir_all(&local)
+            } else {
+                std::fs::remove_file(&local)
+            };
+        }
+        shell_ok(Vec::new())
+    }
+
+    /// Copies the contents of `part` over `dest` with their times, then removes `part`.
+    fn put_over(&self, part: &str, dest: &str) -> ShellRun {
+        fn copy(from: &Path, to: &Path, full: bool) -> std::io::Result<()> {
+            let meta = from.metadata()?;
+            if meta.is_dir() {
+                let _ = std::fs::create_dir(to);
+                for entry in std::fs::read_dir(from)? {
+                    let entry = entry?;
+                    copy(&entry.path(), &to.join(entry.file_name()), full)?;
+                }
+            } else {
+                std::fs::write(to, b"")?;
+                if full {
+                    return Err(std::io::Error::other("No space left on device"));
+                }
+                std::fs::write(to, std::fs::read(from)?)?;
+            }
+            if let Ok(since) = meta.modified()?.duration_since(UNIX_EPOCH) {
+                set_mtime(to, since.as_secs());
+            }
+            Ok(())
+        }
+        let (Some((_, from)), Some((_, to))) = (self.resolve(part), self.resolve(dest)) else {
+            return shell_fail(1, "cannot open: No such file or directory");
+        };
+        match copy(&from, &to, self.full_disk.load(Ordering::SeqCst)) {
+            Ok(()) => self.rm_tree(part),
+            Err(err) => shell_fail(1, format!("write error: {err}")),
         }
     }
 

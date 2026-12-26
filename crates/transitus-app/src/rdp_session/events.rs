@@ -193,6 +193,7 @@ impl RdpSessions {
                 }
             }
             Outcome::Focus => Effects::task(focus_input()),
+            Outcome::Copy(text) => Effects::task(iced::clipboard::write(text)),
             Outcome::None => Effects::none(),
         }
     }

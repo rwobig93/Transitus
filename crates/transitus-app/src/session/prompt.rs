@@ -54,7 +54,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, text};
 use iced::{Element, Font, Length};
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
@@ -82,7 +82,7 @@ use super::status_bar::clean_remote_text;
 use crate::dialogs::ModalKeys;
 use crate::dialogs::secret_field::SecretField;
 use crate::import_export::picker::FileRequest;
-use crate::remote_prompt::Reply;
+use crate::remote_prompt::{self, Reply};
 use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::style;
@@ -443,6 +443,8 @@ pub enum Message {
     Override,
     /// Close a notice or a changed-key dialog.
     Dismiss,
+    /// Copy the text of the notice on screen, which stays open.
+    CopyNotice,
 }
 
 impl fmt::Debug for Message {
@@ -461,6 +463,7 @@ impl fmt::Debug for Message {
             Self::Certificate(decision) => write!(f, "Certificate({decision:?})"),
             Self::Override => f.write_str("Override"),
             Self::Dismiss => f.write_str("Dismiss"),
+            Self::CopyNotice => f.write_str("CopyNotice"),
         }
     }
 }
@@ -481,6 +484,8 @@ pub enum Outcome {
     },
     /// A new first dialog is on screen: focus its input.
     Focus,
+    /// Put this text on the clipboard.
+    Copy(String),
 }
 
 /// The pending prompts, first one shown. See the module docs.
@@ -914,6 +919,7 @@ impl PromptQueue {
                 Message::Dismiss | Message::Cancel,
             ) => (true, Outcome::Nothing),
             (Pending::Notice { .. }, Message::Submit) => (true, Outcome::Nothing),
+            (Pending::Notice { text }, Message::CopyNotice) => (false, Outcome::Copy(text.clone())),
             (Pending::Username { input, .. }, Message::Input(_, value)) => {
                 *input = value;
                 (false, Outcome::Nothing)
@@ -978,18 +984,12 @@ impl PromptQueue {
                 self.forbid_changed_update,
             ),
             Pending::Username { spec, input, .. } => username_view(spec, input),
-            Pending::Notice { text: notice } => column![
-                text(notice.as_str()),
-                row![
-                    space::horizontal(),
-                    ButtonKind::Primary
-                        .button(strings::PROMPT_OK)
-                        .id(PROMPT_INPUT_ID)
-                        .on_press(Message::Dismiss)
-                ]
-            ]
-            .spacing(12)
-            .into(),
+            Pending::Notice { text: notice } => remote_prompt::notice(
+                notice,
+                PROMPT_INPUT_ID,
+                Message::CopyNotice,
+                Message::Dismiss,
+            ),
         };
         let mut content = column![body].spacing(8);
         if self.items.len() > 1 {

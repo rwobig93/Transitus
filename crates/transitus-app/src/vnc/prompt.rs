@@ -24,7 +24,7 @@ use std::fmt;
 use std::sync::Mutex;
 
 use iced::Element;
-use iced::widget::{column, row, space, text};
+use iced::widget::{column, text};
 use transitus_core::model::CredentialRef;
 use transitus_rfb::security::{Fingerprint, PresentedIdentity, TrustDecision, UnverifiedLogin};
 use transitus_vault::Vault;
@@ -201,6 +201,8 @@ pub enum Message {
     Unlock,
     Submit,
     Cancel,
+    /// Copy the text of the notice on screen, which stays open.
+    CopyNotice,
 }
 
 impl fmt::Debug for Message {
@@ -212,6 +214,7 @@ impl fmt::Debug for Message {
             Self::Unlock => f.write_str("Unlock"),
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
+            Self::CopyNotice => f.write_str("CopyNotice"),
         }
     }
 }
@@ -221,6 +224,8 @@ pub enum Outcome {
     None,
     /// The question was answered and the next one is now on screen: focus its first control.
     Focus,
+    /// Put this text on the clipboard.
+    Copy(String),
     /// Connect `tab` again with `password` (wiped when dropped), as `username` when typed.
     Connect {
         tab: TabId,
@@ -239,6 +244,7 @@ impl fmt::Debug for Outcome {
         match self {
             Self::None => f.write_str("None"),
             Self::Focus => f.write_str("Focus"),
+            Self::Copy(_) => f.write_str("Copy"),
             Self::Connect { tab, .. } => f
                 .debug_struct("Connect")
                 .field("tab", tab)
@@ -402,6 +408,7 @@ impl PromptQueue {
             return Outcome::None;
         };
         match (front, message) {
+            (Pending::Notice(text), Message::CopyNotice) => return Outcome::Copy(text.clone()),
             (Pending::Identity(ask), Message::Trust(decision)) => {
                 ask.reply.send(ask.question().answer(decision));
                 self.items.pop_front();
@@ -478,18 +485,9 @@ impl PromptQueue {
             Pending::Identity(ask) => ask.question().view(INPUT_ID, Message::Trust),
             Pending::Login(ask) => login_view(ask),
             Pending::Password(ask) => password_view(ask),
-            Pending::Notice(notice) => column![
-                text(notice.as_str()),
-                row![
-                    space::horizontal(),
-                    ButtonKind::Primary
-                        .button(strings::PROMPT_OK)
-                        .id(INPUT_ID)
-                        .on_press(Message::Submit)
-                ]
-            ]
-            .spacing(12)
-            .into(),
+            Pending::Notice(notice) => {
+                remote_prompt::notice(notice, INPUT_ID, Message::CopyNotice, Message::Submit)
+            }
         };
         let keys = self.front_keys()?;
         Some(remote_prompt::dialog(body, self.items.len() - 1, keys))
@@ -750,6 +748,23 @@ mod tests {
         assert_eq!(queue.tabs_waiting().collect::<Vec<_>>(), [TabId::test(2)]);
         queue.prune(|_, _, _| false);
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn a_notice_offers_copy_which_returns_its_text_and_keeps_it_open() {
+        let text = "The server said:\n  access denied  ".to_owned();
+        let mut queue = PromptQueue::default();
+        queue.notice(text.clone());
+        let mut ui = Ui::new(queue.view().expect("notice"));
+        assert_eq!(ui.focusables().len(), 2, "Copy and OK");
+        ui.tab();
+        assert_eq!(names(&ui.tap(Named::Space)), ["CopyNotice"]);
+        drop(ui);
+
+        let outcome = queue.update(Message::CopyNotice);
+
+        assert!(matches!(outcome, Outcome::Copy(copied) if copied == text));
+        assert!(!queue.is_empty());
     }
 
     #[test]

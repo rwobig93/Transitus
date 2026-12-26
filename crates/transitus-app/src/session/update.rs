@@ -55,6 +55,7 @@ impl Sessions {
                     self.connect_spec(*spec, tab, effective, locked, windows)
                 }
                 Outcome::Override { change, typed } => self.run_override(*change, typed),
+                Outcome::Copy(text) => Effects::task(iced::clipboard::write(text)),
                 outcome => self.focus(outcome),
             },
             Message::Bar(tab, BarAction::Reconnect | BarAction::Disconnect)

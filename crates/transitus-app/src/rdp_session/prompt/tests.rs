@@ -58,6 +58,26 @@ fn ask(problem: TrustProblem) -> (TrustAsk, oneshot::Receiver<TrustDecision>) {
 }
 
 #[test]
+fn a_notice_offers_copy_which_returns_its_text_and_keeps_it_open() {
+    let text = "The gateway said:\n  access denied  ".to_owned();
+    let mut queue = PromptQueue::default();
+    queue.notice(text.clone());
+    let mut ui = crate::dialogs::keys::harness::Ui::new(queue.view().expect("notice"));
+    assert_eq!(ui.focusables().len(), 2, "Copy and OK");
+    ui.tab();
+    let sent = ui.tap(iced::keyboard::key::Named::Space);
+    drop(ui);
+
+    let [Message::CopyNotice] = &sent[..] else {
+        panic!("Copy comes first: {sent:?}");
+    };
+    let outcome = queue.update(Message::CopyNotice);
+
+    assert!(matches!(outcome, Outcome::Copy(copied) if copied == text));
+    assert!(!queue.is_empty());
+}
+
+#[test]
 fn the_account_dialog_needs_a_user_name_and_hands_over_the_password_once() {
     let mut queue = PromptQueue::default();
     queue.ask_account(

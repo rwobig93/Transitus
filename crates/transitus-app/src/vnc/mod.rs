@@ -1030,6 +1030,7 @@ impl VncSessions {
                 }
             }
             Outcome::Focus => focus_prompt(),
+            Outcome::Copy(text) => iced::clipboard::write(text),
             Outcome::None => Task::none(),
         }
     }

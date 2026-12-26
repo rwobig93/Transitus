@@ -610,6 +610,7 @@ pub fn vnc_retry_stop_route(reason: &str) -> String {
 
 // Sessions: prompts
 pub const PROMPT_OK: &str = "OK";
+pub const PROMPT_COPY: &str = "Copy";
 pub const PROMPT_CANCEL: &str = "Cancel";
 pub const PROMPT_SUBMIT: &str = "Continue";
 pub const PROMPT_CLOSE: &str = "Close";

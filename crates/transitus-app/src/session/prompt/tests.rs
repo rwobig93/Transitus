@@ -1624,3 +1624,23 @@ async fn unlocking_fills_the_saved_list_and_keeps_typed_text() {
     };
     assert_eq!(answers[0].expose_secret(), "hunter2");
 }
+
+#[test]
+fn copy_returns_the_whole_notice_and_keeps_it_open() {
+    let text = "The server said:\n  access denied  ".to_owned();
+    let mut queue = PromptQueue::default();
+    queue.notice(text.clone());
+
+    let outcome = queue.update(Message::CopyNotice);
+
+    assert!(matches!(outcome, Outcome::Copy(copied) if copied == text));
+    assert!(!queue.is_empty());
+}
+
+#[test]
+fn enter_still_dismisses_a_notice() {
+    let mut queue = PromptQueue::default();
+    queue.notice("nope".into());
+    queue.update(Message::Submit);
+    assert!(queue.is_empty());
+}

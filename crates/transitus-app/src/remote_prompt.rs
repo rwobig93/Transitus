@@ -5,7 +5,8 @@
 //! - [`Reply`] is the one-shot answer a session waits on, closed once nobody waits any more;
 //! - [`IdentityQuestion`] is an unknown or changed server identity question, built by each
 //!   protocol from what its server presented, with its buttons, its answers and its keys;
-//! - [`dialog`] is the card a queued question is drawn in.
+//! - [`dialog`] is the card a queued question is drawn in;
+//! - [`notice`] is the body of a notice, the terminal sessions' (`session::prompt`) included.
 //!
 //! # Security
 //!
@@ -25,7 +26,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use iced::widget::{Column, column, container, row, text};
+use iced::widget::{Column, column, container, row, space, text};
 use iced::{Element, Font, Length};
 use tokio::sync::oneshot;
 use transitus_core::sync::MutexExt;
@@ -253,6 +254,31 @@ fn changed_view<'a, M: 'a>(shown: ChangedIdentity) -> Column<'a, M> {
         content = content.push(text(detail).size(13));
     }
     content
+}
+
+/// A notice: its whole `message`, then Copy and OK. OK has `focus_id`.
+pub fn notice<'a, M: Clone + 'a>(
+    message: &'a str,
+    focus_id: &'static str,
+    copy: M,
+    dismiss: M,
+) -> Element<'a, M> {
+    column![
+        text(message),
+        row![
+            space::horizontal(),
+            ButtonKind::Secondary
+                .button(strings::PROMPT_COPY)
+                .on_press(copy),
+            ButtonKind::Primary
+                .button(strings::PROMPT_OK)
+                .id(focus_id)
+                .on_press(dismiss)
+        ]
+        .spacing(style::SPACE_SM)
+    ]
+    .spacing(12)
+    .into()
 }
 
 /// The card a connect question is drawn in, under `keys`, with how many more questions wait

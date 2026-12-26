@@ -27,7 +27,7 @@ use std::fmt;
 use std::time::Instant;
 
 use iced::Element;
-use iced::widget::{column, row, space, text};
+use iced::widget::{column, text};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_rdp::channels::webauthn::{OperationKind, PinPurpose};
@@ -162,6 +162,8 @@ pub enum Message {
     Cancel,
     Trust(TrustDecision),
     Dismiss,
+    /// Copy the text of the notice on screen, which stays open.
+    CopyNotice,
     /// The monitor choice of the account dialog.
     Monitors(monitor_picker::Message),
     /// Allow the WebAuthn request on screen (Deny is `Cancel`).
@@ -185,6 +187,7 @@ impl fmt::Debug for Message {
             Self::Monitors(message) => f.debug_tuple("Monitors").field(message).finish(),
             Self::AllowWebAuthn => f.write_str("AllowWebAuthn"),
             Self::Pin(_) => f.write_str("Pin(<redacted>)"),
+            Self::CopyNotice => f.write_str("CopyNotice"),
         }
     }
 }
@@ -194,6 +197,8 @@ pub enum Outcome {
     None,
     /// The dialog was answered and the next one is now on screen: focus its first control.
     Focus,
+    /// Put this text on the clipboard.
+    Copy(String),
     /// The account dialog of an existing tab was cancelled.
     Cancelled {
         request: Box<AccountRequest>,
@@ -459,6 +464,7 @@ impl PromptQueue {
             return Outcome::None;
         };
         match (front, message) {
+            (Pending::Notice(text), Message::CopyNotice) => return Outcome::Copy(text.clone()),
             (
                 Pending::Account {
                     entry: Some(entry), ..
@@ -664,18 +670,9 @@ impl PromptQueue {
             Pending::WebAuthnAllow { ask } => allow_view(ask),
             Pending::WebAuthnPin { ask, pin } => pin_view(ask, pin),
             Pending::WebAuthnTouch { ask } => touch_view(ask),
-            Pending::Notice(notice) => column![
-                text(notice.as_str()),
-                row![
-                    space::horizontal(),
-                    ButtonKind::Primary
-                        .button(strings::PROMPT_OK)
-                        .id(INPUT_ID)
-                        .on_press(Message::Dismiss)
-                ]
-            ]
-            .spacing(12)
-            .into(),
+            Pending::Notice(notice) => {
+                remote_prompt::notice(notice, INPUT_ID, Message::CopyNotice, Message::Dismiss)
+            }
         };
         let keys = self.front_keys()?;
         Some(remote_prompt::dialog(body, self.items.len() - 1, keys))

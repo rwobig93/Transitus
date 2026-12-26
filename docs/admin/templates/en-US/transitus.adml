@@ -171,7 +171,7 @@ If you disable or do not configure this setting, users may add Bitwarden CLI sou
       <string id="BitwardenCliPath">Bitwarden CLI executable</string>
       <string id="BitwardenCliPath_Help">Sets the Bitwarden CLI (bw) program every Bitwarden source runs, instead of the one a source names or the first one found on the PATH.
 
-If you enable this setting, enter the absolute path of the executable, for example C:Program FilesBitwardenw.exe. Users cannot change it. A relative path is ignored.
+If you enable this setting, enter the absolute path of the executable, for example C:\Program Files\Bitwarden\bw.exe. Users cannot change it. A relative path is ignored.
 
 If you disable or do not configure this setting, each source names its executable or Transitus searches the PATH.</string>
 

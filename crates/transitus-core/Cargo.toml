@@ -48,6 +48,7 @@ fuzzing = []
 semver = "1.0.28"
 
 [dev-dependencies]
+roxmltree = "0.20.0"
 serde_json = "1.0.151"
 
 [target."cfg(windows)".dependencies]

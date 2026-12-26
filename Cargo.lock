@@ -7655,6 +7655,7 @@ dependencies = [
  "chrono",
  "croner",
  "hex",
+ "roxmltree",
  "schemars",
  "semver",
  "serde",

@@ -43,6 +43,17 @@ fn the_protocol_profile_examples_of_the_admin_page_are_provided_without_problems
         .expect("the registry example is admitted");
 }
 
+/// Windows ignores a template that is not well-formed XML, and the text searches below do not
+/// notice a missing space or a control character.
+#[test]
+fn the_templates_are_well_formed_xml() {
+    for (name, text) in [("transitus.admx", ADMX), ("transitus.adml", ADML)] {
+        if let Err(error) = roxmltree::Document::parse(text) {
+            panic!("{name}: {error}");
+        }
+    }
+}
+
 /// Every value of `attr="..."` in `text`, in document order.
 fn attribute_values<'a>(text: &'a str, attr: &str) -> Vec<&'a str> {
     let marker = format!(" {attr}=\"");

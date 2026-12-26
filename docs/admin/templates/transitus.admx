@@ -663,7 +663,7 @@
         <list id="ProtocolProfiles_List" key="Software\Policies\Transitus\ProtocolProfiles" explicitValue="true" />
       </elements>
     </policy>
-    <policy name="UpdatesEnabled"class="Machine" displayName="$(string.UpdatesEnabled)" explainText="$(string.UpdatesEnabled_Help)" key="Software\Policies\Transitus" valueName="UpdatesEnabled">
+    <policy name="UpdatesEnabled" class="Machine" displayName="$(string.UpdatesEnabled)" explainText="$(string.UpdatesEnabled_Help)" key="Software\Policies\Transitus" valueName="UpdatesEnabled">
       <parentCategory ref="Transitus_Updates" />
       <supportedOn ref="SUPPORTED_Transitus" />
       <enabledValue>

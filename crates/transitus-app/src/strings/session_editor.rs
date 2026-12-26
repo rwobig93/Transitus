@@ -580,6 +580,8 @@ pub const EDITOR_CLEARTEXT_FTP_TLS_NOTE: &str =
     "Applies only while the connection uses plain FTP; this session is encrypted";
 pub const EDITOR_CLEARTEXT_TITLE: &str = "Send the credential unencrypted?";
 pub const EDITOR_CLEARTEXT_PROMPT: &str = "The credential can be read by anyone on the network path between this computer and the server. Send it unencrypted anyway?";
+/// The same question in a protocol profile, whose opt-in is not for one server.
+pub const PROFILE_CLEARTEXT_PROMPT: &str = "The credential can be read by anyone on the network path between this computer and the servers of the sessions that inherit this profile. While this is the default profile, a script that may save sessions can also send the profile's credential unencrypted to a server the script picks. Allow it anyway?";
 pub const EDITOR_CLEARTEXT_ALLOW: &str = "Send unencrypted";
 pub const EDITOR_PROTOCOL_SWITCH_TITLE: &str = "Change the protocol?";
 pub const EDITOR_PROTOCOL_SWITCH_CONFIRM: &str = "Change protocol";

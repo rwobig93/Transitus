@@ -1327,17 +1327,17 @@ fn protocol_switch_question(kind: ProtocolKind, drops_credential: bool) -> Popup
 /// The question before the cleartext opt-in is turned on, stating the risk. "Cancel" is its safe
 /// answer and leaves the row as it was.
 fn cleartext_question() -> Popup<'static, Message> {
-    cleartext_question_in(CLEARTEXT_POPUP)
+    cleartext_question_in(CLEARTEXT_POPUP, strings::EDITOR_CLEARTEXT_PROMPT)
 }
 
-/// [`cleartext_question`] as a popup of kind `scope`.
-fn cleartext_question_in(scope: &'static str) -> Popup<'static, Message> {
+/// [`cleartext_question`] as a popup of kind `scope` that asks `prompt`.
+fn cleartext_question_in(scope: &'static str, prompt: &'static str) -> Popup<'static, Message> {
     Popup::new(
         scope,
         strings::EDITOR_CLEARTEXT_TITLE,
         Message::CleartextAnswered(false),
     )
-    .text(strings::EDITOR_CLEARTEXT_PROMPT)
+    .text(prompt)
     .button(PopupButton::new(strings::EDITOR_CANCEL, Message::CleartextAnswered(false)).safe())
     .button(
         PopupButton::new(

@@ -107,7 +107,8 @@ impl ProfilePolicy {
 /// cross a connection that does not encrypt it: a script may clear it (set it to false or remove
 /// the override) but not turn it on, because the editor is where the risk is confirmed. A value
 /// a write leaves as stored is not a change, so other edits of such a session or profile pass.
-/// The opt-in was given for one server, so a script cannot take the session to another one either.
+/// The opt-in of a session was given for one server, so a script cannot take the session to another
+/// one either; the opt-in of a profile covers every session that inherits it, wherever it connects.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CleartextGuard;
 

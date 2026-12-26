@@ -65,18 +65,24 @@ An RD Gateway or proxy written to a profile that has no login yet needs the scop
 
 A login that a session only inherits from the default profile of its protocol needs neither and is never checked. That default is your own choice for every server of the protocol, and a script that creates plain sessions under it works without a change. Edits that keep the login, host, port and protocol, such as a new name or note, need nothing either and work while the vault is locked. The one exception is a change that makes the connection less protected, such as turning TLS off for an FTP session: it counts as a new use
 
+A default FTP or VNC profile that holds a login and also allows sending it unencrypted gives that login to every script that may save sessions: the script can save a session to a server it picks, and connecting it sends the login there unencrypted, without a grant. Turn **Allow sending this credential over an unencrypted connection** on in the sessions that need it, not in a default profile with a login
+
 | Who runs the change | What is checked |
 | --- | --- |
 | A Lua or JavaScript script, by hand, from a button or by a trigger | `vault` list or scope, both with [your consent](#grants-that-need-your-consent), and the scripts the entry allows |
 | A Python script | The scope, and the scripts the entry allows. It guards against mistakes only: Python runs with your full rights |
 | `transitus-cli run-script` against the running Transitus | As above. The run has no script identity unless **Script secrets for forwarded runs** is on, so an entry that lists scripts is refused: run the script from the Scripts panel or with `--headless` |
-| `transitus-cli run-script --headless` | As above. It needs [unattended unlock](vault.md#unattended-unlock) to read which scripts the entry allows |
+| `transitus-cli run-script --headless` | As above. It needs [unattended unlock](vault.md#unattended-unlock) to read which scripts the entry allows, and to learn which login the tags of a session pick. With a vault and no unattended unlock, a script without `credentials:assign` cannot save a new or moved tagged session that sets no credential; without a vault it can |
 | A program with a scoped token of the local API | The scope |
-| `transitus-cli` itself and the owner token | Nothing: they have your full rights |
+| The other `transitus-cli` commands and a program with the owner token | Nothing: they have your full rights |
 
-The scripts an entry allows can only be read from the unlocked vault. A run you attend asks you to unlock it, any other fails with `unavailable`. The same happens for a tagged session without a login of its own while Transitus has not unlocked the vault since it started, because the tags may pick an entry. A script with `credentials:assign` continues in that case, and any script can continue by giving the session `credential = "none"`
+The scripts an entry allows can only be read from the unlocked vault. A run you attend asks you to unlock it, any other fails with `unavailable`. The same happens for a tagged session without a login of its own while Transitus has not unlocked the vault since it started, because the tags may pick an entry. A script with `credentials:assign` continues in that case, and any script can continue by giving the session `credential = "none"`. Without a vault there are no tags to ask for, so a tagged session is saved like any other. A vault that is there but cannot be opened counts as locked
 
-A session you allowed to send its credential without encryption stays where it is: no script can change its host, port, protocol or proxy, whatever it is granted. Change it in the session editor
+A profile or defaults file written by a newer version of Transitus is not read, so nobody can say which login it gives. When such a file decides the login of a session, a change of the session's host, port, protocol, profile, tags or proxy fails with `storage`, whatever the script is granted, and so does a change of a profile or default of that protocol. Names, notes and folders can still be changed
+
+A session in which you turned on **Allow sending this credential over an unencrypted connection** stays where it is: no script can change its host, port, protocol or proxy, whatever it is granted. Change it in the session editor. This covers the setting of the session itself, not one it takes from a profile
+
+`import.apply` is not checked this way. It never brings a login into the vault, and it clears references to the logins in the file, but a session or profile in the file can refer to a login you already have, also with another host. Once you confirm the import it uses that login, so confirm only files you trust
 
 To update a script that fails with this message, add the scope to the `api` line it already has, or list the entry:
 

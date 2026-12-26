@@ -197,7 +197,7 @@ impl ProfileForm {
     pub fn question(&self, scope: &'static str) -> Option<Popup<'static, Message>> {
         self.state
             .is_confirming_cleartext()
-            .then(|| cleartext_question_in(scope))
+            .then(|| cleartext_question_in(scope, strings::PROFILE_CLEARTEXT_PROMPT))
     }
 
     /// What Escape and Enter answer the open question with: "Cancel", which leaves the row.

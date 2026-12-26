@@ -337,7 +337,7 @@ The result tells what the import would do, or did:
 | `settings_applied` | Whether the settings and script settings of the file were applied |
 | `locked` | Settings in the file that your administrator manages: they never change |
 | `script_changes` | One `{ script, state }` per script the file holds settings for: `changed`, `same`, or `missing` when the script is not installed here |
-| `credentials_not_imported` | Credentials, credential links and credential sources in the file. A script never imports them, and the references sessions hold to them are cleared |
+| `credentials_not_imported` | Credentials, credential links and credential sources in the file. A script never imports them, and the references sessions hold to them are cleared. A reference to a login that is not in the file stays, and uses that login when your vault has it |
 
 How an apply gets your consent:
 
@@ -365,7 +365,7 @@ if answer.submitted then
 end
 ```
 
-An import can change your sessions and, with `apply_settings`, the triggers that start scripts on their own, so give `import:write` only to scripts you trust and read the dialog before you choose **Import**
+An import can change your sessions and, with `apply_settings`, the triggers that start scripts on their own. After you confirm it, the imported sessions and profiles can also use logins your vault already has, for the hosts the file names, without the check of [Scripts that assign credentials](scripting-capabilities.md#scripts-that-assign-credentials). So give `import:write` only to scripts you trust and read the dialog before you choose **Import**
 
 ## Next steps
 

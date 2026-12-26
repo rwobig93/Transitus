@@ -9,9 +9,10 @@
 //!
 //! What a session only inherits from its protocol's default profile is left out of a session
 //! change: the user chose that login for every server of the protocol, and the connection
-//! withholds it from a server that does not prove its identity. A gateway or hop the session
-//! itself sets is not part of that choice, and neither is a change of the default, so both are
-//! reported.
+//! withholds it from a server that does not prove its identity, unless the default profile allows
+//! sending it unencrypted too; then a change can take it to any server it names. A gateway or hop
+//! the session itself sets is not part of that choice, and neither is a change of the default, so
+//! both are reported.
 
 use std::collections::HashMap;
 use std::fmt;

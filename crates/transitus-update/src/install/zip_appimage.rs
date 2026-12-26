@@ -5,21 +5,23 @@
 //! and checked in a staging directory beside it (same volume, so every later step is a rename).
 //! Then each top-level entry is moved aside into a rollback directory and the new one moved in,
 //! with a journal that undoes those moves if any step fails; the running executable goes last,
-//! through `self_replace`, after a copy of it has been kept. The previous version stays in
-//! `.transitus-update/rollback-<version>/` for manual rollback. `data/` (portable settings and
-//! data) is never touched.
+//! through `self_replace`, after a copy of it has been kept. A record on disk ([`SwapRecord`])
+//! covers the moves, so the next start can undo a swap that was cut off. The previous version
+//! stays in `.transitus-update/rollback-<version>/` for manual rollback. `data/` (portable
+//! settings and data) is never touched.
 //!
 //! An AppImage cannot use `self_replace`: the running binary lives in the read-only mount, so
 //! the `.AppImage` file itself is replaced by an atomic rename, keeping the old one as
 //! `<file>.previous`.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use semver::Version;
 
-use super::{InstallError, InstallPlatform, remove_file_if_present};
+use super::{InstallError, InstallPlatform, SwapRecord, remove_file_if_present};
 use crate::verify::VerifiedAsset;
 
 /// Working directory next to a portable install for staging and rollback copies.
@@ -27,7 +29,7 @@ pub const UPDATE_DIR_NAME: &str = ".transitus-update";
 /// File stem of the GUI executable in every package (`transitus` / `transitus.exe`).
 pub const APP_EXECUTABLE_STEM: &str = "transitus";
 /// The portable marker every portable package carries (transitus-core `paths.rs`).
-const PORTABLE_MARKER: &str = "portable";
+pub(crate) const PORTABLE_MARKER: &str = "portable";
 /// Top-level names an archive may not contain: user data and this module's working directory.
 const RESERVED_TOP_LEVEL: [&str; 2] = ["data", UPDATE_DIR_NAME];
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
@@ -48,9 +50,10 @@ impl<'a> SwapOnRestart<'a> {
     }
 
     /// Copies `current_exe` to `keep_as`, then has the platform put `new_exe` in its place. If
-    /// the swap fails the kept copy is removed again and `current_exe` is unchanged.
+    /// the swap fails the kept copy is removed again and `current_exe` is unchanged. The copy
+    /// is on disk before the replacement starts: a rollback after a power loss restores it.
     pub fn swap(&self, current_exe: &Path, new_exe: &Path, keep_as: &Path) -> io::Result<()> {
-        fs::copy(current_exe, keep_as)?;
+        copy_synced(current_exe, keep_as)?;
         if let Err(err) = self.platform.replace_running_exe(current_exe, new_exe) {
             let _ = fs::remove_file(keep_as);
             return Err(err);
@@ -94,12 +97,28 @@ impl PortableApplier<'_> {
         let work = install_dir.join(UPDATE_DIR_NAME);
         let staging = work.join(format!("staging-{new}"));
         let rollback = work.join(format!("rollback-{running}"));
+        if SwapRecord::is_present(&work) {
+            // Its rollback folder may hold the only copy of some files.
+            return Err(InstallError::RollbackIncomplete {
+                rollback,
+                message: "an earlier update was interrupted; restart Transitus to undo it".into(),
+            });
+        }
 
         fresh_dir(&staging).map_err(|err| InstallError::io("could not create staging", &err))?;
         let result = self.stage(asset, &staging, &exe_name).and_then(|()| {
             fresh_dir(&rollback)
                 .map_err(|err| InstallError::io("could not create the rollback directory", &err))?;
-            let swapped = self.swap_in(install_dir, &staging, &rollback, &exe_name);
+            let names = staged_names(&staging, &exe_name)
+                .map_err(|err| InstallError::io("could not read staging", &err))?;
+            let swapped = SwapRecord::begin(install_dir, running, new, &names)
+                .map_err(|err| InstallError::ApplyFailed(err.to_string()))
+                .and_then(|()| self.swap_in(install_dir, &staging, &rollback, &names));
+            if !matches!(swapped, Err(InstallError::RollbackIncomplete { .. }))
+                && let Err(err) = SwapRecord::finish(&work)
+            {
+                tracing::warn!(error = %err, "could not remove the swap record; the next start does");
+            }
             // A fully undone attempt leaves nothing worth keeping; an incomplete undo leaves
             // the only copy of some previous files there.
             if matches!(swapped, Err(InstallError::ApplyFailed(_))) {
@@ -145,18 +164,19 @@ impl PortableApplier<'_> {
         install_dir: &Path,
         staging: &Path,
         rollback: &Path,
-        exe_name: &str,
+        names: &[OsString],
     ) -> Result<(), InstallError> {
-        let mut entries: Vec<_> = fs::read_dir(staging)
-            .and_then(|dir| dir.map(|entry| entry.map(|e| e.file_name())).collect())
-            .map_err(|err| InstallError::io("could not read staging", &err))?;
-        entries.sort();
-
+        let exe_name = app_executable_name();
         let mut journal = Journal::default();
-        for name in entries.iter().filter(|name| name.as_os_str() != exe_name) {
+        for name in names.iter().filter(|name| *name != exe_name.as_str()) {
             let live = install_dir.join(name);
             let saved = rollback.join(name);
             let step = (|| -> io::Result<()> {
+                if name == PORTABLE_MARKER {
+                    save_marker(staging, &live, &saved)?;
+                    journal.saved(&live, &saved);
+                    return fs::rename(staging.join(name), &live);
+                }
                 if fs::symlink_metadata(&live).is_ok() {
                     fs::rename(&live, &saved)?;
                     journal.saved(&live, &saved);
@@ -172,14 +192,42 @@ impl PortableApplier<'_> {
 
         let swap = SwapOnRestart::new(self.platform).swap(
             self.executable,
-            &staging.join(exe_name),
-            &rollback.join(exe_name),
+            &staging.join(&exe_name),
+            &rollback.join(&exe_name),
         );
         match swap {
             Ok(()) => Ok(()),
             Err(err) => Err(journal.undo(rollback, &err)),
         }
     }
+}
+
+/// The top-level names of the extracted package in the order they are swapped in, the
+/// executable last.
+fn staged_names(staging: &Path, exe_name: &str) -> io::Result<Vec<OsString>> {
+    let mut names: Vec<_> = fs::read_dir(staging)?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<io::Result<_>>()?;
+    names.sort_by_key(|name| (name == exe_name, name.clone()));
+    Ok(names)
+}
+
+/// Saves the live portable marker as a copy, so that one rename can replace it and it is never
+/// missing: without it an interrupted install would start as a non-portable one, with other
+/// data and without looking for the swap record.
+pub(crate) fn save_marker(staging: &Path, live: &Path, saved: &Path) -> io::Result<()> {
+    let copy = staging.join("portable.previous");
+    copy_synced(live, &copy)?;
+    fs::rename(&copy, saved)
+}
+
+/// Copies `from` to `to` with its permissions and flushes the copy to disk.
+fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = File::open(from)?;
+    let mut copy = File::create(to)?;
+    io::copy(&mut source, &mut copy)?;
+    copy.sync_all()?;
+    fs::set_permissions(to, source.metadata()?.permissions())
 }
 
 /// The renames done so far, undone in reverse on failure.
@@ -230,7 +278,7 @@ impl Journal {
     }
 }
 
-fn remove_path(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_path(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.is_dir() {
         fs::remove_dir_all(path)
     } else {

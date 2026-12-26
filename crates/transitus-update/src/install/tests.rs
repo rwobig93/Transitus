@@ -195,6 +195,8 @@ struct FakePlatform {
     deb_installed: bool,
     flatpak_info: bool,
     replace_error: Option<io::ErrorKind>,
+    /// Replacing the executable panics: the process ends in the middle of a swap.
+    crash_on_replace: bool,
     launch_os_error: Option<i32>,
     replaced: Mutex<Vec<(PathBuf, PathBuf)>>,
     launched: Mutex<Vec<MsiLaunch>>,
@@ -234,6 +236,7 @@ impl InstallPlatform for FakePlatform {
 
     /// Stands in for self_replace: the target is not running, so a plain copy is the same effect.
     fn replace_running_exe(&self, current_exe: &Path, new_exe: &Path) -> io::Result<()> {
+        assert!(!self.crash_on_replace, "simulated crash");
         if let Some(kind) = self.replace_error {
             return Err(io::Error::new(kind, "simulated swap failure"));
         }
@@ -1039,6 +1042,268 @@ fn a_state_save_succeeds_while_an_appimage_apply_holds_its_lock() {
         .expect("store")
         .record_failed_version(&v(NEW))
         .expect("saved");
+}
+
+/// A portable install whose update to [`NEW`] stopped after `moves` renames of the swap: the
+/// staged package, the rollback folder and the record are as the installer leaves them.
+/// Returns how many renames the whole swap has.
+fn interrupt_swap(app: &Path, moves: usize) -> usize {
+    let work = app.join(UPDATE_DIR_NAME);
+    let staging = work.join(format!("staging-{NEW}"));
+    let rollback = work.join(format!("rollback-{RUNNING}"));
+    fs::create_dir_all(&rollback).unwrap();
+    for (name, bytes) in new_portable_files() {
+        let path = staging.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    fs::create_dir_all(staging.join("added")).unwrap();
+    fs::write(staging.join("added/new.txt"), b"only in the new version").unwrap();
+    let names = ["LICENSE", "added", "portable", "python-runtime"].map(OsString::from);
+    let mut names = Vec::from(names);
+    names.extend([cli_name(), exe_name()].map(OsString::from));
+    SwapRecord::begin(app, &v(RUNNING), &v(NEW), &names).expect("record");
+
+    let mut renames = Vec::new();
+    for name in &names[..names.len() - 1] {
+        let (live, saved) = (app.join(name), rollback.join(name));
+        if name == "portable" {
+            zip_appimage::save_marker(&staging, &live, &saved).expect("marker");
+        } else if live.exists() {
+            renames.push((live.clone(), saved));
+        }
+        renames.push((staging.join(name), live));
+    }
+    for (from, to) in renames.iter().take(moves) {
+        fs::rename(from, to).expect("rename");
+    }
+    renames.len()
+}
+
+/// `before` as a finished recovery leaves it: only the record's folder is still there.
+fn recovered(mut before: BTreeMap<PathBuf, Option<Vec<u8>>>) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    before.insert(PathBuf::from(UPDATE_DIR_NAME), None);
+    before
+}
+
+fn swap_record(app: &Path) -> PathBuf {
+    app.join(UPDATE_DIR_NAME).join("applying.json")
+}
+
+#[test]
+fn an_interrupted_swap_is_restored_on_the_next_start() {
+    let total = interrupt_swap(&portable_fixture().app, 0);
+    assert_eq!(total, 8, "three replaced entries, one added, the marker");
+    for moves in 0..=total {
+        let fixture = portable_fixture();
+        let before = snapshot(&fixture.app);
+        interrupt_swap(&fixture.app, moves);
+        assert!(
+            AppPaths::resolve_from(&fixture.app).is_ok_and(|paths| paths.is_portable()),
+            "the next start is still a portable one after {moves} renames"
+        );
+
+        let undone = SwapRecovery::run(&fixture.app, &v(RUNNING)).expect("recovered");
+
+        assert_eq!(undone.expect("a record").not_installed, v(NEW));
+        assert_eq!(snapshot(&fixture.app), recovered(before), "{moves} renames");
+        assert_eq!(SwapRecovery::run(&fixture.app, &v(RUNNING)), Ok(None));
+    }
+}
+
+/// The installer itself is cut off right before the executable is replaced.
+#[test]
+fn a_crash_of_the_installer_is_undone_by_the_startup_check() {
+    let fixture = portable_fixture();
+    let before = snapshot(&fixture.app);
+    let mut shared = Shared::portable(&fixture);
+    let working = Arc::clone(&shared.platform);
+    shared.platform = Arc::new(FakePlatform {
+        crash_on_replace: true,
+        ..platform_for(&fixture.exe)
+    });
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.install()));
+    assert!(crashed.is_err());
+    assert_eq!(
+        fs::read(fixture.app.join("LICENSE")).unwrap(),
+        b"new license",
+        "files of two versions"
+    );
+    let layout = SwapLayout::of_target(shared.installer().target()).unwrap();
+    let health = crate::health::UpdateHealth::new(layout, &shared.downloads);
+
+    let lock = ApplyGuard::acquire(&shared.apply_dir()).expect("lock");
+    health.recover_interrupted_swap(&v(RUNNING));
+    assert!(
+        swap_record(&fixture.app).exists(),
+        "not while another process is still installing"
+    );
+    drop(lock);
+
+    health.recover_interrupted_swap(&v(RUNNING));
+    assert_eq!(snapshot(&fixture.app), with_lock_file(before));
+
+    shared.platform = working;
+    shared.install().expect("a later update installs");
+    assert!(!swap_record(&fixture.app).exists());
+}
+
+#[test]
+fn a_finished_swap_with_a_leftover_record_keeps_the_new_files() {
+    let fixture = portable_fixture();
+    interrupt_swap(&fixture.app, usize::MAX);
+    fs::write(&fixture.exe, b"new gui").unwrap();
+    let mut finished = snapshot(&fixture.app);
+
+    assert_eq!(SwapRecovery::run(&fixture.app, &v(NEW)), Ok(None));
+
+    finished.remove(&Path::new(UPDATE_DIR_NAME).join("applying.json"));
+    assert_eq!(snapshot(&fixture.app), finished);
+}
+
+#[test]
+fn an_added_entry_is_removed_by_recovery() {
+    let fixture = portable_fixture();
+    interrupt_swap(&fixture.app, usize::MAX);
+    assert!(fixture.app.join("added/new.txt").is_file());
+
+    SwapRecovery::run(&fixture.app, &v(RUNNING)).expect("recovered");
+
+    assert!(!fixture.app.join("added").exists());
+}
+
+#[test]
+fn a_record_naming_a_path_outside_the_install_moves_nothing() {
+    let disguised = format!("TRANSITUS{}", std::env::consts::EXE_SUFFIX);
+    let names = [
+        "../outside",
+        "sub/dir",
+        "./LICENSE",
+        "/etc",
+        "",
+        "..",
+        "data",
+        "DATA",
+        UPDATE_DIR_NAME,
+        disguised.as_str(),
+    ];
+    let record = |from: &str, to: &str, entries: serde_json::Value| {
+        json!({"from": from, "to": to, "entries": entries}).to_string()
+    };
+    let mut records: Vec<_> = names
+        .iter()
+        .map(|name| record(RUNNING, NEW, json!([{"name": name, "existed": false}])))
+        .collect();
+    let license = json!({"name": "LICENSE", "existed": false});
+    records.push(record(RUNNING, NEW, json!([license, license])));
+    records.push(record(NEW, RUNNING, json!([license])));
+    records.push(record("1.0.0/../x", NEW, json!([license])));
+    records.push("not json".to_string());
+    records.push(record(RUNNING, NEW, json!(["x".repeat(70_000)])));
+    for text in records {
+        let fixture = portable_fixture();
+        let before = snapshot(&fixture.app);
+        let outside = fixture.app.parent().unwrap().join("outside");
+        fs::write(&outside, b"not ours").unwrap();
+        fs::create_dir_all(fixture.app.join(UPDATE_DIR_NAME)).unwrap();
+        fs::write(swap_record(&fixture.app), &text).unwrap();
+
+        let result = SwapRecovery::run(&fixture.app, &v(RUNNING));
+
+        assert_eq!(result, Ok(None), "{text:.80}");
+        assert_eq!(snapshot(&fixture.app), recovered(before), "{text:.80}");
+        assert_eq!(fs::read(&outside).unwrap(), b"not ours");
+    }
+}
+
+#[test]
+fn apply_keeps_the_rollback_copy_while_a_record_exists() {
+    let fixture = portable_fixture();
+    interrupt_swap(&fixture.app, usize::MAX);
+    let before = snapshot(&fixture.app);
+    let shared = Shared::portable(&fixture);
+
+    let result = shared.install();
+
+    assert!(
+        matches!(result, Err(InstallError::RollbackIncomplete { .. })),
+        "{result:?}"
+    );
+    let mut after = snapshot(&fixture.app);
+    after.remove(&Path::new(UPDATE_DIR_NAME).join(".lock"));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_truncated_saved_executable_never_replaces_the_running_one() {
+    let fixture = portable_fixture();
+    interrupt_swap(&fixture.app, usize::MAX);
+    let saved = fixture
+        .app
+        .join(UPDATE_DIR_NAME)
+        .join(format!("rollback-{RUNNING}"))
+        .join(exe_name());
+    fs::write(&saved, b"old").unwrap();
+
+    SwapRecovery::run(&fixture.app, &v(RUNNING)).expect("recovered");
+
+    assert_eq!(fs::read(&fixture.exe).unwrap(), b"old gui");
+    assert!(!saved.exists(), "not left for a later rollback");
+}
+
+#[test]
+fn recovery_leaves_the_running_executable_alone() {
+    let fixture = portable_fixture();
+    interrupt_swap(&fixture.app, usize::MAX);
+    // An executable recorded as new would be removed if it were treated like any other entry.
+    let text = fs::read_to_string(swap_record(&fixture.app)).unwrap();
+    let exe_entry = |existed| format!("{{\"name\":\"{}\",\"existed\":{existed}}}", exe_name());
+    assert!(text.contains(&exe_entry(true)), "{text}");
+    let text = text.replace(&exe_entry(true), &exe_entry(false));
+    fs::write(swap_record(&fixture.app), text).unwrap();
+    let modified = fs::metadata(&fixture.exe).unwrap().modified().unwrap();
+
+    SwapRecovery::run(&fixture.app, &v(RUNNING)).expect("recovered");
+
+    assert_eq!(fs::read(&fixture.exe).unwrap(), b"old gui");
+    assert_eq!(
+        fs::metadata(&fixture.exe).unwrap().modified().unwrap(),
+        modified
+    );
+}
+
+#[test]
+fn a_record_for_another_version_is_dropped_without_moving_anything() {
+    let fixture = portable_fixture();
+    interrupt_swap(&fixture.app, 3);
+    let mut before = snapshot(&fixture.app);
+
+    assert_eq!(SwapRecovery::run(&fixture.app, &v("1.0.5")), Ok(None));
+
+    before.remove(&Path::new(UPDATE_DIR_NAME).join("applying.json"));
+    assert_eq!(snapshot(&fixture.app), before);
+}
+
+#[test]
+fn a_recovery_that_fails_keeps_the_record_and_the_next_one_finishes() {
+    let fixture = portable_fixture();
+    let before = snapshot(&fixture.app);
+    interrupt_swap(&fixture.app, usize::MAX);
+    // A file where the folder for the discarded files has to go.
+    let staging = fixture
+        .app
+        .join(UPDATE_DIR_NAME)
+        .join(format!("staging-{NEW}"));
+    fs::remove_dir_all(&staging).unwrap();
+    fs::write(&staging, b"in the way").unwrap();
+
+    let result = SwapRecovery::run(&fixture.app, &v(RUNNING));
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(swap_record(&fixture.app).exists());
+    fs::remove_file(&staging).unwrap();
+    SwapRecovery::run(&fixture.app, &v(RUNNING)).expect("recovered");
+    assert_eq!(snapshot(&fixture.app), recovered(before));
 }
 
 #[test]

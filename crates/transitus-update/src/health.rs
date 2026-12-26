@@ -36,8 +36,8 @@ use transitus_core::paths::AppPaths;
 
 use crate::install::{
     ApplyGuard, ExeState, InstallError, InstallKind, InstallPlatform, InstallTarget, RestoreError,
-    SystemPlatform, UPDATE_DIR_NAME, executable_name, prune_failed_copies, restore_appimage,
-    restore_portable,
+    SwapRecord, SwapRecovery, SystemPlatform, UPDATE_DIR_NAME, executable_name,
+    prune_failed_copies, restore_appimage, restore_portable,
 };
 use crate::relaunch::{self, LaunchSpec, Relauncher};
 use crate::rollback_prompt::{Answer, NativePrompt, Question, ROLLBACK_COMMAND, RollbackPrompt};
@@ -466,6 +466,35 @@ impl UpdateHealth {
         }
     }
 
+    /// Puts the files of `running` back when a portable update away from it was cut off part
+    /// way. Does nothing while another process is still installing.
+    pub fn recover_interrupted_swap(&self, running: &Version) {
+        let SwapLayout::Portable { install_dir } = &self.layout else {
+            return;
+        };
+        let work = self.layout.apply_dir(&self.download_dir);
+        if !SwapRecord::is_present(&work) {
+            return;
+        }
+        let _lock = match ApplyGuard::acquire(&work) {
+            Ok(lock) => lock,
+            Err(err) => {
+                tracing::info!(reason = %err, "leaving an unfinished update as it is");
+                return;
+            }
+        };
+        match SwapRecovery::run(install_dir, running) {
+            Ok(None) => {}
+            Ok(Some(recovered)) => tracing::warn!(
+                version = %recovered.not_installed,
+                "an interrupted update was undone; this version was not installed"
+            ),
+            Err(err) => {
+                tracing::error!(error = %err, "an interrupted update could not be undone; the next start tries again");
+            }
+        }
+    }
+
     /// The startup check of `running` (see the module docs). `args` are passed to the restored
     /// version when it is started after a rollback.
     pub fn on_startup(
@@ -685,10 +714,11 @@ impl UpdateHealth {
     }
 }
 
-/// The startup check for the running process (called by `main` after the paths and logging
-/// are set up, before the GUI): the real platform, [`NativePrompt`] and an unelevated relaunch
-/// with this process's arguments. Also removes the directories of earlier MSI relaunch helpers
-/// and remembers the install layout for a later [`relaunch::restart_into_new`].
+/// Undoes an interrupted portable update, then runs the startup check for the running process
+/// (called by `main` after the paths and logging are set up, before the GUI): the real platform,
+/// [`NativePrompt`] and an unelevated relaunch with this process's arguments. Also removes the
+/// directories of earlier MSI relaunch helpers and remembers the install layout for a later
+/// [`relaunch::restart_into_new`].
 pub fn on_startup(paths: &AppPaths) -> StartupOutcome {
     relaunch::prune_helpers(&paths.data_dir().join("updates"));
     let health = UpdateHealth::detect(paths);
@@ -696,8 +726,10 @@ pub fn on_startup(paths: &AppPaths) -> StartupOutcome {
     let Some(health) = health else {
         return StartupOutcome::Continue;
     };
+    let running = transitus_core::build_info::release_version();
+    health.recover_interrupted_swap(&running);
     health.on_startup(
-        &transitus_core::build_info::release_version(),
+        &running,
         &NativePrompt,
         &Relauncher::system(),
         relaunch::original_args(),

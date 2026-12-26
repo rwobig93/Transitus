@@ -27,6 +27,7 @@ mod apply_guard;
 mod deb;
 mod msi;
 mod preflight;
+mod swap_recovery;
 mod zip_appimage;
 
 #[cfg(test)]
@@ -62,6 +63,7 @@ pub use msi::{
     HELPER_HOLDS_FILE, HELPER_TAKEOVER_WAIT, INSTALL_DIR_NAME, MSI_PENDING_FILE, MsiExitStatus,
     MsiHandoff, MsiInstallRecord, MsiInstallResult, MsiLaunch, MsiRegistration, UPGRADE_CODE,
 };
+pub(crate) use swap_recovery::{SwapRecord, SwapRecovery};
 pub use zip_appimage::{APP_EXECUTABLE_STEM, SwapOnRestart, UPDATE_DIR_NAME};
 pub use zip_appimage::{
     ExeState, RestoreError, executable_name, prune_failed_copies, restore_appimage,

@@ -12,6 +12,7 @@
 #![warn(clippy::unwrap_used, clippy::expect_used)]
 
 mod check;
+mod installed;
 mod manifest;
 mod proxy;
 mod schedule;

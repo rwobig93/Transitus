@@ -16,6 +16,12 @@
 //! - `app::run` calls [`finish_exit`] when the GUI loop ends: it shuts the service down and
 //!   carries out a requested restart.
 //!
+//! # After an update
+//!
+//! [`UpdateEvent::VersionChanged`], at the first start of a newer version, puts up a notice with
+//! the changelog of that version (`installed_notes`) until the user dismisses it. A failed MSI
+//! install comes before it, the service status after it.
+//!
 //! # Outcomes that end the process
 //!
 //! - `InstallerLaunched` (an MSI is installing): the relaunch helper is started
@@ -65,6 +71,7 @@ use std::time::{Duration, Instant};
 
 use iced::advanced::widget::Id;
 use iced::{Task, window};
+use semver::Version;
 use tokio::sync::mpsc;
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{EffectiveSettings, LockedFields, UpdateMode};
@@ -76,7 +83,7 @@ use transitus_update::{
 
 pub use activity::OpenWork;
 pub use control::UpdateControl;
-use dialog::UpdateUi;
+use dialog::{Notes, UpdateUi};
 pub use exit::{ExitSlot, finish_exit};
 #[cfg(test)]
 pub use view::INDICATOR_ID;
@@ -177,6 +184,15 @@ impl HealthGate {
     }
 }
 
+/// The update that led to this start.
+struct Updated {
+    /// `None` when nothing tells which version ran before.
+    from: Option<Version>,
+    to: Version,
+    /// The changelog of `to`.
+    notes: Option<Notes>,
+}
+
 /// What a dismissed status pill was about: the kind of state and its text. A download's progress
 /// is left out so it does not bring the pill back at every percent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,8 +210,12 @@ pub struct Updates {
     activity: ActivitySnapshot,
     /// The latest status the service reported.
     status: UpdateStatus,
-    /// How the MSI install of the previous run ended, until the user dismisses the notice.
+    /// How the MSI install of the previous run failed, until the user dismisses the notice.
     msi_result: Option<MsiInstallResult>,
+    /// The update this start follows, until the user dismisses the notice.
+    updated: Option<Updated>,
+    /// The Markdown changelog of the running version, empty when there is none.
+    installed_notes: String,
     /// The state the user dismissed the status pill in; the pill returns when the state changes.
     dismissed: Option<PillKey>,
     /// The settings the service was last given, to forward only changes.
@@ -218,6 +238,8 @@ impl Default for Updates {
             activity: ActivitySnapshot::new(),
             status: UpdateStatus::Idle { last_check: None },
             msi_result: None,
+            updated: None,
+            installed_notes: String::new(),
             dismissed: None,
             sent: None,
             paths: None,
@@ -312,8 +334,14 @@ impl Updates {
                 self.status_changed(status, windows)
             }
             Message::Event(UpdateEvent::MsiInstallResult(result)) => {
-                self.msi_result = Some(result);
+                // A success is reported as a version change, for every install type.
+                if matches!(result, MsiInstallResult::Failed { .. }) {
+                    self.msi_result = Some(result);
+                }
                 Task::none()
+            }
+            Message::Event(UpdateEvent::VersionChanged { from, to }) => {
+                self.version_changed(from, to)
             }
             Message::HealthTimer => {
                 self.health.mark_once();
@@ -389,7 +417,13 @@ impl Updates {
         Offer::of_status(&self.status)
     }
 
-    /// How the MSI install started by the previous run ended; handed out once.
+    /// Uses `notes` as the changelog of the running version, for a capture of the notice.
+    #[cfg(feature = "screenshots")]
+    pub fn set_installed_notes(&mut self, notes: &str) {
+        self.installed_notes = notes.to_owned();
+    }
+
+    /// How the MSI install started by the previous run failed; handed out once.
     pub fn take_msi_result(&mut self) -> Option<MsiInstallResult> {
         self.msi_result.take()
     }

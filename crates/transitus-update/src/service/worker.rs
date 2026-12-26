@@ -20,8 +20,9 @@ use crate::check::{
 use crate::health::{SwapLayout, UpdateHealth};
 use crate::install::{
     ApplyOutcome, ApplyTrigger, InstallError, InstallPlatform, InstallTarget, MsiExitStatus,
-    MsiInstallRecord, PreparedUpdate, UpdateInstaller,
+    MsiInstallRecord, MsiInstallResult, PreparedUpdate, UpdateInstaller,
 };
+use crate::installed::{PreviousStart, VersionHistory};
 use crate::proxy::ProxyAuthSource;
 use crate::schedule::{
     AutoInstallGate, InstallDecision, InstallTrigger, SessionActivity, UpdateScheduler,
@@ -115,6 +116,8 @@ pub(super) struct Worker {
     pub(super) shared: Arc<Shared>,
     pub(super) store: Option<UpdateStateStore>,
     pub(super) state: UpdateState,
+    /// What the start before this one left behind.
+    pub(super) previous: PreviousStart,
     pub(super) settings: UpdateSettings,
     pub(super) factory: EngineFactory,
     pub(super) engine: Engine,
@@ -162,7 +165,8 @@ impl Worker {
 
     fn startup(&mut self) {
         self.shared.lock().announce();
-        self.report_msi_result();
+        let msi_from = self.report_msi_result();
+        self.record_version(msi_from);
 
         if !self.settings.enabled {
             if self.clear_intents() {
@@ -195,10 +199,12 @@ impl Worker {
 
     /// Reports the outcome of an MSI install an earlier run launched, once. A record
     /// without a result that is younger than [`MSI_RESULT_GRACE`] is left alone: the app may have
-    /// been started while msiexec still runs.
-    fn report_msi_result(&self) {
+    /// been started while msiexec still runs. Returns the version the install started from when it
+    /// succeeded.
+    fn report_msi_result(&self) -> Option<Version> {
         let path = MsiInstallRecord::path_in(&self.factory.download_dir);
-        if let Ok(Some(record)) = MsiInstallRecord::load(&path) {
+        let record = MsiInstallRecord::load(&path).ok().flatten();
+        if let Some(record) = &record {
             let recent = self
                 .clock
                 .now()
@@ -209,13 +215,32 @@ impl Worker {
                 && record.installer_status() == MsiExitStatus::Unknown
             {
                 tracing::info!(version = %record.to, "the MSI install may still be running; its result is read at a later start");
-                return;
+                return None;
             }
         }
-        if let Some(result) = MsiInstallRecord::take_result(&path, &self.shared.running) {
-            self.shared
-                .lock()
-                .send(UpdateEvent::MsiInstallResult(result));
+        let result = MsiInstallRecord::take_result(&path, &self.shared.running)?;
+        let from = record
+            .filter(|_| matches!(result, MsiInstallResult::Succeeded { .. }))
+            .map(|record| record.from);
+        self.shared
+            .lock()
+            .send(UpdateEvent::MsiInstallResult(result));
+        from
+    }
+
+    /// Records the running version and reports the update that led to it, once.
+    fn record_version(&self, msi_from: Option<Version>) {
+        let history = VersionHistory::open(&self.factory.download_dir)
+            .inspect_err(|err| tracing::warn!(error = %err, "cannot open the version record"))
+            .ok();
+        let running = &self.shared.running;
+        if let Some(from) =
+            VersionHistory::record_start(history.as_ref(), running, msi_from, &self.previous)
+        {
+            self.shared.lock().send(UpdateEvent::VersionChanged {
+                from,
+                to: running.clone(),
+            });
         }
     }
 

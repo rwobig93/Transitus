@@ -39,6 +39,7 @@ use crate::install::{
     SwapRecord, SwapRecovery, SystemPlatform, UPDATE_DIR_NAME, executable_name,
     prune_failed_copies, restore_appimage, restore_portable,
 };
+use crate::installed::VersionHistory;
 use crate::relaunch::{self, LaunchSpec, Relauncher};
 use crate::rollback_prompt::{Answer, NativePrompt, Question, ROLLBACK_COMMAND, RollbackPrompt};
 use crate::state::UpdateStateStore;
@@ -656,6 +657,13 @@ impl UpdateHealth {
         }
         if let Some(lock) = &lock {
             lock.forget_applied();
+        }
+        // So that a later update to a newer version is reported again.
+        let installed = VersionHistory::open(&self.download_dir)
+            .map_err(|err| err.to_string())
+            .and_then(|history| history.save(&pending.from).map_err(|err| err.to_string()));
+        if let Err(err) = installed {
+            tracing::warn!(error = %err, "rolled back, but could not record the version");
         }
         let recorded = UpdateStateStore::open(&self.download_dir)
             .map_err(|err| err.to_string())

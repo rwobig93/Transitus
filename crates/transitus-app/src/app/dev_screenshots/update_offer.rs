@@ -10,8 +10,8 @@ use semver::Version;
 use transitus_core::settings::UpdateMode;
 use transitus_update::install::MsiScope;
 use transitus_update::{
-    CommandOutcome, InstallDecision, InstallKind, InstallerHandoff, LastCheck, UpdateInfo,
-    UpdateSettings, UpdateStatus,
+    CommandOutcome, InstallDecision, InstallKind, InstallerHandoff, LastCheck, UpdateEvent,
+    UpdateInfo, UpdateSettings, UpdateStatus,
 };
 
 use crate::updates::UpdateControl;
@@ -25,7 +25,7 @@ Fixes
 - Reconnecting an RDP session applies its edited properties
 - VNC sessions that need credentials ask for them before connecting";
 
-const MARKDOWN_NOTES: &str = "\
+pub const MARKDOWN_NOTES: &str = "\
 ## New features
 
 - **Updates:** The update window shows the changelog with its formatting
@@ -63,6 +63,14 @@ pub fn offer() -> UpdateStatus {
             remembered: false,
         }),
         decision: InstallDecision::NotifyOnly,
+    }
+}
+
+/// What the `update-installed` scenario reports: the running version replaced an earlier one.
+pub fn installed() -> UpdateEvent {
+    UpdateEvent::VersionChanged {
+        from: Some(Version::new(1, 2, 0)),
+        to: running(),
     }
 }
 

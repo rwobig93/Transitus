@@ -388,12 +388,18 @@ pub fn update_fail_rollback_incomplete(path: &Path) -> String {
     )
 }
 
-// Update dialogs: the result of an installer run, shown once on the next start
+// Update dialogs: the notices after an update or a failed installer run
 pub fn update_notice_installed_title(version: impl Display) -> String {
     format!("Transitus updated to {version}")
 }
 
-pub const UPDATE_NOTICE_INSTALLED_LINE: &str = "The update was installed and Transitus restarted";
+/// `from` is `None` when nothing tells which version ran before.
+pub fn update_notice_updated_line(from: Option<impl Display>, to: impl Display) -> String {
+    match from {
+        Some(from) => format!("Transitus was updated from version {from} to version {to}"),
+        None => format!("Transitus was updated to version {to}"),
+    }
+}
 
 pub fn update_notice_failed_title(version: impl Display) -> String {
     format!("Update {version} was not installed")

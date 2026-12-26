@@ -22,6 +22,7 @@ use crate::install::{
     InstallError, InstallKind, InstallPlatform, MsiInstallRecord, MsiInstallResult, MsiLaunch,
     MsiRegistration, MsiScope,
 };
+use crate::installed::VersionHistory;
 use crate::manifest::{MANIFEST_ASSET_NAME, SIGNATURE_ASSET_NAME};
 use crate::proxy::ProxyPlan;
 use crate::schedule::{InstallDecision, SessionActivity, WallClock};
@@ -310,6 +311,7 @@ struct FakePlatform {
     exe: PathBuf,
     msi: Vec<MsiRegistration>,
     deb_installed: bool,
+    env: Vec<(&'static str, OsString)>,
     replaced: AtomicUsize,
     launched: AtomicUsize,
 }
@@ -319,8 +321,11 @@ impl InstallPlatform for FakePlatform {
         Ok(self.exe.clone())
     }
 
-    fn env_var(&self, _name: &str) -> Option<OsString> {
-        None
+    fn env_var(&self, name: &str) -> Option<OsString> {
+        self.env
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, value)| value.clone())
     }
 
     fn msi_registrations(&self) -> Vec<MsiRegistration> {
@@ -485,6 +490,8 @@ struct Fixture {
     clock: Arc<TestClock>,
     sessions: ActivitySnapshot,
     downloads: PathBuf,
+    /// The OS the install is detected for, when not the release's.
+    os: Option<&'static str>,
 }
 
 impl Fixture {
@@ -528,6 +535,7 @@ impl Fixture {
             clock: Arc::new(TestClock::new()),
             sessions: ActivitySnapshot::new(),
             downloads,
+            os: None,
         }
     }
 
@@ -541,10 +549,12 @@ impl Fixture {
         settings: UpdateSettings,
         mode: UpdateMode,
     ) -> (UpdateService, Events) {
+        let mut engine = self.release.test_engine();
+        engine.os = self.os.unwrap_or(engine.os);
         let config = UpdateServiceConfig::new(settings, mode, v(running), &self.downloads)
             .with_platform(Arc::clone(&self.platform) as Arc<dyn InstallPlatform>)
             .with_clock(Arc::clone(&self.clock) as Arc<dyn ServiceClock>)
-            .for_tests(STARTUP, self.release.test_engine());
+            .for_tests(STARTUP, engine);
         let (sender, receiver) = mpsc::channel();
         let service = UpdateService::start(config, self.sessions.clone(), move |event| {
             let _ = sender.send(event);
@@ -1008,6 +1018,14 @@ fn a_corrupt_state_file_starts_from_defaults() {
 
     let (service, events) = fx.start(background(DAY), UpdateMode::Notify);
     assert_eq!(events.next(), UpdateStatus::Idle { last_check: None });
+    // A state file that cannot be read still shows that Transitus ran here before.
+    assert_eq!(
+        events.next_event(),
+        UpdateEvent::VersionChanged {
+            from: None,
+            to: v(RUNNING),
+        }
+    );
     events.until(|status| *status == UpdateStatus::UpToDate);
     service.shutdown();
 
@@ -1711,4 +1729,239 @@ fn each_kind_of_live_session_counts_and_an_idle_tab_does_not() {
     let change = clone.refresh([Activity::IdleTab]);
     assert!(change.became_idle());
     assert_eq!(snapshot.active_sessions(), 0, "clones share the count");
+}
+
+/// Starts `running`, returns the version change it reports, and stops.
+fn version_change(
+    fx: &Fixture,
+    running: &str,
+    settings: UpdateSettings,
+) -> Option<(Option<Version>, Version)> {
+    let (service, events) = fx.start_as(running, settings, UpdateMode::Notify);
+    events.next();
+    let changes: Vec<_> = events
+        .quiet(QUIET)
+        .into_iter()
+        .filter_map(|event| match event {
+            UpdateEvent::VersionChanged { from, to } => Some((from, to)),
+            _ => None,
+        })
+        .collect();
+    service.shutdown();
+    assert!(changes.len() <= 1, "{changes:?}");
+    changes.into_iter().next()
+}
+
+fn wrote_state(fx: &Fixture, written_by: Option<&str>) {
+    fx.store()
+        .save(&UpdateState {
+            written_by: written_by.map(v),
+            ..UpdateState::default()
+        })
+        .expect("save state");
+}
+
+fn installed(fx: &Fixture) -> Option<Version> {
+    VersionHistory::open(&fx.downloads).expect("history").load()
+}
+
+fn updated(from: &str, to: &str) -> Option<(Option<Version>, Version)> {
+    Some((Some(v(from)), v(to)))
+}
+
+#[test]
+fn an_update_from_the_state_of_1_7_0_is_reported_once_per_install_type() {
+    let exe = exe_name();
+    for expected in [
+        "msi per user",
+        "msi per machine",
+        "zip",
+        "tarball",
+        "appimage",
+        "deb",
+        "flatpak",
+        "unknown",
+    ] {
+        let mut fx = Fixture::new(Kind::Portable);
+        let app = fx._temp.path().join("install");
+        let mount = fx._temp.path().join("mount");
+        fs::create_dir_all(&app).expect("dirs");
+        fs::create_dir_all(&mount).expect("dirs");
+        // Installer detection compares real files.
+        fs::write(app.join(&exe), b"exe").expect("executable");
+        let mut platform = FakePlatform {
+            exe: app.join(&exe),
+            ..FakePlatform::default()
+        };
+        let mut os = "linux";
+        match expected {
+            "msi per user" | "msi per machine" => {
+                os = "windows";
+                platform.msi = vec![MsiRegistration {
+                    scope: if expected == "msi per user" {
+                        MsiScope::PerUser
+                    } else {
+                        MsiScope::PerMachine
+                    },
+                    install_location: Some(app.clone()),
+                }];
+            }
+            "zip" | "tarball" => {
+                if expected == "zip" {
+                    os = "windows";
+                }
+                fs::create_dir_all(app.join("data")).expect("dirs");
+                fs::write(app.join("portable"), b"").expect("marker");
+            }
+            "appimage" => {
+                let image = app.join("Transitus.AppImage");
+                fs::write(&image, b"image").expect("image");
+                platform.exe = mount.join(&exe);
+                platform.env = vec![
+                    ("APPIMAGE", image.into_os_string()),
+                    ("APPDIR", mount.into_os_string()),
+                ];
+            }
+            "deb" => {
+                platform.exe = PathBuf::from(crate::install::DEB_EXECUTABLE);
+                platform.deb_installed = true;
+            }
+            "flatpak" => platform.env = vec![("FLATPAK_ID", "tech.wobig.Transitus".into())],
+            _ => os = "windows",
+        }
+        fx.platform = Arc::new(platform);
+        fx.os = Some(os);
+        wrote_state(&fx, Some("1.7.0"));
+
+        let (service, events) = fx.start_as("1.8.0", settings(), UpdateMode::Notify);
+        let kind = service.install_kind().clone();
+        let matches = match expected {
+            "msi per user" => matches!(
+                kind,
+                InstallKind::Msi {
+                    scope: MsiScope::PerUser
+                }
+            ),
+            "msi per machine" => matches!(
+                kind,
+                InstallKind::Msi {
+                    scope: MsiScope::PerMachine
+                }
+            ),
+            "zip" => kind == InstallKind::PortableZip,
+            "tarball" => kind == InstallKind::PortableTarball,
+            "appimage" => matches!(kind, InstallKind::AppImage { .. }),
+            "deb" => kind == InstallKind::Deb,
+            "flatpak" => kind == InstallKind::Flatpak,
+            _ => kind == InstallKind::Unknown,
+        };
+        assert!(matches, "{expected}: detected {kind:?}");
+        events.next();
+        assert_eq!(
+            events.next_event(),
+            UpdateEvent::VersionChanged {
+                from: Some(v("1.7.0")),
+                to: v("1.8.0"),
+            },
+            "{expected}"
+        );
+        service.shutdown();
+        assert_eq!(version_change(&fx, "1.8.0", settings()), None, "{expected}");
+    }
+}
+
+#[test]
+fn an_msi_record_names_the_previous_version() {
+    let fx = Fixture::new(Kind::Msi);
+    wrote_state(&fx, Some(RUNNING));
+    MsiInstallRecord::starting(
+        v("0.9.0"),
+        v(RUNNING),
+        fx.downloads.join("transitus.msi.log"),
+        MsiScope::PerUser,
+        fx.platform.exe.clone(),
+    )
+    .save(&MsiInstallRecord::path_in(&fx.downloads))
+    .expect("record");
+    assert_eq!(
+        version_change(&fx, RUNNING, settings()),
+        updated("0.9.0", RUNNING)
+    );
+    assert_eq!(version_change(&fx, RUNNING, settings()), None);
+}
+
+#[test]
+fn updates_turned_off_still_report_the_change() {
+    let fx = Fixture::new(Kind::Portable);
+    wrote_state(&fx, Some("0.9.0"));
+    assert_eq!(
+        version_change(&fx, RUNNING, disabled()),
+        updated("0.9.0", RUNNING)
+    );
+    assert_eq!(version_change(&fx, RUNNING, disabled()), None);
+}
+
+#[test]
+fn a_first_install_reports_nothing() {
+    let fx = Fixture::new(Kind::Portable);
+    assert_eq!(version_change(&fx, RUNNING, settings()), None);
+    assert_eq!(installed(&fx), Some(v(RUNNING)));
+}
+
+#[test]
+fn a_normal_start_reports_nothing() {
+    let fx = Fixture::new(Kind::Portable);
+    for _ in 0..3 {
+        assert_eq!(version_change(&fx, RUNNING, settings()), None);
+    }
+}
+
+#[test]
+fn a_downgrade_reports_nothing_and_the_next_upgrade_names_the_older_version() {
+    let fx = Fixture::new(Kind::Portable);
+    assert_eq!(version_change(&fx, "1.2.0", settings()), None);
+    assert_eq!(version_change(&fx, "1.1.0", settings()), None);
+    assert_eq!(
+        version_change(&fx, "1.3.0", settings()),
+        updated("1.1.0", "1.3.0")
+    );
+}
+
+#[test]
+fn an_older_copy_rewriting_the_state_does_not_repeat_the_notice() {
+    let fx = Fixture::new(Kind::Portable);
+    wrote_state(&fx, Some("1.7.0"));
+    assert_eq!(
+        version_change(&fx, "1.8.0", settings()),
+        updated("1.7.0", "1.8.0")
+    );
+    wrote_state(&fx, Some("1.7.0"));
+    assert_eq!(version_change(&fx, "1.8.0", settings()), None);
+}
+
+#[test]
+fn a_state_without_a_version_reports_only_the_new_one() {
+    let fx = Fixture::new(Kind::Portable);
+    wrote_state(&fx, None);
+    assert_eq!(
+        version_change(&fx, RUNNING, settings()),
+        Some((None, v(RUNNING)))
+    );
+    assert_eq!(version_change(&fx, RUNNING, settings()), None);
+}
+
+#[test]
+fn a_development_build_neither_reports_nor_records() {
+    let fx = Fixture::new(Kind::Portable);
+    wrote_state(&fx, Some("0.9.0"));
+    assert_eq!(version_change(&fx, "0.0.0-dev", settings()), None);
+    assert_eq!(installed(&fx), None);
+}
+
+#[test]
+fn a_record_that_cannot_be_saved_reports_nothing() {
+    let fx = Fixture::new(Kind::Portable);
+    wrote_state(&fx, Some("0.9.0"));
+    fs::create_dir_all(fx.downloads.join(crate::installed::INSTALLED_FILE)).expect("in the way");
+    assert_eq!(version_change(&fx, RUNNING, settings()), None);
 }

@@ -267,6 +267,14 @@ impl App {
                 let open = self.route(AppMessage::Updates(updates::Message::Open));
                 (self.update_window(), Task::batch([offered, open]))
             }
+            Target::UpdateInstalled => {
+                self.updates
+                    .set_installed_notes(update_offer::MARKDOWN_NOTES);
+                let changed = updates::Message::Event(update_offer::installed());
+                let noticed = self.route(AppMessage::Updates(changed));
+                let open = self.route(AppMessage::Updates(updates::Message::Open));
+                (self.update_window(), Task::batch([noticed, open]))
+            }
             Target::ExtensibilityDrawer => {
                 self.screenshot_open_tabs(fixture::MAIN_LAYOUT);
                 let open = self.panels.open_drawer(&CommandPanel::panel_id());
@@ -309,7 +317,8 @@ impl App {
         let idle = updates::Message::Event(transitus_update::UpdateEvent::StateChanged(
             transitus_update::UpdateStatus::Idle { last_check: None },
         ));
-        Task::batch([drawer, self.route(AppMessage::Updates(idle))])
+        let dismiss = self.route(AppMessage::Updates(updates::Message::DismissNotice));
+        Task::batch([drawer, dismiss, self.route(AppMessage::Updates(idle))])
     }
 
     /// Opens a file tab for the fixture's saved SFTP session, connected to the seeded server tree
@@ -503,7 +512,10 @@ mod tests {
             // These windows need the fixture vault and update state of a real run to open.
             if matches!(
                 scenario.target,
-                Target::Credentials | Target::ScriptSecrets | Target::Update
+                Target::Credentials
+                    | Target::ScriptSecrets
+                    | Target::Update
+                    | Target::UpdateInstalled
             ) {
                 continue;
             }

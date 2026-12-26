@@ -3,7 +3,9 @@
 //! The app starts one service and from then on only renders [`UpdateStatus`]es and forwards the
 //! user's actions as commands. The service composes the engine - [`UpdateChecker`],
 //! [`UpdateInstaller`], [`AutoInstallGate`] and the [`UpdateScheduler`] - and keeps
-//! [`UpdateState`] in `{data}/updates/state.toml`.
+//! [`UpdateState`] in `{data}/updates/state.toml`. The version that last started is kept in
+//! `{data}/updates/installed.toml`, and the first start of a newer one reports
+//! [`UpdateEvent::VersionChanged`], also with updates turned off.
 //!
 //! # Threads and ordering
 //!
@@ -59,6 +61,7 @@ use self::worker::TestEngine;
 use self::worker::{EngineFactory, Worker, is_release, new_gate};
 use crate::check::UpdateSettings;
 use crate::install::{InstallError, InstallKind};
+use crate::installed::PreviousStart;
 use crate::schedule::InstallDecision;
 use crate::schedule::SessionActivity;
 use crate::state::UpdateStateStore;
@@ -105,6 +108,11 @@ impl UpdateService {
             .as_ref()
             .map(UpdateStateStore::load)
             .unwrap_or_default();
+        // Read before anything is saved: both say what ran here before this version.
+        let previous = PreviousStart {
+            written_by: state.written_by.clone(),
+            state_existed: UpdateStateStore::path_in(&config.download_dir).exists(),
+        };
         let launched_at = config.clock.now();
         state.normalize(&config.running, launched_at, MAX_REMIND_DELAY);
 
@@ -188,6 +196,7 @@ impl UpdateService {
             shared: Arc::clone(&shared),
             store,
             state,
+            previous,
             settings: config.settings,
             factory,
             engine,

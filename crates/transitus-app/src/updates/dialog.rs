@@ -71,9 +71,9 @@ use transitus_update::{
 
 use super::control::UpdateControl;
 use super::view::{self, FailureClass, Indicator, PlainText};
-use super::{Message, Updates};
+use super::{Message, Updated, Updates};
 use crate::dialogs::{FocusRestore, ModalKeys};
-use crate::opener::{self, Opener, SystemOpener};
+use crate::opener::{self, Opener, ProjectLink, SystemOpener};
 use crate::strings;
 use crate::style;
 use crate::widgets::markdown::{MarkdownDoc, MarkdownView};
@@ -410,6 +410,7 @@ impl Model {
     /// `Some`, without building it). A check shows only in a window that is already open.
     fn exists(updates: &Updates) -> bool {
         updates.msi_result.is_some()
+            || updates.updated.is_some()
             || match updates.status {
                 UpdateStatus::Disabled | UpdateStatus::Idle { .. } | UpdateStatus::UpToDate => {
                     false
@@ -434,6 +435,8 @@ impl Model {
         let ui = &updates.ui;
         let mut model = if let Some(result) = &updates.msi_result {
             Self::installer_result(result)
+        } else if let Some(updated) = &updates.updated {
+            Self::updated_notice(&updated.to, updated.from.as_ref(), updated.notes.clone())
         } else if let Some(confirm) = &ui.confirm {
             Self::confirmation(confirm)
         } else {
@@ -734,13 +737,9 @@ impl Model {
 
     fn installer_result(result: &MsiInstallResult) -> Self {
         let mut model = match result {
-            MsiInstallResult::Succeeded { version } => Self::new(
-                "update-notice",
-                strings::update_notice_installed_title(version),
-                Message::DismissNotice,
-                ids::CLOSE,
-            )
-            .line(strings::UPDATE_NOTICE_INSTALLED_LINE),
+            MsiInstallResult::Succeeded { version } => {
+                return Self::updated_notice(version, None, None);
+            }
             MsiInstallResult::Failed {
                 version,
                 status,
@@ -765,6 +764,29 @@ impl Model {
             strings::UPDATE_CLOSE,
             Message::DismissNotice,
         ));
+        model
+    }
+
+    /// The notice after an update, with the changelog of the new version when there is one.
+    fn updated_notice(
+        to: &semver::Version,
+        from: Option<&semver::Version>,
+        notes: Option<Notes>,
+    ) -> Self {
+        let mut model = Self::new(
+            "update-installed",
+            strings::update_notice_installed_title(to),
+            Message::DismissNotice,
+            ids::CLOSE,
+        )
+        .line(strings::update_notice_updated_line(from, to))
+        .button(release_button())
+        .button(Button::plain(
+            ids::CLOSE,
+            strings::UPDATE_CLOSE,
+            Message::DismissNotice,
+        ));
+        model.notes = notes;
         model
     }
 
@@ -942,15 +964,18 @@ impl Updates {
         self.indicator().map(|indicator| indicator.view().map(wrap))
     }
 
-    /// What the status line says about updates: the one-time installer result first, then the
-    /// state of the service.
+    /// What the status line says about updates: a failed installer run first, then the update
+    /// this start follows, then the state of the service.
     pub fn indicator(&self) -> Option<Indicator> {
         self.control.as_ref()?;
-        match &self.msi_result {
-            Some(result) => Some(Indicator::of_notice(result)),
-            None => {
-                Indicator::of_status(&self.status).filter(|_| self.pill_key() != self.dismissed)
-            }
+        if let Some(result) = &self.msi_result {
+            Some(Indicator::of_notice(result))
+        } else if let Some(updated) = &self.updated {
+            Some(Indicator::of_notice(&MsiInstallResult::Succeeded {
+                version: updated.to.clone(),
+            }))
+        } else {
+            Indicator::of_status(&self.status).filter(|_| self.pill_key() != self.dismissed)
         }
     }
 
@@ -990,6 +1015,18 @@ impl Updates {
         }
     }
 
+    /// This start follows an update: its notice takes the changelog of the running version.
+    pub(super) fn version_changed(
+        &mut self,
+        from: Option<semver::Version>,
+        to: semver::Version,
+    ) -> Task<Message> {
+        let before = self.focus_target();
+        let notes = Notes::markdown(&self.installed_notes).map(Notes::Markdown);
+        self.updated = Some(Updated { from, to, notes });
+        self.refocus(before)
+    }
+
     /// A status arrived: the UI notes it, and an open dialog that has nothing left to show
     /// closes.
     pub(super) fn ui_status_changed(&mut self, before: FocusTarget) -> Task<Message> {
@@ -1014,7 +1051,9 @@ impl Updates {
             Message::Open => return self.open_dialog(),
             Message::Close => true,
             Message::DismissNotice => {
-                self.take_msi_result();
+                if self.take_msi_result().is_none() {
+                    self.updated = None;
+                }
                 true
             }
             Message::DismissPill => {
@@ -1236,8 +1275,15 @@ impl Updates {
         self.settle(&outcome)
     }
 
+    /// The release page of what the window is about: the version just installed, or the offer.
     fn open_release_page(&mut self) {
-        self.open_link(self.ui.offer.as_deref().and_then(opener::release_page));
+        let link = match &self.updated {
+            Some(updated) if self.msi_result.is_none() => {
+                opener::release_link(&ProjectLink::release_tag_url(&updated.to))
+            }
+            _ => self.ui.offer.as_deref().and_then(opener::release_page),
+        };
+        self.open_link(link);
     }
 
     /// Opens a release page that passed the link rule.

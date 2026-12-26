@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::install::executable_name;
+use crate::installed::PreviousStart;
 use crate::relaunch::WhenElevated;
 use crate::relaunch::fakes::{
     CopyPlatform, FROM, FakeSpawner, PortableInstall, Route, TO, relauncher, unelevated, v,
@@ -524,5 +525,33 @@ fn a_rollback_from_an_elevated_process_without_a_shell_starts_nothing_but_still_
     assert!(
         spawner.calls().is_empty(),
         "never started with raised rights"
+    );
+}
+
+#[test]
+fn a_rollback_then_a_new_update_is_reported() {
+    let install = AppImageInstall::new();
+    let history = VersionHistory::open(&install.downloads).expect("history");
+    history.save(&v(TO)).expect("as after the update");
+
+    let pending = install
+        .health()
+        .pending()
+        .expect("marker")
+        .expect("pending");
+    install
+        .health()
+        .revert(&pending, ExeState::Stopped)
+        .expect("rolled back");
+    assert_eq!(history.load(), Some(v(FROM)));
+
+    // The rolled back version never started a service, so the state still names the other one.
+    let previous = PreviousStart {
+        written_by: Some(v(TO)),
+        state_existed: true,
+    };
+    assert_eq!(
+        VersionHistory::record_start(Some(&history), &v(TO), None, &previous),
+        Some(Some(v(FROM)))
     );
 }

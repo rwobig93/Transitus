@@ -25,7 +25,7 @@ The check itself only finds out that a newer version exists. Nothing is download
 
 The update state is a pill at the right end of the status bar, just left of the **Details** button when the active tab has one, so nothing overlaps the button. The pills share the row with the status text and keep their width, so the text gives way to them. From the left the right end reads the script failures pill, the warnings pill of the active session, the update pill and **Details**. Click the pill, or reach it with **Tab** (it comes after the warnings pill and before **Details**) and press **Enter**, to open the update window. The pill states the state in words as well as color: the primary color for a new version, the success color for an update that is ready (a downloaded package, a restart to finish, an install that waits), the warning color for a failure and the running color while a download or install is under way. With the status bar hidden the pill is not shown, and the glowing application name in the title bar still points to the update
 
-Right-click a pill at the right end of the status bar to dismiss it: the update pill, the warnings pill, the script failures pill and the **No graphics device** pill. Hover a pill for the hint **Right-click to dismiss**. A dismissed pill comes back when what it says changes: a new update state or version (download progress alone does not count), a different set of warnings for that tab, a new script failure or a new state of the graphics device. A warnings pill dismissed on one tab stays visible on the others. Dismissing the script failures pill counts the failures as seen without opening the list, and dismissing the **Update X installed** notice pill removes it for good. Dismissals last until Transitus closes. The input capture pill and the connection state do not react to a right-click
+Right-click a pill at the right end of the status bar to dismiss it: the update pill, the warnings pill, the script failures pill and the **No graphics device** pill. Hover a pill for the hint **Right-click to dismiss**. A dismissed pill comes back when what it says changes: a new update state or version (download progress alone does not count), a different set of warnings for that tab, a new script failure or a new state of the graphics device. A warnings pill dismissed on one tab stays visible on the others. Dismissing the script failures pill counts the failures as seen without opening the list, and dismissing the **Update X installed** notice pill removes it for good ([After an update](#after-an-update)). Dismissals last until Transitus closes. The input capture pill and the connection state do not react to a right-click
 
 ![The status bar with the Update 1.4.0 available pill at its right end, next to a 2 script failures pill](../assets/screenshots/status-pills.png)
 
@@ -43,6 +43,16 @@ Right-click a pill at the right end of the status bar to dismiss it: the update 
 | `Update X installed` or `Update X was not installed` | Result of a Windows Installer run, shown once on the next start | Read what to do next |
 
 A check that fails in the background stays quiet until the third one in a row. A check you start yourself always reports its result
+
+## After an update
+
+The first start of a newer version shows the pill `Update 1.2.0 installed` in the status bar, however the update was installed: by Transitus, by a package or by copying a new version over the old one. It shows with updates turned off too.
+
+Choose the pill to read from which version to which Transitus was updated and, when this build carries it, the changelog of the new version. **Release page** opens that version's page on the releases site. **PageUp**, **PageDown**, **Home** and **End** scroll the changelog.
+
+Right-click the pill, or choose **Close** or press Escape in the window, to dismiss the notice for good. Closing the window from the title bar keeps the pill. The notice also goes away when Transitus closes.
+
+There is no notice after a first install, after going back to an older version or in a development build. It appears again after the next update to a newer version, also one that follows a rollback. Installs of different versions that share one data folder show it each time the newer one starts after the older one. When a Windows Installer update fails, its own notice shows instead.
 
 ## Check for an update yourself
 

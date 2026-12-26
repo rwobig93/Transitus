@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use semver::Version;
 use transitus_core::settings::{TimeWindow, WindowMode};
-use transitus_update::install::MsiInstallResult;
+use transitus_update::install::{MsiExitStatus, MsiInstallResult};
 use transitus_update::{
     CommandOutcome, InstallKind, InstallerHandoff, LastCheck, LinkState, SessionProtocol,
 };
@@ -286,8 +286,10 @@ fn the_status_the_service_has_when_attached_is_the_first_one_shown() {
 #[test]
 fn the_install_result_of_the_previous_run_is_kept_until_it_is_taken_once() {
     let mut rig = Rig::new();
-    let result = MsiInstallResult::Succeeded {
+    let result = MsiInstallResult::Failed {
         version: Version::new(1, 1, 0),
+        status: MsiExitStatus::Failure,
+        log: PathBuf::from("install.log"),
     };
 
     let task = rig.message(Message::Event(UpdateEvent::MsiInstallResult(

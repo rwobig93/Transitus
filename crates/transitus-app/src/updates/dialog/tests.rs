@@ -936,18 +936,6 @@ fn an_installer_result_is_a_one_time_notice_with_the_next_step() {
 }
 
 #[test]
-fn a_successful_installer_result_says_the_new_version() {
-    let mut rig = Rig::new(msi(MsiScope::PerUser));
-    let _ = rig.send(Message::Event(UpdateEvent::MsiInstallResult(
-        MsiInstallResult::Succeeded { version: v(1, 2) },
-    )));
-    let _ = rig.send(Message::Open);
-    let model = rig.model();
-    assert_eq!(model.title, "Transitus updated to 1.2.0");
-    assert_eq!(model.labels(), ["Close"]);
-}
-
-#[test]
 fn install_now_asks_to_install() {
     let mut rig = Rig::new(portable());
     rig.open(available());
@@ -1456,7 +1444,7 @@ fn escape_closes_the_dialog_and_backs_out_of_a_confirmation() {
 fn escape_on_the_installer_notice_dismisses_it() {
     let mut rig = Rig::new(msi(MsiScope::PerUser));
     let _ = rig.send(Message::Event(UpdateEvent::MsiInstallResult(
-        MsiInstallResult::Succeeded { version: v(1, 2) },
+        failed_install(),
     )));
     let _ = rig.send(Message::Open);
     let mut keys = ui(&rig);
@@ -1928,4 +1916,128 @@ fn tab_scrolls_a_focused_link_into_view() {
     // The footer is outside the scroll area: focusing it moves nothing.
     shown.send(&[press(Named::Tab, false)], None);
     assert_eq!(scrolled(&mut shown), at);
+}
+
+fn failed_install() -> MsiInstallResult {
+    MsiInstallResult::Failed {
+        version: v(1, 2),
+        status: MsiExitStatus::Failure,
+        log: PathBuf::from("updates").join("install.log"),
+    }
+}
+
+/// A rig whose start followed an update to 1.2.0, with `notes` as its changelog.
+fn updated_rig(from: Option<Version>, notes: &str) -> Rig {
+    let mut rig = Rig::new(portable());
+    notes.clone_into(&mut rig.updates.installed_notes);
+    let _ = rig.send(Message::Event(UpdateEvent::VersionChanged {
+        from,
+        to: v(1, 2),
+    }));
+    rig
+}
+
+#[test]
+fn the_notice_names_both_versions_and_draws_the_notes() {
+    let mut rig = updated_rig(Some(v(1, 1)), MARKDOWN);
+    let indicator = rig.updates.indicator().expect("a pill");
+    assert_eq!(indicator.text, "Update 1.2.0 installed");
+    // A notice: a right click dismisses it for good.
+    assert_eq!(
+        indicator,
+        Indicator::of_notice(&MsiInstallResult::Succeeded { version: v(1, 2) })
+    );
+
+    let _ = rig.send(Message::Open);
+    let model = rig.model();
+    assert_eq!(model.title, "Transitus updated to 1.2.0");
+    assert_eq!(
+        model.lines,
+        ["Transitus was updated from version 1.1.0 to version 1.2.0"]
+    );
+    assert_eq!(document(&model).text(), "Fixes\nssh: keeps the connection");
+    assert_eq!(model.labels(), ["Release page", "Close"]);
+    assert_eq!(model.focus, ids::CLOSE);
+    assert_eq!(model.cancel, Message::DismissNotice);
+    assert_eq!(model.default, None);
+}
+
+#[test]
+fn without_notes_there_is_the_sentence_and_the_release_page() {
+    let mut rig = updated_rig(None, "");
+    let _ = rig.send(Message::Open);
+    let model = rig.model();
+    assert_eq!(model.lines, ["Transitus was updated to version 1.2.0"]);
+    assert_eq!(model.notes, None);
+    assert!(!model.notes_link);
+
+    let _ = rig.send(Message::ReleasePage);
+    assert_eq!(
+        rig.opened.opened(),
+        [Opened::Url(
+            "https://github.com/rwobig93/Transitus/releases/tag/v1.2.0".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn close_and_dismiss_clear_the_notice_for_good() {
+    let mut rig = updated_rig(Some(v(1, 1)), MARKDOWN);
+    let _ = rig.send(Message::Open);
+    // Closing the window through the OS keeps the notice.
+    let _ = rig.updates.window_closed();
+    assert!(rig.updates.indicator().is_some());
+
+    let _ = rig.send(Message::Open);
+    let _ = rig.send(Message::DismissNotice);
+    assert!(!rig.updates.window_open());
+    assert_eq!(rig.updates.indicator(), None);
+    let _ = rig.send(Message::Open);
+    assert!(!rig.updates.window_open());
+}
+
+#[test]
+fn a_failed_installer_result_comes_first_and_an_offer_after_the_notice() {
+    let mut rig = updated_rig(Some(v(1, 1)), MARKDOWN);
+    let _ = rig.send(Message::Event(UpdateEvent::MsiInstallResult(
+        failed_install(),
+    )));
+    let _ = rig.event(available());
+    let _ = rig.send(Message::Open);
+    assert_eq!(rig.model().title, "Update 1.2.0 was not installed");
+
+    let _ = rig.send(Message::DismissNotice);
+    let _ = rig.send(Message::Open);
+    assert_eq!(rig.model().title, "Transitus updated to 1.2.0");
+    assert!(
+        rig.updates.offer().is_some(),
+        "the title bar still shows it"
+    );
+
+    let _ = rig.send(Message::DismissNotice);
+    let _ = rig.send(Message::Open);
+    assert_eq!(rig.model().title, strings::UPDATE_DETAILS_TITLE);
+}
+
+#[test]
+fn a_succeeded_installer_result_adds_no_second_notice() {
+    let mut rig = Rig::new(msi(MsiScope::PerUser));
+    let _ = rig.send(Message::Event(UpdateEvent::MsiInstallResult(
+        MsiInstallResult::Succeeded { version: v(1, 2) },
+    )));
+    assert_eq!(rig.updates.indicator(), None);
+    assert!(rig.updates.take_msi_result().is_none());
+}
+
+#[test]
+fn page_keys_scroll_the_installed_changelog() {
+    let mut rig = updated_rig(Some(v(1, 1)), &"A line of release notes\n\n".repeat(60));
+    let _ = rig.send(Message::Open);
+    let mut shown = ui(&rig);
+    let messages = shown.send(&[press(Named::PageDown, false)], None);
+    let [Message::NotesScroll(scroll)] = messages[..] else {
+        panic!("{messages:?}");
+    };
+    shown.run(Box::new(scroll.operation(Id::new(ids::NOTES_SCROLL))));
+    assert!(scrolled(&mut shown) > 0.0);
 }

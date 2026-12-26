@@ -155,6 +155,12 @@ pub enum UpdateEvent {
     StateChanged(UpdateStatus),
     /// Once per start: how the MSI install launched by an earlier run ended.
     MsiInstallResult(MsiInstallResult),
+    /// Once per update, at the first start of the newer version, whatever installed it. `from`
+    /// is `None` when nothing tells which version ran before.
+    VersionChanged {
+        from: Option<Version>,
+        to: Version,
+    },
 }
 
 /// The answer to a command.

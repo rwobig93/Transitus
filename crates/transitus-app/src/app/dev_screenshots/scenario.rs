@@ -30,6 +30,7 @@ pub enum Target {
     ScriptSecrets,
     /// The update window.
     Update,
+    UpdateInstalled,
     /// The main window split into two tiles side by side.
     MainTiled,
     /// The main window with an update pill and a script failures pill in the status bar.
@@ -112,6 +113,12 @@ pub const SCENARIOS: &[Scenario] = &[
         ThemeChoice::Dark,
     ),
     Scenario::new("update", Target::Update, (820.0, 680.0), ThemeChoice::Dark),
+    Scenario::new(
+        "update-installed",
+        Target::UpdateInstalled,
+        (820.0, 680.0),
+        ThemeChoice::Dark,
+    ),
     Scenario::new(
         "extensibility-drawer",
         Target::ExtensibilityDrawer,

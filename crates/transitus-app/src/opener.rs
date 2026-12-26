@@ -18,6 +18,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
+use semver::Version;
 use transitus_ssh::BoxFuture;
 use transitus_update::{GitHubReleases, UpdateInfo};
 use url::Url;
@@ -47,6 +48,11 @@ pub enum ProjectLink {
 
 impl ProjectLink {
     const GITHUB_PROJECT: &str = "https://github.com/rwobig93/Transitus";
+
+    /// The https address of the release page of `version`.
+    pub fn release_tag_url(version: &Version) -> String {
+        format!("{}/releases/tag/v{version}", Self::GITHUB_PROJECT)
+    }
 
     /// The https address of the page.
     pub fn url(self) -> String {

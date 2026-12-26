@@ -319,6 +319,8 @@ impl<'a> Driver<'a> {
                 self.msi_result = Some(result);
                 None
             }
+            // `msi_result` is all the report says about an earlier update.
+            UpdateEvent::VersionChanged { .. } => None,
         }
     }
 }

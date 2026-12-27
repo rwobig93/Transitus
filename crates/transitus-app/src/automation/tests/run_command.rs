@@ -49,6 +49,12 @@ impl Ui {
     }
 
     fn step(&mut self) {
+        self.answer_calls();
+        self.h.pump();
+    }
+
+    /// Answers the waiting calls without taking new output of the tabs.
+    fn answer_calls(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
             if let Event::Host(call) = event {
                 call.answer(&mut Live {
@@ -61,7 +67,6 @@ impl Ui {
                 self.answered += 1;
             }
         }
-        self.h.pump();
     }
 
     /// Steps until `done` holds.
@@ -610,9 +615,18 @@ async fn the_tab_stays_busy_after_a_refused_secret_until_the_prompt_returns() {
     });
 
     let task = ui.start(params, origin);
-    // Checked in the step that refused the secret, before the Ctrl-C can have reached the
-    // remote and brought the prompt back.
-    ui.until(|ui| ui.h.sessions.recovering(tab)).await;
+    // Checked before new output is taken: the prompt may already be on its way back.
+    bounded(async {
+        loop {
+            ui.answer_calls();
+            if ui.h.sessions.recovering(tab) {
+                return;
+            }
+            ui.h.pump();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
     let right_after = ui.h.sessions.check_capture_free(tab);
     ui.finish(task).await.expect_err("refused");
     ui.until(|ui| {

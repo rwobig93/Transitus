@@ -4,7 +4,9 @@ use super::master_password::keks;
 use super::script_secrets::{add, on_secrets, read};
 use super::unattended::{MemoryKeyring, enrolled, manager_over, retired};
 use super::*;
-use crate::dialogs::vault_manager::rotate_key::{FINISH_ID, Question, Rotation};
+use crate::dialogs::vault_manager::rotate_key::{
+    FINISH_ID, PASSWORD_ID as ROTATE_PASSWORD_ID, Question, Rotation,
+};
 use crate::dialogs::vault_setup::Keks;
 
 const MASTER: &str = "master password";
@@ -100,6 +102,33 @@ fn filled() -> (TempDir, Mutex<Vault>, VaultManager) {
     let mut on_tab = on_secrets(&vault);
     add(&mut on_tab, &vault, "token", "tok-value", &["job.lua"]);
     (dir, vault, manager)
+}
+
+#[test]
+fn the_question_opens_in_the_password_field_and_returns_there_after_a_wrong_one() {
+    let (_dir, vault, mut manager) = filled();
+    let focused_after = |manager: &VaultManager, task: Task<Message>| {
+        let mut ui = Ui::new(manager.view().expect("dialog"));
+        ui.run_task(task);
+        ui.focused()
+    };
+    let password = Some(Ui::<Message>::named(ROTATE_PASSWORD_ID));
+
+    let (opening, _) = manager.update(Message::Rotate, &vault, None);
+    assert_eq!(focused_after(&manager, opening), password);
+
+    send(
+        &mut manager,
+        &vault,
+        Message::RotatePassword("wrong".to_owned()),
+    );
+    let Some(Request::Rotate(rotation)) = send(&mut manager, &vault, Message::ConfirmRotate) else {
+        panic!("asked");
+    };
+    let result = rotation.run(&vault, &keks());
+    assert!(result.is_err());
+    let (failed, _) = manager.update(Message::Rotated(result), &vault, None);
+    assert_eq!(focused_after(&manager, failed), password);
 }
 
 #[test]

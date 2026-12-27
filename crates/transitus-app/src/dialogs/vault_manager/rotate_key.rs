@@ -26,7 +26,7 @@ use transitus_vault::{KekProvider, Vault, VaultError};
 use super::master_password::KeyFailure;
 use super::{Message, ROTATE_POPUP};
 use crate::dialogs::form_rows;
-use crate::dialogs::popup::{Popup, PopupButton};
+use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::dialogs::vault_setup::Keks;
 use crate::session_lock::HeldVault;
@@ -128,6 +128,15 @@ impl Question {
             reveal: Reveal::default(),
             busy: false,
             error: None,
+        }
+    }
+
+    /// The task that focuses the control the question opens on: the password when it asks for one,
+    /// else the safe answer.
+    pub fn focus(&self) -> Task<Message> {
+        match self.source {
+            Source::Password => popup::focus_field(PASSWORD_ID),
+            Source::Keyring => popup::focus(ROTATE_POPUP),
         }
     }
 

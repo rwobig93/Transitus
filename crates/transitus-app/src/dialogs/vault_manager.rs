@@ -1568,11 +1568,11 @@ impl Open {
     }
 
     fn show(&mut self, view: View) -> Task<Message> {
-        let first = match view {
+        let first = match &view {
             View::Delete(_) => popup::focus(DELETE_POPUP),
             View::TurnOff => popup::focus(TURN_OFF_POPUP),
             View::ChangePassword(_) => focus(master_password::CURRENT_ID),
-            View::Rotate(_) => popup::focus(ROTATE_POPUP),
+            View::Rotate(question) => question.focus(),
             View::List | View::Form(_) | View::Rename { .. } => focus(NAME_ID),
             View::Picker(_) => focus(link_picker::QUERY_ID),
         };
@@ -1673,7 +1673,7 @@ impl Open {
                 }
                 if let View::Rotate(question) = &mut self.view {
                     question.failed(reason);
-                    return popup::focus(ROTATE_POPUP);
+                    return question.focus();
                 }
                 self.error = Some(reason);
                 Task::none()

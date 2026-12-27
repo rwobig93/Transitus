@@ -27,11 +27,11 @@
 # rdp-interop tests the new image before the merge (nothing builds images after a merge).
 # `rdp-image:xrdp-gfx` does the same for ci/rdp-xrdp-gfx.Dockerfile and CI_RDP_XRDP_GFX_IMAGE.
 #
-# The xrdp pin was built locally from its Dockerfile and pushed on 2026-10-03; the graphics
-# pipeline pin is the digest its first `rdp-image:xrdp-gfx` run pushed on 2026-11-24.
+# The xrdp pin is the digest `rdp-image:xrdp` pushed on 2026-12-27, the graphics pipeline pin the
+# one its first `rdp-image:xrdp-gfx` run pushed on 2026-11-24.
 
 variables:
-  CI_RDP_XRDP_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/rdp-xrdp@sha256:3bad6cfd0d0acfd0bab3bf9045b05f575c1f8efb999c6d356c325ac80ae16ed0" # tag 2026-10-03
+  CI_RDP_XRDP_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/rdp-xrdp@sha256:c1bf45d26a8da4a337d6a8e805a2b46c416531401680342042834e9805fd91fc" # tag d349e4bf
   CI_RDP_XRDP_GFX_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/rdp-xrdp-gfx@sha256:e3f63afccdf67d6e572ec489ac99b9a4eb09daab57d299c86b45490e95249ae0" # pushed 2026-11-24
 
 # Every merge request runs it (`.mr_job`, ci/quality.yml), with no `changes:` filter: `main` no

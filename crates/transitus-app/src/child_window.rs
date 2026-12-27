@@ -459,6 +459,19 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_settings_guide_names_every_window_kind() {
+        let guide = include_str!("../../../docs/user/settings.md");
+        let row = guide
+            .lines()
+            .find(|line| line.starts_with("| Size and position |"))
+            .expect("the Size and position row");
+
+        for kind in ChildKind::ALL {
+            assert!(row.contains(kind.label()), "{}", kind.label());
+        }
+    }
+
     const KINDS: [ChildKind; 18] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,

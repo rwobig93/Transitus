@@ -85,7 +85,7 @@ Restoring reconnects VNC tabs too, each in its own tile and position. The layout
 
 - The workspace, toolbar and panel shortcuts (including Ctrl+Tab and Ctrl+Shift+T, which tmux and vim bind) are reserved: a focused terminal or a remote desktop that has the keyboard does not send them to the remote side, so those keys cannot be typed into the session. Ctrl+Shift+C and Ctrl+Shift+V still copy and paste. Only the full-screen monitor windows of a remote desktop send every key except Ctrl+Alt+Enter, see [Remote desktop](remote-desktop.md#keyboard)
 - Buttons, including those in the tab bar and tile headers, take keyboard focus: Tab and Shift+Tab move between them and Enter or Space press the focused one. Two kinds are pointer-only: the remote action bar over a desktop, whose keys are also in the tab menu, and the answer buttons of a terminal prompt, which Esc (decline) and Ctrl+Shift+Enter (accept) answer
-- Transitus has no screen-reader support, because the iced toolkit it is built on has no accessibility integration yet ([iced #552](https://github.com/iced-rs/iced/issues/552)). High contrast is detected on Windows and on Linux desktops that set it through the portal or GNOME
+- Transitus has no screen-reader support, see [Accessibility](settings.md#accessibility)
 
 ## Troubleshooting
 

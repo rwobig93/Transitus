@@ -58,6 +58,8 @@ The full walk-through is the [Quickstart](docs/user/quickstart.md). In short:
 
 The complete list is the [documentation index](docs/README.md)
 
+Transitus works with the keyboard and follows high contrast, but has [no screen-reader support](docs/user/settings.md#accessibility)
+
 ## Changelog
 
 Release notes for every version are on the [releases page](https://github.com/rwobig93/Transitus/releases), also published on GitLab. They are generated from the commit messages when a version is tagged, and a breaking change carries its upgrade steps. The repository has no `CHANGELOG.md`

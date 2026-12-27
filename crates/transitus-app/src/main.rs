@@ -53,6 +53,8 @@ mod session_lock;
 mod session_warnings;
 mod settings_screen;
 mod snap_layouts;
+#[cfg(test)]
+mod source_rules;
 mod strings;
 mod style;
 mod sync;

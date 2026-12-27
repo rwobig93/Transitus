@@ -4,8 +4,6 @@ pub mod accent_dot;
 pub mod action_bar;
 pub mod algorithm_checklist;
 pub mod annotated;
-#[cfg(test)]
-mod boundary;
 pub mod chord_guard;
 pub mod color_field;
 pub mod color_picker;
@@ -37,8 +35,6 @@ pub mod named_button;
 pub mod pane_keys;
 pub mod passthrough;
 pub mod pinned_footer;
-#[cfg(test)]
-mod plain_buttons;
 pub mod press_away;
 pub mod progress_ring;
 pub mod protocol_tag;

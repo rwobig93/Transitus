@@ -2,8 +2,7 @@
 //! theme and their helpers) names no feature of the app, so features can depend on it and never
 //! the other way round.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use super::GuiSources;
 
 /// The modules the UI layer may name.
 const UI_MODULES: [&str; 12] = [
@@ -142,10 +141,9 @@ fn defined_strings(source: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Whether the file at `path`, below `src`, is production code of the UI layer.
+/// Whether the file at `path`, below its `src`, is production code of the UI layer.
 fn is_ui_layer(path: &str) -> bool {
     let test_code = path.ends_with("tests.rs")
-        || path == "widgets/boundary.rs"
         || path.contains("/tests/")
         || path.starts_with("widgets/test_support/");
     let folder = [
@@ -169,46 +167,27 @@ fn is_ui_layer(path: &str) -> bool {
     !test_code && (folder.iter().any(|f| path.starts_with(f)) || file.contains(&path))
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).expect("read src dir") {
-        let path = entry.expect("dir entry").path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            out.push(path);
-        }
-    }
-}
-
 #[test]
 fn the_ui_layer_names_no_feature() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let strings = fs::read_to_string(src.join("strings/ui.rs")).expect("strings/ui.rs");
-    let ui_strings = defined_strings(&strings);
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    let files = GuiSources::files();
+    let strings = files
+        .iter()
+        .find(|file| file.path == "strings/ui.rs")
+        .expect("strings/ui.rs");
+    let ui_strings = defined_strings(&strings.text);
     let mut scanned = 0;
     let mut naming = Vec::new();
     let mut exempt = Vec::new();
-    for file in files {
-        let relative = file
-            .strip_prefix(&src)
-            .expect("under src")
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        if !is_ui_layer(&relative) {
-            continue;
-        }
+    for file in files.iter().filter(|file| is_ui_layer(&file.path)) {
         scanned += 1;
-        let source = fs::read_to_string(&file).expect("readable source");
-        let found = violations(&source, &ui_strings);
+        let found = violations(&file.text, &ui_strings);
         if found.is_empty() {
             continue;
         }
-        if EXEMPT.iter().any(|(name, _)| *name == relative) {
-            exempt.push(relative);
+        if EXEMPT.iter().any(|(name, _)| *name == file.path) {
+            exempt.push(file.path.clone());
         } else {
-            naming.push(format!("{relative}: {}", found.join(", ")));
+            naming.push(format!("{file}: {}", found.join(", ")));
         }
     }
     assert!(scanned > 50, "only {scanned} files of the UI layer found");

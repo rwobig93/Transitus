@@ -250,57 +250,6 @@ fn a_reason_wraps_the_control_in_a_tip_and_no_reason_leaves_it_alone() {
     assert_eq!(tag(None), Tree::new(disabled_control()).tag);
 }
 
-fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("read src dir") {
-        let path = entry.expect("dir entry").path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            out.push(path);
-        }
-    }
-}
-
-/// How many raw tooltip widgets `line` builds.
-fn raw_tooltips(line: &str) -> usize {
-    let code = line.split("//").next().unwrap_or_default();
-    let calls = code
-        .match_indices("tooltip(")
-        .filter(|(at, _)| !code[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
-        .count();
-    calls + code.matches("Tooltip::new(").count()
-}
-
-#[test]
-fn only_the_tip_helper_builds_hover_tooltips() {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
-    assert!(files.len() >= 6, "the source scan found too few files");
-
-    let mut offenders = Vec::new();
-    for file in files
-        .iter()
-        .filter(|f| !f.to_string_lossy().ends_with("tests.rs"))
-    {
-        let source = std::fs::read_to_string(file).expect("read source");
-        let production = source
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or_default();
-        for (number, line) in production.lines().enumerate() {
-            if raw_tooltips(line) > 0 {
-                offenders.push(format!("{}:{}", file.display(), number + 1));
-            }
-        }
-    }
-
-    assert!(
-        offenders.is_empty(),
-        "hover tooltips must be built with named_button::tip: {offenders:#?}"
-    );
-}
-
 #[test]
 fn the_pointer_tip_goes_right_flips_left_and_stays_inside_the_window() {
     let window = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
@@ -434,46 +383,6 @@ fn a_named_icon_reports_the_icon_codepoint_as_its_glyph() {
             }]
         );
     }
-}
-
-/// Source of the `strings` module (every file under `strings/`), to check the glyph and hint pairs.
-fn strings_source() -> String {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/strings");
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .expect("read the strings directory")
-        .map(|entry| entry.expect("directory entry").path())
-        .collect();
-    files.sort();
-    files
-        .iter()
-        .map(|file| std::fs::read_to_string(file).expect("read a strings file"))
-        .collect()
-}
-
-/// Every glyph-only control has a hint (its name) next to its glyph: `X_GLYPH` needs
-/// `X_HINT`.
-#[test]
-fn every_glyph_string_has_a_name_string() {
-    let source = strings_source();
-    let mut glyphs = 0;
-    for line in source.lines() {
-        let Some(rest) = line.strip_prefix("pub const ") else {
-            continue;
-        };
-        let Some(stem) = rest
-            .split(':')
-            .next()
-            .and_then(|n| n.strip_suffix("_GLYPH"))
-        else {
-            continue;
-        };
-        glyphs += 1;
-        assert!(
-            source.contains(&format!("pub const {stem}_HINT: &str")),
-            "{stem}_GLYPH has no {stem}_HINT"
-        );
-    }
-    assert!(glyphs >= 8, "the scan found {glyphs} glyph strings");
 }
 
 #[test]

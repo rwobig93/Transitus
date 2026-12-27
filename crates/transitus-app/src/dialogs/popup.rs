@@ -10,7 +10,9 @@
 //!   [`Popup::focus_on`]) when the owner runs [`focus`] after opening it;
 //! - Enter presses the focused button; with nothing focused it runs the first safe button, and a
 //!   popup without a safe button has no Enter default, so Enter alone never accepts;
-//! - Tab moves between the popup's controls only, the window under it is inert ([`super::modal`]).
+//! - Tab moves between the popup's controls only, the window under it is inert ([`super::modal`]);
+//! - PageUp, PageDown, Home and End scroll a body taller than the window, unless a field takes
+//!   them.
 //!
 //! Buttons are listed left to right; [`Popup::button_row`] adds a further row below, right
 //! aligned, and Tab walks the rows in order. The default focus is decided over all rows in order,
@@ -28,10 +30,14 @@ use super::{ModalKeys, modal};
 use crate::strings;
 use crate::style;
 use crate::widgets::key_check::key_check;
+use crate::widgets::pinned_footer::PinnedFooter;
+use crate::widgets::reveal_focused;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 const DEFAULT_WIDTH: f32 = 500.0;
 const PADDING: f32 = 16.0;
+/// The least space between the card and the edges of its window.
+const MARGIN: f32 = 8.0;
 const SPACING: f32 = 12.0;
 
 /// The widget id of the control a popup of kind `scope` focuses by default.
@@ -42,7 +48,12 @@ pub fn focus_id(scope: &'static str) -> Id {
 /// The task that focuses a popup's default control. The owner returns it when it opens the popup:
 /// nothing is focused until a task asks.
 pub fn focus<M: Send + 'static>(scope: &'static str) -> Task<M> {
-    iced::widget::operation::focus(focus_id(scope))
+    focus_field(focus_id(scope))
+}
+
+/// Like [`focus`], for a control of a custom body with its own id: it is also scrolled into view.
+pub fn focus_field<M: Send + 'static>(id: impl Into<Id>) -> Task<M> {
+    reveal_focused::focus_task(id.into())
 }
 
 /// Draws `popup` centred over `base`, which it dims and makes inert.
@@ -305,13 +316,10 @@ impl<'a, M: Clone + 'a> Popup<'a, M> {
             }
         };
 
-        let mut content = column![WindowHeader::new(self.title)].spacing(SPACING);
-        if let Some(body) = self.body {
-            content = content.push(body);
-        }
+        let mut footer = column![].spacing(SPACING);
         if let Some(check) = self.check {
             let on_toggle = check.on_toggle;
-            content = content.push(
+            footer = footer.push(
                 key_check(check.checked)
                     .label(check.label)
                     .on_toggle(move |checked| on_toggle(checked)),
@@ -332,24 +340,40 @@ impl<'a, M: Clone + 'a> Popup<'a, M> {
                 line = line.push(widget);
                 index += 1;
             }
-            content = content.push(line);
+            footer = footer.push(line);
         }
+        // In a short window the body scrolls; the title and the buttons stay.
+        let body_id = Id::from(format!("{}-body", self.scope));
+        let content = PinnedFooter::new(
+            WindowHeader::new(self.title),
+            self.body
+                .map(|body| style::scroll_form(body).id(body_id.clone()).into()),
+            footer,
+            SPACING,
+        )
+        .scroll_keys(body_id);
         let card = container(content)
             .padding(PADDING)
             .width(Length::Fixed(self.width))
             .style(style::card);
-        keys.wrap(card.into())
+        keys.wrap(container(card).padding(MARGIN).into())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use iced::advanced::widget::operation::{Focusable, Scrollable};
+    use iced::advanced::widget::{Id, Operation};
     use iced::keyboard::key::Named;
-    use iced::widget::{column, text, text_input};
+    use iced::widget::{column, space, text, text_input};
+    use iced::{Rectangle, Size, Vector};
 
     use super::*;
     use crate::dialogs::keys::harness::{Ui, natural_height, press, release};
+    use crate::widgets::filter_select::filter_select;
     use crate::widgets::key_button::key_button;
+    use crate::widgets::key_select::key_select;
+    use crate::widgets::reveal_focused::RevealFocused;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Msg {
@@ -393,6 +417,247 @@ mod tests {
         let mut ui = Ui::new(over(base(), popup));
         ui.focus(focus_id(SCOPE));
         ui
+    }
+
+    /// The bounds of every focus stop, and which has focus.
+    #[derive(Default)]
+    struct Stops {
+        areas: Vec<(Rectangle, Vector)>,
+        entering: Option<usize>,
+        inside: Option<usize>,
+        /// Where each stop shows in the window, and whether it has focus.
+        seen: Vec<(Rectangle, bool)>,
+    }
+
+    impl Operation for Stops {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            let outer = self.inside;
+            self.inside = self.entering.take().or(outer);
+            operate(self);
+            self.inside = outer;
+        }
+
+        fn scrollable(
+            &mut self,
+            _: Option<&Id>,
+            bounds: Rectangle,
+            _: Rectangle,
+            translation: Vector,
+            _: &mut dyn Scrollable,
+        ) {
+            self.entering = Some(self.areas.len());
+            self.areas.push((bounds, translation));
+        }
+
+        fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+            let shown = match self.inside.map(|area| self.areas[area]) {
+                Some((area, translation)) => {
+                    let moved = bounds - translation;
+                    area.intersection(&moved).unwrap_or_default()
+                }
+                None => bounds,
+            };
+            self.seen.push((shown, state.is_focused()));
+        }
+    }
+
+    fn stops(ui: &mut Ui<'_, Msg>) -> Vec<(Rectangle, bool)> {
+        let mut stops = Stops::default();
+        ui.operate(&mut stops);
+        stops.seen
+    }
+
+    /// [`base`] filling its window: a popup gets the size of what it is drawn over.
+    fn window() -> Element<'static, Msg> {
+        container(base())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    const SHORT: Size = Size::new(600.0, 300.0);
+
+    fn tall() -> Popup<'static, Msg> {
+        let fields = (0..20).map(|_| text_input("", "").on_input(|_| Msg::Typed).into());
+        confirm().body(column(fields).spacing(20).into())
+    }
+
+    fn inside(window: Size, bounds: Rectangle) -> bool {
+        bounds.y >= 0.0 && bounds.y + bounds.height <= window.height && bounds.height > 0.0
+    }
+
+    #[test]
+    fn the_buttons_stay_inside_a_short_window_and_the_body_scrolls() {
+        let popup = confirm().body(space().height(1_000).into());
+        let mut ui = Ui::sized(over(window(), popup), SHORT);
+
+        let buttons: Vec<Rectangle> = stops(&mut ui).iter().rev().take(2).map(|s| s.0).collect();
+
+        assert_eq!(buttons.len(), 2);
+        assert!(buttons.iter().all(|b| inside(SHORT, *b)), "{buttons:?}");
+        let mut areas = Stops::default();
+        ui.operate(&mut areas);
+        assert!(
+            areas
+                .areas
+                .iter()
+                .any(|(area, _)| area.height < 1_000.0 && area.height > 0.0),
+            "{:?}",
+            areas.areas
+        );
+    }
+
+    #[test]
+    fn a_popup_that_fits_keeps_its_natural_height() {
+        let short = natural_height(confirm().view());
+        let taller = natural_height(confirm().body(space().height(100).into()).view());
+        let plain = natural_height(confirm().body(space().height(40).into()).view());
+
+        assert!(
+            (taller - plain - 60.0).abs() < 0.5,
+            "the card grows with its body"
+        );
+        assert!(short < 300.0, "{short}");
+    }
+
+    #[test]
+    fn tab_still_walks_body_then_buttons() {
+        let popup = confirm().body(text_input("", "").id("in-body").into());
+        let mut ui = Ui::new(over(base(), popup));
+        ui.focus("in-body");
+
+        ui.tab();
+        assert_eq!(ui.focused(), Some(format!("{:?}", focus_id(SCOPE))));
+        ui.shift_tab();
+        assert_eq!(ui.focused(), Some(Ui::<Msg>::named("in-body")));
+    }
+
+    #[test]
+    fn tab_and_shift_tab_scroll_the_focused_field_into_view() {
+        let mut ui = Ui::sized(over(window(), tall()), SHORT);
+        ui.focus(focus_id(SCOPE));
+        let mut checked = 0;
+        for forward in [true; 25].into_iter().chain([false; 25]) {
+            if forward {
+                ui.tab();
+            } else {
+                ui.shift_tab();
+            }
+            // What the app runs after every focus move.
+            ui.run(Box::new(RevealFocused::default()));
+            // Past either end of the popup nothing has focus for one step.
+            if let Some((shown, _)) = stops(&mut ui).into_iter().find(|(_, focused)| *focused) {
+                assert!(
+                    inside(SHORT, shown) && shown.height > 10.0,
+                    "{forward} after {checked}: {shown:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 40, "{checked}");
+    }
+
+    /// How far the body of the popup is scrolled, and its visible height.
+    fn scrolled(ui: &mut Ui<'_, Msg>) -> (f32, f32) {
+        let mut stops = Stops::default();
+        ui.operate(&mut stops);
+        let (area, translation) = stops.areas[0];
+        (translation.y, area.height)
+    }
+
+    fn long_text() -> Popup<'static, Msg> {
+        confirm().body(space().height(1_000).into())
+    }
+
+    #[test]
+    fn the_scroll_keys_scroll_a_body_with_nothing_to_focus() {
+        let mut ui = Ui::sized(over(window(), long_text()), SHORT);
+        ui.focus(focus_id(SCOPE));
+        let (top, height) = scrolled(&mut ui);
+        assert_eq!(top, 0.0);
+
+        assert!(ui.tap(Named::PageDown).is_empty());
+        let (page, _) = scrolled(&mut ui);
+        assert!(page > 0.0 && page < height, "{page} of {height}");
+        ui.tap(Named::End);
+        let (end, _) = scrolled(&mut ui);
+        assert!((end + height - 1_000.0).abs() < 1.0, "{end} + {height}");
+        ui.tap(Named::PageUp);
+        assert!(scrolled(&mut ui).0 < end);
+        ui.tap(Named::Home);
+        assert_eq!(scrolled(&mut ui).0, 0.0);
+        assert_eq!(ui.focused_position(), Some(0), "focus stays on Cancel");
+    }
+
+    #[test]
+    fn a_focused_text_field_keeps_home_and_end() {
+        let body = column![
+            text_input("", "abc").id("in-body").on_input(|_| Msg::Typed),
+            space().height(1_000)
+        ];
+        let mut ui = Ui::sized(over(window(), confirm().body(body.into())), SHORT);
+        ui.focus("in-body");
+
+        ui.tap(Named::End);
+        assert_eq!(scrolled(&mut ui).0, 0.0);
+        ui.tap(Named::PageDown);
+        assert!(
+            scrolled(&mut ui).0 > 0.0,
+            "a field has no use for a page key"
+        );
+    }
+
+    #[test]
+    fn a_body_that_fits_leaves_the_scroll_keys_alone() {
+        let mut ui = Ui::new(confirm().body(space().height(40).into()).view());
+
+        assert!(!ui.captures(press(Named::End, false)));
+        assert!(!ui.captures(press(Named::PageDown, false)));
+    }
+
+    #[test]
+    fn an_open_list_keeps_the_popup_from_scrolling() {
+        let names = ["a".to_owned(), "b".to_owned()];
+        let select = key_select(names.clone(), Some(names[0].clone()), |_| Msg::Typed).id("list");
+        let filter = filter_select(names.to_vec(), "", |_| Msg::Typed, |_| Msg::Typed).id("filter");
+        for (id, open, control) in [
+            ("list", Named::Space, Element::from(select)),
+            ("filter", Named::ArrowDown, Element::from(filter)),
+        ] {
+            let body = column![control, space().height(1_000)];
+            let mut ui = Ui::sized(over(window(), confirm().body(body.into())), SHORT);
+            ui.focus(id);
+            ui.tap(open);
+
+            ui.tap(Named::PageDown);
+
+            assert_eq!(scrolled(&mut ui).0, 0.0, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_body_keeps_some_height_in_a_very_short_window() {
+        let tiny = Size::new(600.0, 110.0);
+        let mut ui = Ui::sized(over(window(), long_text()), tiny);
+
+        let (_, height) = scrolled(&mut ui);
+
+        assert!(height >= 20.0, "{height}");
+    }
+
+    #[test]
+    fn opening_scrolls_the_focused_field_into_view() {
+        let body = column![
+            space().height(1_000),
+            text_input("", "").id("far").on_input(|_| Msg::Typed)
+        ];
+        let popup = confirm().body(body.into()).focus_on("far");
+        let mut ui = Ui::sized(over(window(), popup), SHORT);
+
+        ui.run_task(focus_field::<Msg>("far"));
+
+        assert_eq!(ui.focused(), Some(Ui::<Msg>::named("far")));
+        assert!(scrolled(&mut ui).0 > 0.0);
     }
 
     #[test]

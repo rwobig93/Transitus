@@ -15,6 +15,32 @@ pub fn task<M: Send + 'static>() -> Task<M> {
     iced::advanced::widget::operate(RevealFocused::default())
 }
 
+/// Focuses the widget with `id` like `operation::focus`, then scrolls it into view, as one task.
+pub fn focus_task<M: Send + 'static>(id: Id) -> Task<M> {
+    iced::advanced::widget::operate(FocusAndReveal(id))
+}
+
+/// Moves the focus to one widget and hands over to [`RevealFocused`].
+struct FocusAndReveal(Id);
+
+impl<T> Operation<T> for FocusAndReveal {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        if id == Some(&self.0) {
+            state.focus();
+        } else {
+            state.unfocus();
+        }
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        Outcome::Chain(Box::new(RevealFocused::default()))
+    }
+}
+
 /// The first pass: finds the focused widgets and how far their scroll areas have to move.
 #[derive(Default)]
 pub struct RevealFocused {

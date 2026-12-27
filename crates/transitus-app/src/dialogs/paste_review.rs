@@ -393,6 +393,47 @@ mod tests {
     }
 
     #[test]
+    fn the_paste_buttons_are_visible_at_the_smallest_window_size() {
+        let review = review(&"a line of text\n".repeat(200));
+        let window = iced::Size::new(640.0, 400.0);
+        let mut ui = Ui::sized(review.popup(true).view(), window);
+        let mut shown = Buttons::default();
+
+        ui.operate(&mut shown);
+
+        let buttons: Vec<_> = shown.0.iter().rev().take(2).collect();
+        assert_eq!(buttons.len(), 2);
+        for button in buttons {
+            assert!(
+                button.y >= 0.0 && button.y + button.height <= window.height,
+                "{button:?}"
+            );
+        }
+    }
+
+    /// The bounds of every focus stop, in order.
+    #[derive(Default)]
+    struct Buttons(Vec<iced::Rectangle>);
+
+    impl iced::advanced::widget::Operation for Buttons {
+        fn focusable(
+            &mut self,
+            _: Option<&iced::advanced::widget::Id>,
+            bounds: iced::Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::Focusable,
+        ) {
+            self.0.push(bounds);
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    #[test]
     fn cancel_is_the_default_button() {
         let review = review("one\ntwo");
 

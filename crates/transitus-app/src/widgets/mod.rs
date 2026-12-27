@@ -33,6 +33,7 @@ pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;
 pub mod passthrough;
+pub mod pinned_footer;
 #[cfg(test)]
 mod plain_buttons;
 pub mod press_away;

@@ -280,6 +280,8 @@ impl<T: Clone, Message> Field<'_, T, Message> {
             }
             (Named::Home, true) => state.highlighted = last.map(|_| 0),
             (Named::End, true) => state.highlighted = last,
+            // A popup under the open list must not scroll.
+            (Named::PageUp | Named::PageDown, true) => {}
             (Named::Escape, true) => state.open = false,
             (Named::Tab, true) => {
                 state.open = false;

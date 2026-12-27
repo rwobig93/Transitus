@@ -895,7 +895,7 @@ impl ButtonBarPanel {
     fn question_focus(&self) -> Task<Message> {
         match &self.pending {
             Some(pending) if pending.prompts.is_empty() => popup::focus(CONFIRM_POPUP),
-            Some(_) => widget::operation::focus(Self::prompt_field_id(0)),
+            Some(_) => popup::focus_field(Self::prompt_field_id(0)),
             None => Task::none(),
         }
     }

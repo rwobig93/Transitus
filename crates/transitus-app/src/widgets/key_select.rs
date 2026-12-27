@@ -161,6 +161,8 @@ pub fn press(
         };
     }
     match (key, open) {
+        // A popup under the open list must not scroll either.
+        (keyboard::Key::Named(Named::PageUp | Named::PageDown), true) => SelectAction::Captured,
         (keyboard::Key::Named(Named::Escape), true) => SelectAction::Close,
         (keyboard::Key::Named(Named::Tab), true) => SelectAction::Dismiss,
         _ => SelectAction::Ignored,
@@ -614,7 +616,14 @@ mod tests {
             pressed(&mut state, Named::End, false),
             SelectAction::Move(Last)
         );
-        for key in [Named::ArrowDown, Named::ArrowUp, Named::Home, Named::End] {
+        for key in [
+            Named::ArrowDown,
+            Named::ArrowUp,
+            Named::Home,
+            Named::End,
+            Named::PageUp,
+            Named::PageDown,
+        ] {
             assert_eq!(
                 pressed(&mut state, key, true),
                 SelectAction::Captured,

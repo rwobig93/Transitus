@@ -177,7 +177,7 @@ impl ScrollKey {
     const PAGE: f32 = 0.9;
 
     /// The key `event` presses, without a modifier.
-    fn of(event: &keyboard::Event) -> Option<Self> {
+    pub fn of(event: &keyboard::Event) -> Option<Self> {
         let keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(key),
             modifiers,
@@ -835,6 +835,20 @@ pub(crate) mod harness {
             }
         }
 
+        /// Runs the widget operations of `task`, as the runtime does.
+        pub fn run_task<T: 'static>(&mut self, task: iced::Task<T>) {
+            use iced::futures::{FutureExt, StreamExt};
+
+            let Some(mut actions) = iced_runtime::task::into_stream(task) else {
+                return;
+            };
+            while let Some(Some(action)) = actions.next().now_or_never() {
+                if let iced_runtime::Action::Widget(operation) = action {
+                    self.run(operation);
+                }
+            }
+        }
+
         /// Focuses the widget with `id`, as the app's initial-focus task does.
         pub fn focus(&mut self, id: impl Into<Id>) {
             self.run(Box::new(focusable::focus::<()>(id.into())));
@@ -940,6 +954,18 @@ pub(crate) mod harness {
                 &mut messages,
             );
             messages
+        }
+
+        /// Whether a widget took `event`.
+        pub fn captures(&mut self, event: Event) -> bool {
+            let (_, statuses) = self.ui.as_mut().expect("built").update(
+                slice::from_ref(&event),
+                mouse::Cursor::Unavailable,
+                &mut self.renderer,
+                &mut clipboard::Null,
+                &mut Vec::new(),
+            );
+            statuses.contains(&iced::event::Status::Captured)
         }
 
         /// Sends `events` one by one the way the app routes keys: the dialog sees each event

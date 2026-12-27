@@ -6,6 +6,8 @@
 //!
 //! The real interoperability check is `scripts/scp-e2e.sh`, which runs the same client against
 //! OpenSSH's `scp`.
+//!
+//! It uses no `russh` type, because the tests of `transitus-app` include this file by `#[path]`.
 
 #![allow(dead_code)]
 

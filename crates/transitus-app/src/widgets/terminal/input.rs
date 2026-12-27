@@ -7,7 +7,7 @@
 //!   application keypad (DECKPAM/DECKPNM), xterm modifier parameters (`1 + Shift + 2*Alt +
 //!   4*Ctrl`), Alt as an ESC prefix, Ctrl as C0 codes, LNM for Enter, and the local shortcuts
 //!   (copy, paste, scrollback paging, paste cancel). [`event_action`] first drops the keys the
-//!   app reserves for itself (workspace, chrome and panel chords, see `reserved_keys`): they are
+//!   app reserves for itself (workspace, chrome and panel chords, see `chords`): they are
 //!   neither sent nor captured, so the shortcut subscriptions act on them.
 //! - [`KeyMap`]: the session's key mapping replaces what a bound chord of a named key sends
 //!   (`Ctrl+Left`, `Backspace`, `F5`). [`key_action`] reads it after the local shortcuts and

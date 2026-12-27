@@ -22,7 +22,7 @@
 //! | Enter | Open the highlighted session, or connect to what was typed when nothing is highlighted; bare `localhost` opens a local shell (any picker protocol) while [`ConnectBar::set_local_shells`] allows it |
 //! | Escape | [`Outcome::Closed`]: the host blurs the toolbar bar or closes the tile prompt |
 //!
-//! The connect bar chord (`chrome_keys::Chord::ConnectBar`: Alt+R unless the user chose
+//! The connect bar chord (`chords::chrome::Chord::ConnectBar`: Alt+R unless the user chose
 //! Ctrl+Shift+G or none) moves focus to the input from anywhere; hovering the input says so,
 //! except while the matches are drawn where the tip would go.
 //!

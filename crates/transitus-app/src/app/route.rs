@@ -1037,8 +1037,7 @@ impl App {
             }
             Chord::Reconnect => self.active_tab_action(window, TabAction::Reconnect),
             Chord::Disconnect => self.active_tab_action(window, TabAction::Disconnect),
-            Chord::Sftp => chord
-                .bar_action()
+            Chord::Sftp => BarAction::for_chord(chord)
                 .and_then(|action| self.bar_message(window, action))
                 .map_or_else(Task::none, |message| self.route(message)),
             // The main window has the toolbar's bar; a workspace window opens its prompt.

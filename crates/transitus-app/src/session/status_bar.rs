@@ -28,6 +28,7 @@ use transitus_ssh::profile::legacy_in_use;
 use transitus_ssh::transfer::paths::is_bidi_control;
 
 use super::connect::ConnectionState;
+use crate::chrome_keys::Chord;
 use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
 use crate::widgets::named_button::{tip, tip_element};
@@ -292,6 +293,22 @@ pub enum BarAction {
     /// asks for the opposite of what it shows); the app owns the workspace. It has no tab menu
     /// entry and [`offered_actions`] does not list it.
     SetKeyboard(bool),
+}
+
+impl BarAction {
+    /// The status bar action a chrome chord triggers, for the session chords.
+    pub const fn for_chord(chord: Chord) -> Option<Self> {
+        match chord {
+            Chord::Reconnect => Some(Self::Reconnect),
+            Chord::Disconnect => Some(Self::Disconnect),
+            Chord::Sftp => Some(Self::Sftp),
+            Chord::Settings
+            | Chord::Workspace
+            | Chord::ProfileEditors
+            | Chord::ConnectBar
+            | Chord::View => None,
+        }
+    }
 }
 
 /// Whether the SFTP launcher offers the SFTP panel, and which way.

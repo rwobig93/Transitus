@@ -3,7 +3,7 @@ use iced::keyboard::{self, Location};
 use transitus_term::csi::Modes;
 
 use super::KeyMap;
-use crate::reserved_keys::Reserved;
+use crate::chords::Reserved;
 
 pub(super) const ESC: u8 = 0x1b;
 
@@ -347,7 +347,7 @@ pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext<'_>) -> Key
 }
 
 /// What the terminal does with a key event: nothing for a key the app reserves for itself (the
-/// workspace, chrome and panel chords, see `reserved_keys`; its subscriptions act on them, the
+/// workspace, chrome and panel chords, see `chords`; its subscriptions act on them, the
 /// host never sees them, and repeats are dropped too), else [`key_action`]. `None` when the
 /// event is not a key press or the key is not input.
 ///

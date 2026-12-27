@@ -73,6 +73,7 @@ mod pill_dismissal;
 mod pointer_moves;
 mod profile_editors_window;
 mod renderer_health;
+mod reserved_chords;
 mod resizable_file_browser;
 mod restore_windows;
 mod script_windows_open;

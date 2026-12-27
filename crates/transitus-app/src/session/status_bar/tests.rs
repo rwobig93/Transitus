@@ -698,3 +698,21 @@ fn every_state_builds_a_bar() {
         drop(view::<()>(&status, &state));
     }
 }
+
+#[test]
+fn every_session_chord_has_its_bar_action() {
+    let actions: Vec<_> = Chord::ALL.into_iter().map(BarAction::for_chord).collect();
+    assert_eq!(
+        actions,
+        [
+            None,
+            None,
+            None,
+            Some(BarAction::Reconnect),
+            Some(BarAction::Disconnect),
+            Some(BarAction::Sftp),
+            None,
+            None,
+        ]
+    );
+}

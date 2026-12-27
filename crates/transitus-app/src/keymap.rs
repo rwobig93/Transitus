@@ -10,8 +10,8 @@
 
 use transitus_core::settings::ConnectBarChord;
 
+use crate::chords::Reserved;
 use crate::chrome_keys::{self, ConnectBarChordSetting};
-use crate::reserved_keys::Reserved;
 use crate::{panels, strings, workspace};
 
 /// A heading of the shortcut list.

@@ -3,7 +3,7 @@
 //! holds the keyboard and which chord changes that. A tab's bar shows it first while the display
 //! is on screen, so a keyboard-only user can find both the way in and the way out.
 //!
-//! The chord is `workspace::Action::DisplayKeyboard` (Ctrl+Shift+K): it takes the keyboard when
+//! The chord is `chords::workspace::Action::DisplayKeyboard` (Ctrl+Shift+K): it takes the keyboard when
 //! the focused tile holds a display and gives it back when the display has it.
 
 use iced::widget::tooltip::Position;
@@ -97,11 +97,11 @@ mod tests {
     use iced::{Background, Rectangle};
 
     use super::*;
+    use crate::chords::Reserved;
+    use crate::chords::workspace::Action;
     use crate::panels::focus_probe::Probe;
-    use crate::reserved_keys::Reserved;
     use crate::theme::ThemeCatalog;
     use crate::widgets::named_button::TipDelay;
-    use crate::workspace::Action;
 
     /// Every text a view shows, in tree order.
     struct Texts(Vec<String>);

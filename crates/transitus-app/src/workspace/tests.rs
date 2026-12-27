@@ -1,5 +1,6 @@
 use iced::keyboard::key::{self, Named};
 use iced::keyboard::{Location, Modifiers};
+use iced::widget::pane_grid::Direction;
 use transitus_term::security_gate::EscapePolicy;
 
 use super::tabs::DropZone;

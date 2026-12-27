@@ -6,7 +6,7 @@ use transitus_core::model::{
 use transitus_core::profiles::builtin_key_mapping::{get, id_of};
 
 use super::*;
-use crate::reserved_keys::Reserved;
+use crate::chords::Reserved;
 
 const NORMAL: KeyModes = KeyModes {
     app_cursor: false,

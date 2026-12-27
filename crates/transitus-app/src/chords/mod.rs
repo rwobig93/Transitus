@@ -13,12 +13,12 @@
 //! | Family | Predicate | Chords |
 //! |--------|-----------|--------|
 //! | Workspace | `workspace::chord_action` | Ctrl+Shift+T/W/E/O/X/K, Ctrl+Tab and Ctrl+Shift+Tab, Alt+Shift+Arrows |
-//! | Chrome | `chrome_keys::Chord::of` | Ctrl+Shift+P/B/A/R/D/F and the connect bar chord: Alt+R, Ctrl+Shift+G or none (the user's choice) |
-//! | Panels | `panels::Chord::of` | Ctrl+Alt+Left/Down, Ctrl+Alt+Shift+Arrows, F6 and Shift+F6 |
+//! | Chrome | `chrome::Chord::of` | Ctrl+Shift+P/B/A/R/D/F and the connect bar chord: Alt+R, Ctrl+Shift+G or none (the user's choice) |
+//! | Panels | `panel::Chord::of` | Ctrl+Alt+Left/Down, Ctrl+Alt+Shift+Arrows, F6 and Shift+F6 |
 //!
 //! A chord added to one of those predicates is reserved with no further edit. A new family
 //! (a new shortcut subscription with its own matcher) adds a variant and an arm to [`Reserved`];
-//! the exhaustive test in `widgets::terminal::input` fails until it does, because it tries
+//! the exhaustive test in `app::tests::reserved_chords` fails until it does, because it tries
 //! every key and modifier combination against each family's subscription matcher and requires
 //! the terminal to ignore the ones that match.
 //!
@@ -40,16 +40,18 @@
 //! the connect bar chord setting (`ConnectBarChord`) can move it to Ctrl+Shift+G or turn it off,
 //! which gives Alt+R to terminals and remote displays and reserves no connect bar chord at all.
 
-use iced::keyboard::{Key, Modifiers};
+pub mod chrome;
+pub mod panel;
+pub mod workspace;
 
-use crate::{chrome_keys, panels, workspace};
+use iced::keyboard::{Key, Modifiers};
 
 /// A key press the app handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reserved {
     Workspace(workspace::Action),
-    Chrome(chrome_keys::Chord),
-    Panel(panels::Chord),
+    Chrome(chrome::Chord),
+    Panel(panel::Chord),
 }
 
 impl Reserved {
@@ -57,8 +59,8 @@ impl Reserved {
     pub fn of(key: &Key, modifiers: Modifiers) -> Option<Self> {
         workspace::chord_action(key, modifiers)
             .map(Self::Workspace)
-            .or_else(|| chrome_keys::Chord::of(key, modifiers).map(Self::Chrome))
-            .or_else(|| panels::Chord::of(key, modifiers).map(Self::Panel))
+            .or_else(|| chrome::Chord::of(key, modifiers).map(Self::Chrome))
+            .or_else(|| panel::Chord::of(key, modifiers).map(Self::Panel))
     }
 }
 
@@ -67,8 +69,8 @@ mod tests {
     use iced::keyboard::key::Named;
     use transitus_core::settings::ConnectBarChord;
 
+    use super::chrome::ConnectBarChordSetting;
     use super::*;
-    use crate::chrome_keys::ConnectBarChordSetting;
 
     #[test]
     fn the_terminals_own_keys_are_not_reserved() {
@@ -158,7 +160,7 @@ mod tests {
     fn the_reserved_table_follows_the_connect_bar_chord() {
         let chars = |s: &str| Key::Character(s.into());
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
-        let connect_bar = Some(Reserved::Chrome(chrome_keys::Chord::ConnectBar));
+        let connect_bar = Some(Reserved::Chrome(chrome::Chord::ConnectBar));
         for (choice, alt_r, ctrl_shift_g) in [
             (ConnectBarChord::AltR, connect_bar, None),
             (ConnectBarChord::CtrlShift, None, connect_bar),
@@ -181,7 +183,7 @@ mod tests {
             }
             assert_eq!(
                 Reserved::of(&chars("r"), ctrl_shift),
-                Some(Reserved::Chrome(chrome_keys::Chord::Reconnect)),
+                Some(Reserved::Chrome(chrome::Chord::Reconnect)),
                 "Ctrl+Shift+R stays Reconnect under {choice:?}"
             );
         }
@@ -189,16 +191,16 @@ mod tests {
 
     #[test]
     fn the_ctrl_shift_connect_bar_letter_is_in_no_other_family() {
-        let letter = chrome_keys::CONNECT_BAR_CTRL_SHIFT_LETTER.to_string();
+        let letter = chrome::CONNECT_BAR_CTRL_SHIFT_LETTER.to_string();
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
         for key in [letter.clone(), letter.to_uppercase()] {
             let key = Key::Character(key.as_str().into());
             assert_eq!(workspace::chord_action(&key, ctrl_shift), None, "workspace");
-            assert_eq!(panels::Chord::of(&key, ctrl_shift), None, "panels");
+            assert_eq!(panel::Chord::of(&key, ctrl_shift), None, "panels");
         }
-        for chord in chrome_keys::Chord::ALL
+        for chord in chrome::Chord::ALL
             .into_iter()
-            .filter(|chord| *chord != chrome_keys::Chord::ConnectBar)
+            .filter(|chord| *chord != chrome::Chord::ConnectBar)
         {
             assert_ne!(
                 chord.letter_with(ConnectBarChord::CtrlShift).to_string(),

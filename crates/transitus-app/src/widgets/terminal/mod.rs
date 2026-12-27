@@ -121,6 +121,11 @@ use input::{
     MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, SelectMode, Span,
     SystemOpener, block_text, encode_mouse, is_openable, select_mode, span,
 };
+/// What the app's tests ask the terminal's key handling.
+#[cfg(test)]
+pub(crate) mod key_probe {
+    pub(crate) use super::input::{KeyAction, KeyContext, KeyModes, event_action};
+}
 pub use input::{InputConfig, InputSink, KeyMap, LEGACY_WORD_DELIMITERS, LinkOpener};
 use menu::{MenuFacts, TerminalMenu};
 use overlay::{CursorOverlay, OverlayInputs, SelectionRange};

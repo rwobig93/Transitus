@@ -35,7 +35,7 @@
 //! moves the remote pointer there before a focusing click lands.
 //!
 //! While it holds the keyboard it sends every key to the remote side except the chords the app
-//! reserves for itself (`reserved_keys::Reserved`: the workspace, chrome and panel shortcuts,
+//! reserves for itself (`chords::Reserved`: the workspace, chrome and panel shortcuts,
 //! F6 and Ctrl+Tab among them) and Ctrl+Alt+Enter (full screen). Those act in the app exactly
 //! as with a terminal and are not sent, so the way out of the display (Ctrl+Shift+K, F6,
 //! Ctrl+Tab, Alt+Shift+Arrows) always works. The remote side still sees the chord's modifier
@@ -69,8 +69,8 @@ use transitus_display::{
 
 use pipeline::{Area, CursorLayer, DisplayPrimitive, ObservedScale};
 
+use crate::chords::Reserved;
 use crate::render_health::RenderHealth;
-use crate::reserved_keys::Reserved;
 use crate::widgets::shader_placeholder;
 
 /// Redraws requested while waiting for the renderer to report its scale factor.

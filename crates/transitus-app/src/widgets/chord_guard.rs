@@ -1,6 +1,6 @@
 //! A transparent wrapper that keeps Alt chords out of the widgets under it.
 //!
-//! An Alt chord (`chrome_keys::Chord::uses_alt`: the connect bar's Alt+R while that is its chord)
+//! An Alt chord (`chords::chrome::Chord::uses_alt`: the connect bar's Alt+R while that is its chord)
 //! is acted on by a subscription, but a key press with Alt still carries its character as
 //! `text`, and iced inputs insert any printable `text` whatever the modifiers. [`ChordGuard`]
 //! wraps a window's root element and captures such a press before the widgets under it see it,
@@ -14,7 +14,7 @@ use iced::advanced::layout::Layout;
 use iced::{Element, Event, Theme, keyboard, mouse};
 
 use super::delegate::{Delegate, DelegateBehavior};
-use crate::chrome_keys::Chord;
+use crate::chords::chrome::Chord;
 
 /// Wraps `content` so the app's Alt chord never reaches it.
 pub fn chord_guard<'a, Message, Renderer>(
@@ -62,7 +62,7 @@ mod tests {
     use transitus_core::settings::ConnectBarChord;
 
     use super::*;
-    use crate::chrome_keys::ConnectBarChordSetting;
+    use crate::chords::chrome::ConnectBarChordSetting;
     use crate::widgets::key_button::test_support::{Recorder, Ui, build, run, send};
 
     #[derive(Clone, Debug, PartialEq)]

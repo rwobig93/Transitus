@@ -12,6 +12,7 @@ mod automation;
 #[cfg(test)]
 mod builtin_palette;
 mod child_window;
+mod chords;
 mod chrome_keys;
 mod console;
 mod contrast;
@@ -44,7 +45,6 @@ mod remote_attempts;
 mod remote_profiles;
 mod remote_prompt;
 mod render_health;
-mod reserved_keys;
 mod run_script;
 mod session;
 mod session_details_window;

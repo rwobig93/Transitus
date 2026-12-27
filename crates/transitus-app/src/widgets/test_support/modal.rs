@@ -10,7 +10,7 @@ use iced_runtime::user_interface::{Cache, UserInterface};
 use std::slice;
 
 use super::renderer;
-use crate::dialogs::focus::{FocusKeys, FocusMove};
+use crate::modal::focus::{FocusKeys, FocusMove};
 
 /// A built dialog and the renderer it was built with.
 pub struct Ui<'a, M> {

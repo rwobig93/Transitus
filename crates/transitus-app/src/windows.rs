@@ -60,33 +60,10 @@ use transitus_core::settings::TitleBarStyle;
 use crate::child_window::ChildKind;
 use crate::snap_layouts::{HitArea, Hookup};
 use crate::title_bar;
+#[cfg(test)]
+pub use crate::window_scope::belongs_to;
+pub use crate::window_scope::{FromWindow, scoped};
 use crate::window_state::{Geometry, Placement};
-
-/// A subscription message and the window whose event produced it. `None` marks a message that
-/// belongs to no single window (a timer) or that any window may deliver (the pointer release
-/// ending a drag).
-pub type FromWindow<M> = (Option<window::Id>, M);
-
-/// Whether a message from `source` is for the window `owner` (see [`FromWindow`]).
-pub fn belongs_to(owner: window::Id, source: Option<window::Id>) -> bool {
-    source.is_none_or(|source| source == owner)
-}
-
-/// Narrows a tagged subscription to the messages for `owner`, paired with it. Each owner gets
-/// its own subscription instance, so the same listener used for two windows is not merged.
-pub fn scoped<M>(
-    subscription: Subscription<FromWindow<M>>,
-    owner: window::Id,
-) -> Subscription<(window::Id, M)>
-where
-    M: Send + 'static,
-{
-    subscription
-        .with(owner)
-        .filter_map(|(owner, (source, message))| {
-            belongs_to(owner, source).then_some((owner, message))
-        })
-}
 
 /// Scale factors outside this range are ignored as bogus.
 const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.25..=16.0;

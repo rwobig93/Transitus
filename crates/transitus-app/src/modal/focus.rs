@@ -34,7 +34,7 @@ use iced::{
 };
 
 use crate::widgets::reveal_focused;
-use crate::windows::{self, FromWindow};
+use crate::window_scope::{self, FromWindow};
 
 /// Which way Tab moves keyboard focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,9 +128,11 @@ impl FocusKeys {
         let keys = event::listen_with(key_event);
         match Self::scope(owner) {
             Some(FocusScope::AnyWindow) => keys.map(|(_, focus)| focus),
-            Some(FocusScope::MainWindow) => windows::scoped(keys, main).map(|(_, focus)| focus),
+            Some(FocusScope::MainWindow) => {
+                window_scope::scoped(keys, main).map(|(_, focus)| focus)
+            }
             Some(FocusScope::Window(window)) => {
-                windows::scoped(keys, window).map(|(_, focus)| focus)
+                window_scope::scoped(keys, window).map(|(_, focus)| focus)
             }
             None => Subscription::none(),
         }
@@ -404,7 +406,7 @@ mod tests {
     use iced_runtime::user_interface::{Cache, UserInterface};
 
     use super::*;
-    use crate::dialogs::modal;
+    use crate::modal::modal;
     use crate::widgets::key_button::key_button;
     use crate::widgets::key_button::test_support::Recorder;
 

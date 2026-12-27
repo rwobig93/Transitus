@@ -174,6 +174,7 @@ mod auto_close;
 mod boot;
 #[cfg(feature = "screenshots")]
 mod dev_screenshots;
+mod remote_display_demo;
 mod route;
 mod tab_status;
 mod trigger_failures;

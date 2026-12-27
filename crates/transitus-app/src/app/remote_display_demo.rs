@@ -13,10 +13,10 @@ use transitus_display::{
     CursorImage, Framebuffer, Modifiers, Rect, RemoteInputEvent, SharedFramebuffer,
 };
 
-use super::{Event, Message, RemoteDisplay};
 use crate::app;
 use crate::panels::{PanelHost, PanelId, Panels, Slot};
 use crate::strings;
+use crate::widgets::remote_display::{Event, Message, RemoteDisplay};
 
 /// Environment variable that enables the demo panel in debug builds.
 pub const ENV_VAR: &str = "TRANSITUS_DEV_REMOTE_DISPLAY_DEMO";

@@ -3,30 +3,11 @@
 use std::fmt::Display;
 
 use super::chrome::APP_NAME;
-use super::scripts::scripts_elapsed;
+use super::ui::scripts_elapsed;
 
 // Remote display
 pub const REMOTE_DISPLAY_DEMO_TITLE: &str = "Remote display demo";
 pub const REMOTE_DISPLAY_DEMO_ICON: &str = "R";
-
-/// The pill of a display that holds the keyboard.
-pub const REMOTE_DISPLAY_INPUT_CAPTURED: &str = "Input captured";
-/// The pill of a display that does not hold the keyboard.
-pub const REMOTE_DISPLAY_INPUT_IGNORED: &str = "Input ignored";
-
-/// The explanation of a display that holds the keyboard; `chord` releases it.
-pub fn remote_display_input_captured_tip(chord: &str) -> String {
-    format!(
-        "Your keys go to the remote desktop. App shortcuts still work and are not sent to it. Click here or press {chord} to release the keyboard"
-    )
-}
-
-/// The explanation of a display that does not hold the keyboard; `chord` takes it.
-pub fn remote_display_input_ignored_tip(chord: &str) -> String {
-    format!(
-        "Your keys stay on this computer until you click the display. Click here or press {chord} to take the keyboard"
-    )
-}
 
 // VNC
 pub const VNC_VIEW_ONLY: &str = "View only";

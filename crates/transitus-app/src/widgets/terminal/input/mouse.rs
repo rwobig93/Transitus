@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::opener::HideConsole;
+use crate::widgets::hide_console::HideConsole;
 use iced::{Point, Rectangle};
 use std::io;
 use std::process::{Command, Stdio};

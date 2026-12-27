@@ -118,10 +118,6 @@ pub fn one_time_connect_target(host: &str, port: u16) -> String {
 }
 
 // Session tree reorder
-/// Said after a row's label while a drag is over its upper edge.
-pub const TREE_DROP_ABOVE: &str = " (insert above)";
-/// Said after a row's label while a drag is over its lower edge.
-pub const TREE_DROP_BELOW: &str = " (insert below)";
 
 /// The path of a folder from the names above it, root first: `/Lab/Core`. A folder name may
 /// itself contain `/`, so the path is for display only.
@@ -287,28 +283,6 @@ pub(super) fn count_noun(count: usize, noun: &str) -> String {
 }
 
 pub const TERMINAL_PASTE_ACCEPT: &str = "Paste";
-pub const TERMINAL_PROMPT_CANCEL: &str = "Cancel";
-pub const TERMINAL_CLIPBOARD_TITLE: &str = "The remote host wants to change your clipboard";
-pub const TERMINAL_CLIPBOARD_ALLOW: &str = "Allow";
-pub const TERMINAL_CLIPBOARD_DENY: &str = "Deny";
-pub const TERMINAL_LINK_TITLE: &str = "Open this link?";
-pub const TERMINAL_LINK_OPEN: &str = "Open link";
-pub const TERMINAL_PROMPT_DISMISS: &str = "OK";
-pub const TERMINAL_PASTE_CANCEL: &str = "Cancel paste";
-pub const TERMINAL_PASTE_PAUSED: &str = "Paused while a dialog is open";
-
-/// The keyboard answers of a prompt, under its buttons: "Ctrl+Shift+Enter: Allow   Esc: Deny".
-pub fn terminal_prompt_keys_hint(
-    accept_chord: &str,
-    accept: Option<&str>,
-    decline_key: &str,
-    decline: &str,
-) -> String {
-    match accept {
-        Some(accept) => format!("{accept_chord}: {accept}   {decline_key}: {decline}"),
-        None => format!("{decline_key}: {decline}"),
-    }
-}
 
 /// Title of the multi-line paste confirmation.
 pub fn terminal_paste_title(lines: usize) -> String {
@@ -447,58 +421,6 @@ pub fn paste_review_read_only(limit_bytes: usize) -> String {
         "Too large to edit (over {} KiB): the start is shown and the whole text is pasted as it is.",
         limit_bytes / 1024
     )
-}
-
-/// Which clipboards an OSC 52 write would change, and how much text it carries.
-pub fn terminal_clipboard_targets(standard: bool, primary: bool, chars: usize) -> String {
-    let targets = match (standard, primary) {
-        (true, true) => "clipboard and primary selection",
-        (false, true) => "primary selection",
-        _ => "clipboard",
-    };
-    format!("Target: {targets} ({chars} characters)")
-}
-
-pub fn terminal_paste_too_large(bytes: usize, max: usize) -> String {
-    format!(
-        "Paste refused: {} is more than the {} limit",
-        byte_size(bytes),
-        byte_size(max)
-    )
-}
-
-/// `uri` is already made safe to display.
-pub fn terminal_link_refused(uri: &str) -> String {
-    format!(
-        "Only http, https and mailto links with a plain host and no user name can be opened: {uri}"
-    )
-}
-
-/// The scheme and host a link opens, above its full address; `target` is already made safe to
-/// display.
-pub fn terminal_link_destination(target: &str) -> String {
-    format!("Opens {target}")
-}
-
-pub fn terminal_paste_progress(sent: usize, total: usize) -> String {
-    format!("Pasting {} of {}", byte_size(sent), byte_size(total))
-}
-
-pub fn terminal_prompts_waiting(count: usize) -> String {
-    format!("{count} more waiting")
-}
-
-/// A byte count for people: B, KiB or MiB.
-pub fn byte_size(bytes: usize) -> String {
-    const KIB: f64 = 1024.0;
-    let value = bytes as f64;
-    if value < KIB {
-        format!("{bytes} B")
-    } else if value < KIB * KIB {
-        format!("{:.1} KiB", value / KIB)
-    } else {
-        format!("{:.1} MiB", value / (KIB * KIB))
-    }
 }
 
 pub fn workspace_tab_title(number: u32) -> String {

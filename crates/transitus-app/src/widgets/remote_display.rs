@@ -50,7 +50,6 @@
 //! widget publishes a sync message and the display asks for a matching remote size.
 
 pub mod cue;
-pub mod demo;
 mod keys;
 mod pipeline;
 

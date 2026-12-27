@@ -1,16 +1,8 @@
 //! Text for the terminal widget, tabs, tiles and the saved layout.
 
-use transitus_core::model::SessionAccent;
-
 use crate::dialogs::session_editor::ProtocolKind;
 
-use super::session_status::retry_countdown;
-
-// Terminal widget
-/// Hover label of an OSC 8 hyperlink; `uri` is the stored target, never the linked text.
-pub fn terminal_link_target(uri: &str) -> String {
-    format!("Link: {uri}")
-}
+use super::ui::retry_countdown;
 
 pub const SFTP_ICON: &str = "F";
 pub const SFTP_LOCAL_HEADING: &str = "This computer";
@@ -514,15 +506,10 @@ pub const TREE_LOADING: &str = "Loading sessions...";
 pub const TREE_EMPTY: &str = "No sessions yet. Create a session or folder to start.";
 pub const TREE_NO_MATCHES: &str = "Nothing matches the search";
 pub const TREE_DROP_ROOT: &str = "Drop here for / (Root)";
-pub const TREE_DROP_ACCEPT: &str = " (move here)";
-pub const TREE_DROP_REFUSE: &str = " (not allowed)";
-pub const SFTP_DROP_HERE: &str = "Drop to transfer here";
 pub const TREE_DELETE_CONFIRM: &str = "Delete";
 pub const TREE_DELETE_TITLE: &str = "Confirm delete";
 pub const TREE_CONNECT_TITLE: &str = "Connect to sessions";
 pub const TREE_CONNECT_CONFIRM: &str = "Connect";
-/// The safe answer of a confirmation popup.
-pub const POPUP_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
 pub const SESSION_STORE_UNAVAILABLE: &str = "The session store is not available";
 pub const SESSION_HISTORY_TITLE: &str = "Session history";
@@ -583,8 +570,6 @@ pub fn tab_number_tip(number: u32, of: usize) -> String {
 }
 
 // State cues that do not depend on color
-/// Leading text of the selected tab, profile entry or script run, and of the focused tile.
-pub const SELECTED_MARKER: &str = "> ";
 
 // Saved layout
 pub const WORKSPACE_RESTORE: &str = "Restore";
@@ -689,24 +674,6 @@ pub const EDITOR_ACCENT_CUSTOM_HEX: &str = "Hex color";
 /// Under the Custom color field: the chip beside it is the color as the tabs and tree draw it.
 pub const EDITOR_ACCENT_DRAWN: &str = "As shown on tabs and in the session list";
 
-pub fn session_accent_tip(accent: SessionAccent) -> String {
-    format!("Color: {}", session_accent_label(accent))
-}
-
-pub fn session_accent_label(accent: SessionAccent) -> String {
-    match accent {
-        SessionAccent::Red => "Red".to_owned(),
-        SessionAccent::Orange => "Orange".to_owned(),
-        SessionAccent::Yellow => "Yellow".to_owned(),
-        SessionAccent::Green => "Green".to_owned(),
-        SessionAccent::Teal => "Teal".to_owned(),
-        SessionAccent::Blue => "Blue".to_owned(),
-        SessionAccent::Purple => "Purple".to_owned(),
-        SessionAccent::Pink => "Pink".to_owned(),
-        SessionAccent::Gray => "Gray".to_owned(),
-        SessionAccent::Custom(rgb) => format!("Custom {}", rgb.to_hex()),
-    }
-}
 pub const EDITOR_LABEL_NOTES: &str = "Notes";
 pub const EDITOR_PLACEHOLDER_NOTES: &str = "Free-form notes about this session";
 pub const EDITOR_TELNET_WARNING: &str =

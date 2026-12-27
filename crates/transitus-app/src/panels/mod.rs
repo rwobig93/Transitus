@@ -107,7 +107,7 @@ pub mod command_panel;
 #[cfg(test)]
 pub(crate) mod focus_probe;
 mod press_observer;
-pub(crate) mod row_cues;
+pub(crate) use crate::widgets::row_cues;
 pub(crate) mod send_fit;
 pub mod send_sink;
 pub(crate) mod send_text;

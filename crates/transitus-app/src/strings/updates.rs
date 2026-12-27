@@ -4,7 +4,8 @@ use std::fmt::Display;
 use std::path::Path;
 
 use super::chrome::APP_NAME;
-use super::session_tree::{byte_size, count_noun};
+use super::session_tree::count_noun;
+use super::ui::byte_size;
 
 // Settings - updates
 pub const SECTION_UPDATES: &str = "Updates";

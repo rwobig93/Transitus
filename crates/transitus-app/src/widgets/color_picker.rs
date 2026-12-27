@@ -54,7 +54,6 @@ use hsv::{Hsv, color_of, rgb_of};
 
 use super::context_menu::menu_origin;
 use super::key_button::is_plain;
-use crate::dialogs::profile_editors::color_import::format_hex;
 use crate::strings;
 use crate::style::{self, BORDER, RADIUS_SM, SPACE_SM, SPACE_XS, TEXT_BASE, TEXT_SM};
 use crate::theme::Derived;
@@ -672,12 +671,7 @@ where
             let text = text_of(renderer, content, size, part.size());
             renderer.fill_text(text, Point::new(part.x, part.center_y()), color, bounds);
         };
-        put(
-            format_hex(hsv.rgb()),
-            TEXT_BASE,
-            parts.hex,
-            panel.text_color,
-        );
+        put(hsv.rgb().to_hex(), TEXT_BASE, parts.hex, panel.text_color);
         let hint = Derived::secondary_text(theme);
         for (line, part) in strings::COLOR_PICKER_HINTS.iter().zip(parts.hints) {
             put((*line).to_owned(), TEXT_SM, part, hint);

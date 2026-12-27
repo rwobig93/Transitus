@@ -759,71 +759,13 @@ pub const RDP_TAB_CANCEL: &str = "Cancel";
 // Connecting view and failure panel of session tabs
 pub const CONNECT_CONNECTING: &str = "Connecting";
 pub const CONNECT_RECONNECTING: &str = "Reconnecting";
-pub const CONNECT_CANCEL: &str = "Cancel";
 pub const CONNECT_CANCELLED: &str = "Connection cancelled";
-pub const CONNECT_WAITING_FOR_YOU: &str = "Waiting for your answer";
 pub const FAILURE_RETRY: &str = "Retry";
 pub const FAILURE_DETAILS: &str = "Details";
-
-/// `0.8s / 30s`: the connect time in tenths (cut, never rounded up to the timeout) against the
-/// timeout, or the connect time alone.
-pub fn connect_elapsed(
-    elapsed: std::time::Duration,
-    timeout: Option<std::time::Duration>,
-) -> String {
-    let tenths = elapsed.as_millis() / 100;
-    let elapsed = format!("{}.{}s", tenths / 10, tenths % 10);
-    match timeout {
-        Some(timeout) => format!("{elapsed} / {}s", timeout.as_secs()),
-        None => elapsed,
-    }
-}
-
-/// `Attempt 2 of 3 - 4.1s / 10s`; the attempt words only when there are several attempts.
-pub fn connect_attempt(
-    attempt: u32,
-    of: u32,
-    elapsed: std::time::Duration,
-    limit: Option<std::time::Duration>,
-) -> String {
-    let clock = connect_elapsed(elapsed, limit);
-    if of > 1 {
-        format!("Attempt {attempt} of {of} - {clock}")
-    } else {
-        clock
-    }
-}
-
-/// `Signing in - 3.2s / 20s`.
-pub fn connect_signing_in(
-    elapsed: std::time::Duration,
-    limit: Option<std::time::Duration>,
-) -> String {
-    format!("Signing in - {}", connect_elapsed(elapsed, limit))
-}
 
 /// `Attempt 1 of 3 failed: <summary>`.
 pub fn connect_attempt_failed(failed: u32, of: u32, summary: &str) -> String {
     format!("Attempt {failed} of {of} failed: {summary}")
-}
-
-/// `Attempt 1 of 3 failed: <reason> - retrying in 1.4s`: the time left in tenths, rounded up.
-pub fn connect_retrying(
-    failed: u32,
-    of: u32,
-    reason: &str,
-    remaining: std::time::Duration,
-) -> String {
-    format!(
-        "Attempt {failed} of {of} failed: {reason} - retrying in {}",
-        retry_countdown(remaining)
-    )
-}
-
-/// `1.4s`: the time left in tenths, rounded up.
-pub(super) fn retry_countdown(remaining: std::time::Duration) -> String {
-    let tenths = remaining.as_millis().div_ceil(100);
-    format!("{}.{}s", tenths / 10, tenths % 10)
 }
 
 /// `after 3 attempts (10s each, 34s in total)` when an attempt ran into its limit, else `after

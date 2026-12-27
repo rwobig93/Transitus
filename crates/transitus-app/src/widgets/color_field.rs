@@ -7,7 +7,6 @@ use iced::widget::{container, row, space, text};
 use iced::{Alignment, Background, Border, Color, Element};
 
 use super::color_picker::color_picker;
-use crate::dialogs::profile_editors::color_import::format_hex;
 use crate::strings;
 use crate::style;
 
@@ -58,5 +57,5 @@ pub fn color_field<'a, M: Clone + 'a>(
                 .style(text::danger),
         );
     }
-    color_picker(line, swatch_color, move |rgb| on_input(format_hex(rgb))).into()
+    color_picker(line, swatch_color, move |rgb| on_input(rgb.to_hex())).into()
 }

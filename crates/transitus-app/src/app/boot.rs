@@ -400,7 +400,7 @@ impl App {
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
         // Debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
-        crate::widgets::remote_display::demo::register(&mut panels);
+        super::remote_display_demo::register(&mut panels);
         let app = Self {
             sessions,
             windows,

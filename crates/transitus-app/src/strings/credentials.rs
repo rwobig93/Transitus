@@ -277,7 +277,6 @@ pub const VAULT_TAGS_UNREADABLE: &str = "the vault could not be opened, so the c
 pub const VAULT_CREATE_BUTTON: &str = "Create vault";
 pub const VAULT_MANAGE_BUTTON: &str = "Credentials";
 pub const VAULT_CREATED: &str = "The vault was created and is in use";
-pub const VAULT_SHOW_SECRETS: &str = "Show";
 pub const VAULT_SETUP_TITLE: &str = "Create a credential vault";
 pub const VAULT_SETUP_INTRO: &str =
     "The vault keeps passwords and keys encrypted on this computer. Choose how it opens";

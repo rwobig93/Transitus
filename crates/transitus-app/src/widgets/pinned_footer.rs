@@ -10,7 +10,7 @@ use iced::advanced::widget::{Id, Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
 use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, mouse};
 
-use crate::dialogs::keys::ScrollKey;
+use crate::modal::keys::ScrollKey;
 
 /// The height the body keeps however little is left, so it cannot vanish above the buttons.
 const MIN_BODY: f32 = 40.0;

@@ -11,7 +11,7 @@ use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
 
 use super::super::ime::ImeEvent;
 use super::super::{Kind, Message, Terminal, TerminalTheme};
-use crate::dialogs;
+use crate::modal;
 use crate::widgets::test_support::key_events::{enter, ime_commit, key_press, typed_x};
 pub(in crate::widgets::terminal) use crate::widgets::test_support::renderer;
 
@@ -27,7 +27,7 @@ struct Outcome {
 fn run(terminal: &Terminal, modal: bool, events: &[Event]) -> Outcome {
     let view = terminal.view(TerminalTheme::default());
     let view: Element<'_, Message> = if modal {
-        dialogs::modal(view, text("Trust this host key?").into())
+        modal::modal(view, text("Trust this host key?").into())
     } else {
         view
     };

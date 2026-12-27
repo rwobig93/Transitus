@@ -23,6 +23,7 @@ mod session_status;
 mod session_tree;
 mod settings;
 mod terminal;
+mod ui;
 mod updates;
 
 pub use chrome::*;
@@ -36,6 +37,7 @@ pub use session_status::*;
 pub use session_tree::*;
 pub use settings::*;
 pub use terminal::*;
+pub use ui::*;
 pub use updates::*;
 
 #[cfg(test)]

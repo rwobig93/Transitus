@@ -213,8 +213,6 @@ pub fn editor_error(error: &EditorError) -> String {
 }
 
 // Session editor: bulk properties
-/// Shown in a field the bulk edit leaves as each session has it.
-pub const BULK_UNCHANGED: &str = "<unchanged>";
 
 pub fn bulk_title(count: usize) -> String {
     format!("Properties of {}", count_noun(count, "session"))
@@ -1165,8 +1163,6 @@ pub const PROFILES_REASSIGN_AND_DELETE: &str = "Reassign and delete";
 pub const PROFILES_REPLACE_WITH: &str = "Those sessions will use";
 
 pub const COLOR_NEW_NAME: &str = "New color profile";
-pub const COLOR_PLACEHOLDER_HEX: &str = "#rrggbb";
-pub const COLOR_HEX_INVALID: &str = "Not a color";
 pub const COLOR_PICKER_NAME: &str = "Color picker";
 pub const COLOR_PICKER_CLOSE_HINT: &str = "Esc closes the color picker";
 /// The keys of the open color picker, one line each under its controls.

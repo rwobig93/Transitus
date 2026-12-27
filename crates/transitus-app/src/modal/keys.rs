@@ -644,9 +644,9 @@ mod tests {
 
     use iced::keyboard::Modifiers;
 
-    use super::harness::{Ui, letter, press, release};
     use super::*;
     use crate::widgets::key_button::key_button;
+    use crate::widgets::test_support::modal::{Ui, letter, press, release};
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Msg {
@@ -1021,8 +1021,8 @@ mod tests {
 
     #[test]
     fn arrows_never_reach_a_focused_button_under_a_modal() {
-        use crate::dialogs::focus::inert_when;
-        use crate::dialogs::modal;
+        use crate::modal::focus::inert_when;
+        use crate::modal::modal;
         use crate::widgets::ui::{ButtonKind, ButtonRow};
         use iced::widget::Space;
 

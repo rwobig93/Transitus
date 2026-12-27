@@ -369,11 +369,11 @@ mod tests {
     use iced::{Rectangle, Size, Vector};
 
     use super::*;
-    use crate::dialogs::keys::harness::{Ui, natural_height, press, release};
     use crate::widgets::filter_select::filter_select;
     use crate::widgets::key_button::key_button;
     use crate::widgets::key_select::key_select;
     use crate::widgets::reveal_focused::RevealFocused;
+    use crate::widgets::test_support::modal::{Ui, natural_height, press, release};
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Msg {

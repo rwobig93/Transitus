@@ -111,7 +111,7 @@ impl App {
             Message::CommandPanel(message) => self.route_command_panel(message),
             Message::ButtonBar(message) => self.route_button_bar(message),
             Message::RemoteDisplay(message) => {
-                crate::widgets::remote_display::demo::route(&mut self.panels, message);
+                super::remote_display_demo::route(&mut self.panels, message);
                 Task::none()
             }
             Message::Vnc(message) => self.route_vnc(message),

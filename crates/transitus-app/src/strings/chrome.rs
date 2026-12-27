@@ -6,7 +6,8 @@ use crate::chrome_keys::Chord;
 use crate::layout::Region;
 use crate::panels::session_tree::{QuickConnectError, QuickProtocol};
 
-use super::scripts::{ScriptRunState, percent_done};
+use super::scripts::ScriptRunState;
+use super::ui::percent_done;
 
 // Application
 pub const APP_NAME: &str = "Transitus";
@@ -39,34 +40,6 @@ pub const KEYMAP_GROUP_TABS: &str = "Tabs and tiles";
 pub const KEYMAP_GROUP_APPLICATION: &str = "Application";
 pub const KEYMAP_GROUP_PANELS: &str = "Panels";
 pub const KEYMAP_GROUP_TERMINAL: &str = "Terminal and remote display";
-pub const KEYMAP_NEW_TAB: &str = "New tab";
-pub const KEYMAP_CLOSE_TAB: &str = "Close tab";
-pub const KEYMAP_NEXT_TAB: &str = "Next tab";
-pub const KEYMAP_PREVIOUS_TAB: &str = "Previous tab";
-pub const KEYMAP_SPLIT_SIDE_BY_SIDE: &str = "Split the tile side by side";
-pub const KEYMAP_SPLIT_ABOVE_BELOW: &str = "Split the tile above and below";
-pub const KEYMAP_TOGGLE_MAXIMIZE: &str = "Maximize or restore the tile";
-pub const KEYMAP_FOCUS_LEFT: &str = "Focus the tile to the left";
-pub const KEYMAP_FOCUS_RIGHT: &str = "Focus the tile to the right";
-pub const KEYMAP_FOCUS_UP: &str = "Focus the tile above";
-pub const KEYMAP_FOCUS_DOWN: &str = "Focus the tile below";
-pub const KEYMAP_DISPLAY_KEYBOARD: &str = "Give the keyboard to the remote display";
-pub const KEYMAP_SETTINGS: &str = "Open settings";
-pub const KEYMAP_WORKSPACE: &str = "Focus the workspace";
-pub const KEYMAP_PROFILE_EDITORS: &str = "Open the profile editors";
-pub const KEYMAP_VIEW_MENU: &str = "Open the View menu";
-pub const KEYMAP_RECONNECT: &str = "Reconnect the active tab";
-pub const KEYMAP_DISCONNECT: &str = "Disconnect the active tab";
-pub const KEYMAP_SFTP: &str = "Open file transfer for the active tab";
-pub const KEYMAP_CONNECT_BAR: &str = "Focus the connect bar";
-pub const KEYMAP_TOGGLE_SESSION_LIST: &str = "Show or hide the session list";
-pub const KEYMAP_TOGGLE_DRAWER: &str = "Show or hide the drawer";
-pub const KEYMAP_FOCUS_NEXT_REGION: &str = "Move to the next region";
-pub const KEYMAP_FOCUS_PREVIOUS_REGION: &str = "Move to the previous region";
-pub const KEYMAP_RESIZE_LEFT: &str = "Move the focused divider left";
-pub const KEYMAP_RESIZE_RIGHT: &str = "Move the focused divider right";
-pub const KEYMAP_RESIZE_UP: &str = "Move the focused divider up";
-pub const KEYMAP_RESIZE_DOWN: &str = "Move the focused divider down";
 pub const KEYMAP_CLOSE_OVERLAY: &str = "Close a panel overlay";
 pub const KEYMAP_COPY: &str = "Copy the selection";
 pub const KEYMAP_PASTE: &str = "Paste";
@@ -82,10 +55,6 @@ pub fn keymaps_window_title() -> String {
 /// The header button that closes the open Extensibility drawer.
 pub const DRAWER_CLOSE: &str = "Close";
 pub const DRAWER_CLOSE_ON_ACTION: &str = "Close on action";
-/// The drawer header button that fills the window area above the strip, and the one that restores
-/// the drawer's own size.
-pub const DRAWER_EXPAND: &str = "Fill the window";
-pub const DRAWER_COLLAPSE: &str = "Restore size";
 
 // Session list hover
 /// The pin button of a left panel's header shows the panel's state: a marker and a word on its
@@ -136,14 +105,6 @@ pub fn script_run_result(state: ScriptRunState) -> &'static str {
     }
 }
 
-// Context menu
-pub const CONTEXT_MENU_NAME: &str = "Context menu";
-/// Shown after a disabled menu item that gives no reason.
-pub const CONTEXT_MENU_UNAVAILABLE: &str = "unavailable";
-pub const CONTEXT_MENU_CLOSE_HINT: &str = "Esc closes the menu";
-/// Shown after a menu item that opens a submenu.
-pub const CONTEXT_MENU_SUBMENU_MARK: &str = "\u{25B8}";
-
 // SFTP and terminal context menus
 pub const SFTP_MENU_OPEN: &str = "Open";
 pub const SFTP_MENU_UPLOAD: &str = "Upload";
@@ -158,15 +119,6 @@ pub const SFTP_MENU_NEEDS_SFTP: &str = "Needs SFTP";
 pub const SFTP_MENU_NEEDS_REMOTE_PATH: &str = "Type a valid remote path";
 pub const SFTP_MENU_NEEDS_LOCAL_ITEM: &str = "Select a local item";
 pub const SFTP_MENU_SELECT_ONE: &str = "Needs a single item";
-pub const TERMINAL_MENU_COPY: &str = "Copy";
-pub const TERMINAL_MENU_PASTE: &str = "Paste";
-pub const TERMINAL_MENU_SELECT_ALL: &str = "Select all";
-pub const TERMINAL_MENU_CLEAR_SCROLLBACK: &str = "Clear scrollback";
-pub const TERMINAL_MENU_OPEN_LINK: &str = "Open link";
-pub const TERMINAL_MENU_COPY_KEYS: &str = "Ctrl+Shift+C";
-pub const TERMINAL_MENU_PASTE_KEYS: &str = "Ctrl+Shift+V";
-pub const TERMINAL_MENU_NO_SELECTION: &str = "Nothing selected";
-pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
 
 // Connect bar
 const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [protocol>][user@]host[:port]";
@@ -409,26 +361,11 @@ pub fn startup_data_dirs_failed(reason: &str) -> String {
 
 pub const GPU_LOST_EXIT: &str = "The graphics driver was reset or updated and Transitus had to close. Start it again; your tabs are offered at the next start.";
 
-/// Said on hover by a status bar pill a right click dismisses.
-pub const PILL_DISMISS_HINT: &str = "Right-click to dismiss";
-
-/// The tip of a status bar pill: its own `tip`, then the dismiss hint when a right click dismisses
-/// it; `None` when there is nothing to say.
-pub fn pill_tip(tip: Option<&str>, dismissible: bool) -> Option<String> {
-    match (tip, dismissible) {
-        (Some(tip), true) => Some(format!("{tip}\n{PILL_DISMISS_HINT}")),
-        (Some(tip), false) => Some(tip.to_owned()),
-        (None, true) => Some(PILL_DISMISS_HINT.to_owned()),
-        (None, false) => None,
-    }
-}
-
 // Renderer health: a rebuilt display, no graphics device, a restart after a driver reset.
 pub const RENDERER_REBUILT: &str =
     "The graphics driver was reset. Transitus rebuilt its display; your sessions kept running.";
 pub const NO_GRAPHICS_PILL: &str = "No graphics device - drawing in software";
 pub const NO_GRAPHICS_PILL_TIP: &str = "Transitus lost its graphics device and is drawing without one. Terminals and remote displays stay blank until it comes back; your sessions keep running.";
-pub const WAITING_FOR_GRAPHICS_DEVICE: &str = "Waiting for the graphics device";
 pub const UI_STALLED_PROMPT: &str = "Transitus stopped responding. This can happen after a graphics driver update. Restart Transitus now? Your tabs are reopened after the restart.";
 pub const RESTARTED_AFTER_GPU_RESET: &str = "Transitus restarted after the graphics driver was reset. Your tabs were reopened and are reconnecting; unsaved editor changes were lost.";
 

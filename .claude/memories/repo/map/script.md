@@ -1,0 +1,32 @@
+# Scripting, CLI, SDK and built-in scripts
+
+- builtin-scripts - built-in sysadmin scripts, helper library, tests; README.md is the developer guide, user guide docs/user/builtin-scripts.md
+- builtin-scripts/inventory - self-contained NetBox/Nautobot sync built-ins; spec docs/user/inventory-sync-reference.md, tests in sdk/python/tests
+- builtin-scripts/lib/transitus_sysadmin - helper (Command quoting and sudo, plan/confirm, probes, batched reads, LVM); _binding.py is the only SDK user; testing.py holds doubles, not packaged; run anything below a home directory with Command as_user
+- builtin-scripts/linux - the numbered scripts (LVM, AD join, cleanup, users, updates, services, reports); destructive ones re-check before acting and take a typed confirmation
+- builtin-scripts/tests - helper suite, AST lint over linux/*.py, authored/captured fixtures (never rewrite a fixture mid-process: cached), Docker lanes in e2e/ (images pinned by digest)
+- crates/transitus-cli - transitus-cli: run-script (forwarded to a running app, or headless), vault, export/import, forget-host, consent; exit code 9 = declined
+- crates/transitus-cli/src/forget.rs - clears SSH known_hosts and RDP/FTPS/VNC/gateway pins (store paths in args.rs)
+- crates/transitus-cli/src/{args,run,remote,tab_choice,parameters,builtin}.rs - attendance and origin, --tab resolution, --arg checks before the engine, built-in resolution
+- crates/transitus-cli/src/{consent,entry_scripts}.rs - script approve/revoke and the allowed-scripts check shared by window and headless hosts
+- crates/transitus-cli/src/{headless,sources}.rs - headless Host and run lock; external credential sources unlock only from a vault entry, audited
+- crates/transitus-cli/src/{script_secrets,vault_tags,export,import,transfer}.rs - host calls shared by GuiHost and HeadlessHost
+- crates/transitus-cli/src/{vault_cmd,audit,environment}.rs - unattended vault (fail-closed audit, exit 8), audit log never holds a secret, test seams for keyring, console and admin policy
+- crates/transitus-process-tree - spawn/kill of a whole process tree (process group / Job Object) for process.exec and bw
+- crates/transitus-script - automation API, script engines, host gating, local JSON-RPC; scripts/regenerate-api.sh
+- crates/transitus-script/src/api - Request/METHODS, Api dispatch, Host seam, admin locks; generated schema/ and typings/ are drift-tested
+- crates/transitus-script/src/api/host.rs - CallOrigin/RunKey/TabAccess; Api::call_as is where tab binding, local shell and read gates run before dispatch
+- crates/transitus-script/src/api/{events,report,effective,policy}.rs - change events (API writes deduped), run progress/result with masking, effective session, script policy gates; scripts may clear but never turn on allow_cleartext_credential
+- crates/transitus-script/src/api/{request.rs,request,service,model.rs} - request types and per-domain handlers; writes are checked and saved under one lock
+- crates/transitus-script/src/api/{text,forwards,export,import,engine_surface}.rs - tab text paging, port forwards, export.write, import.apply, engine-only surface
+- crates/transitus-script/src/api/{ui,prompt}.rs - ui.* prompt and form model with limits and validation
+- crates/transitus-script/src/host - script host: engines, manifest capabilities (script files stay read-only), limits, gated fs/process/net, library, logs
+- crates/transitus-script/src/host/consent.rs - which grants are risky and need consent; consent is keyed to the manifest digest; unattended runs without it fail; the vault entry's allowed-scripts list is enforced in the app GuiHost::password_as
+- crates/transitus-script/src/host/{bound,resolved,secrets,params,grants}.rs - secrets and vault values bound to parameters, run-scoped secret handles, parameter block, grants for manifest-less scripts
+- crates/transitus-script/src/host/{builtin,identity}.rs - read-only built-in library (builtin:<path>), BuiltinRunGate is the single built-in run rule, run identity from the canonical path
+- crates/transitus-script/src/python - out-of-process Python runner: scoped tokens, Job Object / rlimits, args file
+- crates/transitus-script/src/rpc - local JSON-RPC: per-process memory-only token, owner hand-off to the installed CLI, owner-only pipe ACL / 0700 socket dir
+- crates/transitus-script/src/{lua,js} - Luau and QuickJS engines, confined module loader, concurrent API calls
+- crates/transitus-script/tests - examples SHIPPED table (a new example must be listed), golden persisted keys, inventory REST fixtures
+- examples - Lua/JS/Python example scripts with manifests; inventory sync docs are checked against the manifests (SyncGuide)
+- sdk/python - shipped Python client (transitus/), its tests and fake NetBox server; client.py retries resource_limit answers; api.pyi is generated; its test server tokens mirror the script crate's rpc_fixture

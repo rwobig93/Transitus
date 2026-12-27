@@ -1,0 +1,34 @@
+# Vault, import/export, update and GPU recovery
+
+- crates/transitus-gpu-recovery - process-wide GPU loss state, rebuild policy, backend attempt order (setting graphics_backend), X11 selection; read by vendor/iced_wgpu and iced_winit
+- crates/transitus-import - export/import: native encrypted envelope, preview and journaled apply pipeline, PuTTY, Remmina, SecureCRT, OpenSSH config
+- crates/transitus-import/src/external.rs - external source links in a native export: no secret and never the unlock mode
+- crates/transitus-import/src/format.rs - native payload; later sections are optional and FORMAT_VERSION_EXTERNAL applies only when links exist
+- crates/transitus-import/src/ids.rs - stable ids of imported entries; changing a namespace string re-ids earlier imports
+- crates/transitus-import/src/{file,login,terminal}.rs - size-capped reads and network path check, opt-in login name gate, terminal look clamping
+- crates/transitus-import/src/{putty,remmina,securecrt,securecrt.rs,ssh_config.rs,ssh_config} - per-source parsers; forwards are imported loopback-only
+- crates/transitus-import/src/{risk,reach}.rs - what an import would send, run, forward or share; which items can use a login saved in the vault
+- crates/transitus-import/src/{scripts,settings}.rs - portable script choices (no secret bindings) and settings (INCLUDED/EXCLUDED guard lists), applied only on request
+- crates/transitus-import/tests - golden native export (pins the format), per-source fixtures
+- crates/transitus-update - update check, download, verify, install, rollback; UpdateService is the GUI-independent state machine
+- crates/transitus-update/src/bin/update-e2e-server.rs - loopback release server with fault modes for scripts/update-e2e
+- crates/transitus-update/src/check.rs - HTTPS check with same-origin asset links, manifest signature verified at check time, resumable download
+- crates/transitus-update/src/check/source.rs - GitHub first, GitLab on rate limit, 4xx/5xx or network failure; download hosts allow-listed per redirect hop
+- crates/transitus-update/src/installed.rs - version that last started, for the update notice
+- crates/transitus-update/src/relaunch - launch spec and per-OS spawn
+- crates/transitus-update/src/{e2e,check_report}.rs - test hooks (feature e2e-test-hooks only) and --check-for-updates exit codes
+- crates/transitus-update/src/{health,relaunch,rollback_prompt}.rs - failed-start rollback and unelevated relaunch
+- crates/transitus-update/src/{install,verify.rs,rollback.rs} - two-key minisign + SHA-256, per install kind; apply lock and interrupted portable swap undo; Flatpak never self-updates
+- crates/transitus-update/src/{manifest,proxy,schedule,socks4}.rs - manifest mirrors xtask release_manifest; system proxy; one check per launch, window past midnight counts to its start day
+- crates/transitus-update/src/{service.rs,service,state.rs} - service commands and persisted state
+- crates/transitus-vault - vault: DEK/KEK slots, Argon2id, XChaCha20-Poly1305, keyring and password KEKs, headless provider, external source trait and link entries
+- crates/transitus-vault-bitwarden - read-only bw CLI source: cleared env, session only in env, isolated appdata, caps; background `bw lock` runs are awaited
+- crates/transitus-vault-keepass - read-only KDBX source; header KDF cost is bounded before parsing
+- crates/transitus-vault/src/kek/credential_manager.rs - Windows Credential Manager backend (migrates on read)
+- crates/transitus-vault/src/label_cache.rs - id to label and tags, kept across lock, never persisted
+- crates/transitus-vault/src/lock_request.rs - asks a busy vault to lock
+- crates/transitus-vault/src/rotate.rs - data key rotation with a crash-safe on-disk protocol
+- crates/transitus-vault/src/script_secret.rs - script secret store with sealed name, value and allowed list
+- crates/transitus-vault/src/sealing.rs - passphrase sealing for files outside the vault
+- crates/transitus-vault/src/{entry,source}.rs - entry host and custom fields; local values merge over source values
+- crates/{transitus-core,transitus-vault-keepass,transitus-vault-bitwarden,transitus-update}/src - fuzzing.rs entry points behind feature `fuzzing`, enabled only by fuzz/

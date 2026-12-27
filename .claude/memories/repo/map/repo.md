@@ -1,0 +1,34 @@
+# Repository: xtask, CI, scripts, packaging, fuzz, vendor, docs
+
+- .cargo/config.toml - `cargo xtask` alias (builds into target/xtask)
+- .claude/memories/repo - tracked agent notes: this map, build-and-ci.md (verified build and CI facts), agent-brief-template.md
+- .gitguardian.yaml - ignored test credential paths
+- .github,.gitlab - issue forms and PR template on GitHub, merge request template on GitLab; code and pipelines stay on GitLab
+- Cargo.toml - workspace members (one per line, append only), dev-only-features, profile overrides, shared version
+- README.md,SECURITY.md,CODE_OF_CONDUCT.md,CONTRIBUTING.md,LICENSE - project front pages and policies
+- about.toml,deny.toml - notices and cargo-deny policy; targets and dev-dependency scope mirror each other; member path dependencies carry no version (allow-wildcard-paths)
+- ci,.gitlab-ci.yml - per-concern job includes; root holds stages and the image pin; a new fuzz target must be added to ci/fuzz.yml
+- ci/linux,ci/linux-image.yml - Linux CI image (re-pin after changes; python pins follow packaging/python-runtime) and the shared image build template
+- ci/logging-audit.toml - audited sspi/ironrdp/picky versions; re-audit their tracing output before bumping
+- ci/semgrep.yml,ci/semgrep-baseline.json,ci/semgrep-baseline.md,.semgrepignore - SAST gate on a triaged baseline; scripts/semgrep.sh --docker
+- ci/vnc-*.Dockerfile,ci/vnc-interop.yml,ci/ftp-interop.yml,ci/rdp-tests.yml - interop jobs and test server images
+- clippy.toml,rust-toolchain.toml,rustfmt.toml,.editorconfig,lefthook.yml - tool config and local hooks
+- docs - README.md index (every page must be linked), user/ guides, admin/ pages and ADMX templates, assets/screenshots (cargo xtask screenshots)
+- docs/dev - build, architecture, contributing, security-model and design-notes (cited from code), release, runner and manual-check runbooks, compatibility
+- fuzz - own cargo workspace: targets, shared harnesses, seeds, corpus, regressions; README.md; runs via scripts/fuzz-docker.sh
+- fuzz/src - #[path] includes of ssh/rdp parsers must sit in files beside lib.rs (not inline mod blocks); every import harness calls bundle_check
+- packaging - wix, deb, appimage, tarball, flatpak, pinned python runtime, minisign keys, icons; release-notes.sample.md; StartupWMClass equals APPLICATION_ID in the app windows.rs; .ico comes from cargo xtask icons
+- packaging/flatpak - manifest and metainfo, built by scripts/flatpak/build.sh
+- packaging/wix - MSI keeps a custom install folder and remembered choices across upgrades
+- scripts - thin xtask wrappers, host setup, e2e (sftp, scp, ftp, kerberos, rdp, vnc, smartcard, builtin), linux-check.sh, ci-lint.sh, clean-storage.sh, worktree and pipeline helpers
+- scripts/ci - package smoke tests, target cleanup, protection check; tests/ are unittest tests of the publish gates
+- scripts/lib/docker.sh - the one Rust image pin of the Docker scripts
+- scripts/release - tag, sign, publish (GitLab and GitHub, re-run safe), SBOM, latest-release comparison
+- scripts/{runner-maintenance,update-e2e,ime-review} - volume prune for the shared Linux runner, local update e2e, manual IME review
+- themes - built-in theme files embedded by the app
+- vendor - temporary patched crates, reasons and removal conditions in each Cargo.toml header: cryoglyph, ironrdp-pdu (also patched in fuzz), iced_wgpu and iced_winit (renderer recovery); iced_wgpu keeps the 'Selected:' adapter line at INFO because core logging/graphics.rs parses it
+- xtask - source of truth for ci, lint, test, deny, package, release, fuzz, screenshots, pre-push; one XtaskCommand per file in src/commands
+- xtask/src/commands/lint - repo file checks of lint and pre-push (StaticChecks): pins, dev-only features, logging audit, docs links, project map, CI cache separation
+- xtask/src/commands/package - staging, python runtime, built-in scripts, checksums, size warning, e2e hook release guard
+- xtask/src/commands/{deps_audit,third_party_notices,package_protection,release_guard,vendor_advisories}.rs - dependency report, notices, protection check, release guard, vendor RustSec check
+- xtask/src/commands/{pre_push.rs,release_notes,tool.rs} - pre-push steps (FuzzCheck equals ci lint:fuzz), release notes renderer, process and git runners

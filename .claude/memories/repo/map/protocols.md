@@ -1,0 +1,59 @@
+# Protocols, display and terminal
+
+- crates/*/src/**/tests.rs - large unit-test suites sit beside their module (`<module>/tests.rs`, by topic in `<module>/tests/`)
+- crates/transitus-display - protocol-neutral remote display: framebuffer with exact-once dirty region, scaling, cursor, input mapping and key chords, clipboard, monitor layouts
+- crates/transitus-fido - shared FIDO transport (USB HID, NFC, BLE/BlueZ, CTAP2, U2F for keys without CTAP2), used by transitus-ssh and transitus-rdp on Linux
+- crates/transitus-ftp - own FTP/FTPS client: bounded std-only reply/listing readers (fuzzed by #[path]), TLS trust and pins, RemoteFs pool; real servers via scripts/ftp-e2e.sh
+- crates/transitus-local - local shell sessions (Unix pty, Windows ConPTY); EndsWithExit holds the output end until the exit is known
+- crates/transitus-proto - Transport trait, connection lifecycle and reconnect ladder, keepalive scheduler, MockTransport
+- crates/transitus-proto/src/attempts.rs - ConnectAttempts shared by SSH, FTP, RDP, VNC
+- crates/transitus-proto/src/certificate_trust.rs - shared pin-first certificate trust (a pin is checked before the OS store); rfb ServerTrust keeps its own pin store
+- crates/transitus-proto/src/knock.rs - port knock engine; never logs ports; SSH knocks before the connect clock and dials the knocked IP, connect_stream never knocks
+- crates/transitus-proto/src/restriction.rs - which policy layer and setting refused; carried up to the failure panel
+- crates/transitus-proto/src/supervisor.rs - connect/run/retry loop shared by RDP and VNC; protocol rules stay in each crate
+- crates/transitus-proto/src/{timeout,transport}.rs - pausable_timeout (budget stops while the user is asked), TransportError classes and retryability
+- crates/transitus-rdp - RDP client on IronRDP; connector and mstsgu move together, one picky 7 per lock; e2e via scripts/rdp-e2e.sh and ci/rdp-tests.yml
+- crates/transitus-rdp/src/channels - virtual channels: clipboard (one data request in flight, stale answers refetched), drive (read-only enforced in the backend), reassembly cap
+- crates/transitus-rdp/src/channels/drive - shared folder confinement (openat2, NtCreateFile relative to a handle, reparse points refused), volume size cache
+- crates/transitus-rdp/src/channels/{smartcard.rs,smartcard} - smart card redirection: per context/card PC/SC threads, reader filter, card cache
+- crates/transitus-rdp/src/channels/{webauthn.rs,webauthn} - WebAuthn redirection: guard.rs (self-contained, also compiled into fuzz/), Windows and Linux backends; cancel id from the body or webAuthNPara
+- crates/transitus-rdp/src/config.rs - RoutingCookie (Empty keeps the user name out of the pre-TLS request)
+- crates/transitus-rdp/src/credssp.rs - mirrors ironrdp-async perform_credssp_step to classify auth failures; compare on ironrdp bumps
+- crates/transitus-rdp/src/error.rs - RdpError classification and summary; a peer close during NLA sign-in is an auth failure
+- crates/transitus-rdp/src/gateway.rs - RD Gateway dialer over ironrdp-mstsgu, gateway certificate pins; PacketSizedWrites caps tunnel writes until upstream splits them; loopback fake in tests/
+- crates/transitus-rdp/src/session - handle, supervisor, route (redirect following), driver (IronRDP loop)
+- crates/transitus-rdp/src/{graphics.rs,graphics} - EGFX/H.264 behind opt-ins, one decoder per H.264 surface, falls back to classic codecs; docs/admin/rdp-h264.md
+- crates/transitus-rdp/src/{multimonitor,negotiation}.rs - monitor layout findings and server caps; own probe of the response flags the connector keeps private
+- crates/transitus-rdp/src/{reconnect,redirect}.rs - reconnect decisions and resume cookie (memory only); server redirection, the target is re-checked like any server
+- crates/transitus-rdp/tests - e2e, fake gateway, xrdp licensing key guard, RemoteFX timing (scripts/rfx-decode-timing.sh, rerun on ironrdp-graphics upgrades)
+- crates/transitus-rfb - own RFB/VNC client: handshake, security registry, decoder and pseudo-encoding plug-in points, desktop size layouts; CredentialsRequired travels to the app as marker text in LinkState::Closed (error.rs)
+- crates/transitus-rfb/src/security - None/VNC/Tight/VeNCrypt/RA2/ARD/MS Logon II, server pins and prompt; live test via TRANSITUS_VNC_*
+- crates/transitus-rfb/src/{decoders,pseudo} - pixel decoders and pseudo-encodings
+- crates/transitus-rfb/src/{session.rs,session} - connect-to-framebuffer lifecycle, supervisor, reconnect policy, Respec hook (follow a reread saved session)
+- crates/transitus-serial - serial Transport: port backend seam, control lines, fake; PTY tests
+- crates/transitus-smartcard - PC/SC and PKCS#11 service, module discovery, PinPrompt; refuses relative module paths; redirect.rs is the PC/SC side of RDP redirection
+- crates/transitus-ssh - russh client: connect, auth registry, agents, keys, PTY, Transport impl; tests run an in-process russh server
+- crates/transitus-ssh/src/exec.rs - exec channel with byte caps, timeout and concurrency limit
+- crates/transitus-ssh/src/fido - sk-* signer with counter store; Linux, Windows webauthn.dll and elevated HID backends
+- crates/transitus-ssh/src/gssapi.rs - Kerberos auth (SSPI or system GSSAPI); scripts/kerberos-e2e.sh, docs/admin/kerberos.md
+- crates/transitus-ssh/src/scp/wire - sans-IO SCP codec, compiled into fuzz/ by #[path]: std, super:: and thiserror only
+- crates/transitus-ssh/src/smartcard - PKCS#11 and Windows CNG signers, PIN bridge
+- crates/transitus-ssh/src/x11.rs - X11 forwarding, untrusted by default with fake cookie; docs/user/x11-forwarding.md
+- crates/transitus-ssh/src/{algorithms,profile}.rs - algorithm catalog and profiles; legacy host keys are dropped from the offer per host key policy
+- crates/transitus-ssh/src/{auth.rs,auth,prompt.rs} - method order decided when auth starts, assigned credential first; one prompted sign-in without a credential; user waits pause the auth budget; AuthError::continues decides which errors fall through
+- crates/transitus-ssh/src/{forward.rs,forward,socks5_wire.rs} - local/remote/dynamic forwarding, SOCKS5; socks5_wire is std-only, compiled into fuzz/
+- crates/transitus-ssh/src/{hostkey,known_hosts,cert}.rs - host key verification: TOFU, override, own store plus read-only OpenSSH and admin sources, host certificates
+- crates/transitus-ssh/src/{jump,proxy,tunnel}.rs - jump/proxy chains, shared hop sessions, russh-free TunnelStream for RDP/VNC/telnet
+- crates/transitus-ssh/src/{scp.rs,scp} - SCP transfers and ScpShellFs (RemoteFs over POSIX shell); paths needing quoting are refused on a non-POSIX shell; free-space guard
+- crates/transitus-ssh/src/{sftp.rs,sftp} - SftpSession, RemoteFs trait, temp file + rename transfers, bounded recursive delete (no links, no root/home); scripts/sftp-e2e.sh
+- crates/transitus-ssh/src/{transfer.rs,transfer} - protocol-neutral transfer queue, remote name sanitizing, placing without replacing unagreed files
+- crates/transitus-ssh/tests/common - SCP test server: scp_server.rs stays russh-free because transitus-app includes it by #[path]
+- crates/transitus-telnet - Telnet transport: bounded IAC parser, option negotiation, auto login, non-dismissible unencrypted warning
+- crates/transitus-term - terminal engine: grid, scrollback, reflow, selection, VT parser with per-feed work budget, escape security gate, reply channel
+- crates/transitus-term/benches - criterion benches, baselines in doc comments
+- crates/transitus-term/src/grid - grid edit operations and tests
+- crates/transitus-term/src/highlight.rs - highlight overlay engine; non-ASCII rows use a relaxed rule set without Unicode \b
+- crates/transitus-term/src/session_log.rs - log file naming, one writer per name, day rollover, opt-in retention sweep
+- crates/transitus-term/src/{cve_payloads,stored_rules,plain_text,shell_capture}.rs - advisory regression payloads (shared with fuzz seeds), stored highlight rules to engine, ANSI stripping, command capture
+- crates/transitus-term/src/{osc,row_links}.rs - OSC 8 links live on cells (per-row link slots, 255 max; row edits must keep them in step)
+- crates/transitus-term/tests - gate and golden corpus: a new built-in highlight profile needs builtin_corpus/<slug>.txt

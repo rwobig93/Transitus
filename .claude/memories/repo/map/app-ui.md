@@ -1,0 +1,30 @@
+# transitus-app UI layer (widgets, modal kit, chords, theme, style, strings, OS probes)
+
+- crates/transitus-app/src/builtin_palette.rs - contrast and color-blind guards on the fixed built-in highlight palette
+- crates/transitus-app/src/chords - the keys the app keeps (Reserved::of, never sent to the host); a new shortcut family adds its predicate here and a keymap.rs entry, tests fail otherwise
+- crates/transitus-app/src/modal - modal kit: backdrop, ModalKeys (Escape cancels, Enter never accepts trust), Tab traversal (focus::inert hides the base), popup, FocusRestore
+- crates/transitus-app/src/os_portal.rs - Linux settings portal and gsettings readers
+- crates/transitus-app/src/strings - all UI text by area; no literals in widget constructors (a source scan); test helpers must not look like text() or button()
+- crates/transitus-app/src/strings/ui.rs - text of the shared widgets and UI layer; a string that takes a feature type does not belong here
+- crates/transitus-app/src/theme_store.rs - atomic save and delete of user theme files
+- crates/transitus-app/src/widgets - custom widgets; an empty slot must be Length::Shrink, a Fixed(0) child is dropped and shifts later widget state
+- crates/transitus-app/src/widgets/context_menu.rs - context menu overlay; tall content clamps to the window top, so wrap rows or use open_anchored (menu_key.rs for Menu/Shift+F10)
+- crates/transitus-app/src/widgets/gpu_probe.rs - per-window device generation and frame counters; dev-only gpu-fault-injection feature
+- crates/transitus-app/src/widgets/hide_console.rs - start child processes without a console window
+- crates/transitus-app/src/widgets/markdown - restricted Markdown parser and view for untrusted release notes
+- crates/transitus-app/src/widgets/terminal - GPU terminal widget: model, glyph atlas, frame, pipeline, overlay, input/keys/mouse, IME, clipboard and paste, scrollbar, menu
+- crates/transitus-app/src/widgets/test_support - test harnesses without features: Probe (focus), modal Ui (headless renderer), paint, texts; never use the () renderer (breaks release tests)
+- crates/transitus-app/src/widgets/ui - shared components (buttons, pills, headers, collapsible); rule in docs/dev/contributing.md "UI components"
+- crates/transitus-app/src/widgets/{accent_dot,protocol_tag,elided_text,text_measure,icon}.rs - list row pieces; icon is the Lucide font (notice in xtask third_party_notices.rs)
+- crates/transitus-app/src/widgets/{action_bar,connect_bar}.rs - remote action bar (also fullscreen), connect bar with its chord and persisted width
+- crates/transitus-app/src/widgets/{annotated,selection_cue,named_button,row_cues}.rs - non-color cues and names; icon-only buttons go through named_button (tooltips, TipDelay)
+- crates/transitus-app/src/widgets/{color_field,color_picker,section_card,list_editor,field_filter,key_value_rows}.rs - shared form and list controls
+- crates/transitus-app/src/widgets/{connecting,failure_panel,progress_ring,script_hold,shader_placeholder}.rs - connecting, failure, script hold and GPU-waiting views
+- crates/transitus-app/src/widgets/{focus_ops,focus_report,hover_row,key_hook,chord_guard,press_away}.rs - focus and event wrappers; chord_guard keeps Alt chords out of inputs
+- crates/transitus-app/src/widgets/{key_button,key_check,key_select}.rs - focusable drop-ins for iced button, checkbox, pick_list (passthrough.rs); never use the mouse-only originals; send-like buttons use focus_on_click(false) so Space cannot re-fire
+- crates/transitus-app/src/widgets/{keyed_rows,pane_keys,tab_strip,tri_state}.rs - rows keeping state by key, list keyboard map, app-wide tab metrics, three-state box
+- crates/transitus-app/src/widgets/{pinned_footer,split,resize_grip,resizable_text,reveal_focused,hold_reveal,filter_select,readonly_text}.rs - layout and text controls
+- crates/transitus-app/src/widgets/{remote_display.rs,remote_display} - GPU remote display; set_suspended withholds input, a captured display sends every key but the reserved chords, Ctrl+Shift+K claims/releases
+- crates/transitus-app/src/window_scope.rs - scope subscription messages to the window that produced the event
+- crates/transitus-app/src/{os_contrast,os_motion,os_session}.rs - OS high contrast and reduced motion probes (contrast polled only while selected), screen lock and suspend events
+- crates/transitus-app/src/{style.rs,theme.rs,contrast.rs} - design tokens and style fns (no stock iced styles), themes and contrast-floored Derived colors, contrast checks; UI font and scale resolve once at start

@@ -1,0 +1,42 @@
+# transitus-core
+
+- crates/transitus-core - domain model, TOML store, settings and admin policy overlay, logging with redacting Secret<T>, AppPaths/portable mode, protocol profiles
+- crates/transitus-core/src/broadcast.rs - send target/mode/line-ending encoding and command history shared by the Send to sessions panel and scripts
+- crates/transitus-core/src/build_info/exe_version.rs - ExeVersion, also pulled into the app and CLI build.rs by #[path]
+- crates/transitus-core/src/logging - log setup (content crates capped at INFO, wgpu at WARN), one-line events, graphics failure monitor, app log retention
+- crates/transitus-core/src/model - stored types; JsonSchema only behind feature jsonschema (enabled by transitus-script), externally tagged enums need schema_with, typings hoist nested structs
+- crates/transitus-core/src/model/accent.rs - session color names; Session.accent stays absent when unset
+- crates/transitus-core/src/model/port_knock.rs - KnockSequence limits, validation and redacting Debug
+- crates/transitus-core/src/model/protocol_profile.rs - the protocol profile types (protocol_profile! macro), validator rules, RDP scale/reconnect limits
+- crates/transitus-core/src/model/proxy_ref.rs - ProxyRef (user name, SOCKS version, validation), also used by the settings proxy
+- crates/transitus-core/src/model/rdp_gateway.rs - RD Gateway model and RdpOverrides unit; policy keys rdp_gateway_required and rdp_gateway_host_locked; dialled in transitus-rdp gateway.rs
+- crates/transitus-core/src/model/session - Session, Folder, ProtocolConfig and per-protocol configs; schema 2: an absent key inherits; connection units resolve stored-or-baseline; RdpChannelGate is the RDP security policy gate
+- crates/transitus-core/src/model/ssh_options.rs - per-session SSH options: forwards, X11, inline algorithms (win over the algorithm profile), compression, admin forwarding gate
+- crates/transitus-core/src/model/{highlight_profile,keepalive_profile,key_mapping_profile}.rs - stored profile types; keepalive miss count: profile wins, none follows Settings, 0 never ends the session
+- crates/transitus-core/src/model/{inherit,protocol_settings}.rs - inheritable! overlays, one group per settings row with builtin() baselines; inherit.rs v1_wire keeps files readable by the previous build (remove at schema 2)
+- crates/transitus-core/src/model/{script_secret,script_settings,script_triggers}.rs - secret names and script identities (shared with the vault), per-script user choices (whole file ignored on any error), triggers
+- crates/transitus-core/src/model/{tags,terminal_settings,transfer_limit}.rs - tag rules (case-sensitive), per-session terminal profile ids and logging, the transfer limit unit of SSH/SFTP/SCP/FTP
+- crates/transitus-core/src/paths.rs - AppPaths and the folder name constants consumers derive from
+- crates/transitus-core/src/profiles - window-free profile layer: ProfileKind per type, store, delete guard (also counts protocol profile references), defaults, built-ins; app profile_editors only re-exports it
+- crates/transitus-core/src/profiles/builtin - built-in highlight profiles (roles, fragments, TOML)
+- crates/transitus-core/src/profiles/protocol - protocol profiles: resolve order session > named > tag > default (tag credentials above the profile), policy baseline, connect-through loop check, credential reach
+- crates/transitus-core/src/profiles/protocol/resolve.rs - a new terminal unit also needs its field in TerminalSettings and a line in Layer::of and Layer::apply_to; a miss in apply_to makes materialise drop it silently (tests cover connection units only)
+- crates/transitus-core/src/profiles/protocol/migrate.rs - one-time migrations recorded in profiles/protocol/migrations.toml; App::boot runs them first
+- crates/transitus-core/src/seed.rs - example local shell session seeded into an empty store
+- crates/transitus-core/src/settings - UserSettings, AdminPolicy, EffectiveSettings (user and admin layers kept apart for SSH host keys), per-area value types with clamp constants; terminal input, tab title and action bar keys remain only as legacy fields (migrated into protocol profiles)
+- crates/transitus-core/src/settings/locks.rs - the one rule for admin-locked session fields (saved, resolved and protocol profile saves)
+- crates/transitus-core/src/settings/mod.rs - LoadedSettings: the admin policy still holds when the user file is unreadable
+- crates/transitus-core/src/settings/pkcs11_module.rs - user PKCS#11 module path rule (absolute, no UNC)
+- crates/transitus-core/src/settings/script_library.rs - the one resolver/validator of script_library_dir
+- crates/transitus-core/src/settings/system_proxy.rs - system proxy from env and Windows Internet Settings, with bypass rules
+- crates/transitus-core/src/settings/{merge.rs,policy} - resolve and clamp; policy from TOML and registry; a new key also needs docs/admin/templates and policy-reference.md (templates_in_step tests)
+- crates/transitus-core/src/settings/{provided_profiles,site_allowlist,tightening}.rs - admin-provided protocol profiles, WebAuthn site list, which gates a policy reload made stricter
+- crates/transitus-core/src/storage - atomic writes, backups, lock, polling watcher; ensure_private_dir and writable_by_others (windows_acl.rs, reused by transitus-script)
+- crates/transitus-core/src/storage/pins.rs - shared certificate pin files; rdp, ftp and app VNC pin stores are adapters
+- crates/transitus-core/src/storage/store.rs - TypedStore migrations per type; files of a newer schema are refused unless built with replacing_newer()
+- crates/transitus-core/src/storage/toml_problem.rs - place and reason of a TOML error without file content
+- crates/transitus-core/src/sync.rs - poison-tolerant lock helpers
+- crates/transitus-core/src/tab_title.rs - tab title modes and template
+- crates/transitus-core/src/trust.rs - shared server identity answer, prompt timeout and changed-identity rule (rdp, ftp, rfb, ssh, app)
+- crates/transitus-core/src/{button_bar,variables}.rs - button bar strings (EscapedString is the one source of referenced credentials), ScriptHooks seam, VariableResolver
+- crates/transitus-core/tests - frozen v1 session files (load and save byte-identical) and golden persisted-key lists (rewrite with TRANSITUS_WRITE_PERSISTED_KEYS=1)

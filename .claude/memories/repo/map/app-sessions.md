@@ -1,0 +1,23 @@
+# transitus-app sessions, remote desktop and files
+
+- crates/transitus-app/src/credential_origin.rs - inherited credential safety: identity checked first, cleartext opt-in
+- crates/transitus-app/src/file_browser - reusable dual-pane browser (SFTP, or SCP over ScpShellFs), local fs seam, open/view, download cache, Mark of the Web, split layout; server files need a confirm before opening; remote changes are gated by RemoteFs abilities
+- crates/transitus-app/src/files - file manager tabs: registry, hub, tab state kept across reconnects
+- crates/transitus-app/src/rdp_session - RDP tab: target, account, launch, events, channels (policy gate, clipboard paste barrier), gateway, resume, WebAuthn prompts, monitor picker
+- crates/transitus-app/src/rdp_session.rs - RdpSessions registry and dialogs; redirects go through the same hops; refused-account digests decide retry or prompt
+- crates/transitus-app/src/rdp_session/{retry,vault_read}.rs - reread the saved session before auto-reconnect; vault read once per connect, links off the UI thread
+- crates/transitus-app/src/session - terminal sessions: registry and script API, connect state machine, byte pump, one parser call per drain, status bar; Sessions::apply_profiles and RdpSessions::ask_again are the single re-read points; reapply_profiles (terminal, RDP, VNC) updates open tabs
+- crates/transitus-app/src/session/command.rs - command capture per tab: secret typed once after its question, re-ask detected
+- crates/transitus-app/src/session/test_support.rs - in-process SSH/Telnet/SCP servers; keep a bound ClosedPort instead of a dropped port; long SSH tests reopen the session
+- crates/transitus-app/src/session/tests - reconnect vs locked vault, policy tightening, keepalive, forward policy
+- crates/transitus-app/src/session/{forwards,forward_policy,colors,highlight,key_mappings,default_choices}.rs - per-tab forwards and profile application at open and reapply
+- crates/transitus-app/src/session/{open,update}.rs - connect flow and message handling
+- crates/transitus-app/src/session/{prompt.rs,prompt} - auth and host key dialogs carry the asking tab; sign-in method, key file history, shared CredentialEntry
+- crates/transitus-app/src/session/{spec.rs,spec} - ConnectSpec; SavedSession is the one reread for every reconnect; app-wide and chain resolution; one-time tabs are never persisted
+- crates/transitus-app/src/session/{transports.rs,transports} - Connector seam, SSH dialer and chains, auth factory; Shared<T> cells are refreshed by Sessions::refresh_policy; only terminal sessions end on keepalive misses, file sessions keep the stored count
+- crates/transitus-app/src/viewer - read-only file viewer windows: capped loading, hex, find
+- crates/transitus-app/src/vnc - VNC tabs: registry, security choice (every type checks the server), prompts, retry, pins (known_servers), input, multi-monitor split; pin format and paths are drift-tested against CLI forget-host and core pins.rs
+- crates/transitus-app/src/{key_strokes,keyboard_layout}.rs - send text walked once for RDP and VNC; local layout announced to RDP
+- crates/transitus-app/src/{monitors,monitor_windows}.rs - monitor enumeration and per-monitor display windows; a modal suspends them
+- crates/transitus-app/src/{remote_attempts,remote_profiles,remote_prompt}.rs - RDP/VNC first-connect attempts, saved and quick-connect resolution (reads_credential), shared connect questions
+- docs/admin/rdp-webauthn-redirection.md - admin page for RDP WebAuthn

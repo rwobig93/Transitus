@@ -1,0 +1,43 @@
+# transitus-app shell
+
+- crates/transitus-app - binary `transitus`; app.rs documents how to add a feature; one `mod` line per module in main.rs; build.rs needs rc.exe for icon and manifest
+- crates/transitus-app/src/app - boot, route (one arm per Message family), view per WindowRole, window open/sync, tab status, auto close, trigger failures
+- crates/transitus-app/src/app/dev_screenshots - dev-only `screenshots` feature scenarios and fixtures
+- crates/transitus-app/src/app/remote_display_demo.rs - loopback remote for the display widget (TRANSITUS_DEV_REMOTE_DISPLAY_DEMO, debug only)
+- crates/transitus-app/src/app/tests - app unit tests, one file per feature
+- crates/transitus-app/src/automation - GUI script host (GuiHost), run threads and hooks, local API server, Python runner, --run-script shim
+- crates/transitus-app/src/automation/panel - Scripts drawer: folder tree, rows, filter, run history
+- crates/transitus-app/src/automation/script_windows - Properties, run result, bulk edit and failed-runs windows
+- crates/transitus-app/src/automation/triggers - automatic runs: pure clock-injected planner, gate (policy, pause, overlap), queue, state file, exit runs (only on a user close), network and power seams
+- crates/transitus-app/src/automation/{consent_review,allowed_scripts}.rs - consent_review is the only app path that writes a script consent
+- crates/transitus-app/src/automation/{drops,tab_needs,profile_changes,scheduled,holds,run_board,command,history}.rs - file drops, tab scopes, API change events, scheduled list, tab holds, progress batching, run_command
+- crates/transitus-app/src/automation/{host_calls,runs,panel_messages}.rs - Automation::update handlers
+- crates/transitus-app/src/automation/{prompt.rs,prompt,parameters.rs,choices.rs} - script ui.* dialogs (capped, armed late), parameter ask/run decision, saved per-script choices
+- crates/transitus-app/src/console.rs - GUI-subsystem console re-attach, startup and panic reports; GPU loss exits 76; the panic hook only records, main.rs shows it after the loop
+- crates/transitus-app/src/dll_search.rs - removes the working folder from the Windows DLL search order at start
+- crates/transitus-app/src/import_export - import/export window over transitus-import; reloads settings through the normal path
+- crates/transitus-app/src/layout.rs - toolbar, slots, status bar (Details is owned by the bar; pills keep width, text gives way)
+- crates/transitus-app/src/main.rs - start order: graphics backend, logging, retention, panic handling
+- crates/transitus-app/src/modal_gate.rs - holds timer-driven work while a modal is open
+- crates/transitus-app/src/panels - dockable panels: PanelHost contract (popup, keys, pins, quick actions), Panels registry, pure dock model, persisted layout, chrome; quick_actions widgets must not reuse a view() Id; Panels::sync unfocuses before the next panel focuses; layout schema 2 keeps drawer only to load old files
+- crates/transitus-app/src/panels/{button_bar_panel,button_gate}.rs - button bar panel; prompts, delayed sends, vault unlock on demand, reload of externally edited bars
+- crates/transitus-app/src/panels/{command_panel,send_sink,send_text,send_fit}.rs - Send to sessions; user sends skip tabs held by a script, the API does not
+- crates/transitus-app/src/panels/{session_tree.rs,session_tree} - session tree: pure model (drag, sibling order, case-insensitive name clash), stores and watcher, menus, quick connect, history, folder state; store changes leave as API events, so the tree ticks while hidden
+- crates/transitus-app/src/panels/{sftp_panel,sftp_launcher}.rs - SFTP drawer over file_browser and its launcher tab
+- crates/transitus-app/src/run_script.rs - --run-script entry
+- crates/transitus-app/src/session_lock - ExternalSources reads off the UI thread with the vault released; test fixtures
+- crates/transitus-app/src/session_lock.rs - vault lifecycle: unlock hub, deferred connects, shared vault slot, external sources, held.rs guard honoring lock requests
+- crates/transitus-app/src/source_rules - source-scan tests: style, string, tooltip, button and layering rules (the UI layer names no feature); add a new GUI crate to GuiSources
+- crates/transitus-app/src/test_support.rs - PortableDir fixture for tests needing AppPaths
+- crates/transitus-app/src/updates - app side of self-update: service events, status pill, window, proxy credential, CLI check, e2e hooks
+- crates/transitus-app/src/workspace - tabs and tiles: host API, tiling, tab strip and menu, drag, detach, saved layout; impl blocks split by responsibility
+- crates/transitus-app/src/{child_window,window_state}.rs - dialog window kinds and remembered geometry (kept only when fully on one monitor); single owner of window-state.toml
+- crates/transitus-app/src/{chrome_keys,keymap}.rs - window chrome chord subscription; generated shortcut list with a drift test; chords act only on what status_bar::offered_actions lists
+- crates/transitus-app/src/{failure_detail,session_details_window,session_warnings}.rs - per-tab failure, details and warnings windows
+- crates/transitus-app/src/{gpu_relaunch,render_health,watchdog,update_timing}.rs - renderer health, relaunch after GPU loss or UI stall (never twice within 2 min), slow update log; relaunch flags must be listed in transitus-update without_internal_flags; App::update beats the watchdog and skips Settings syncs on pointer moves
+- crates/transitus-app/src/{hub,sync,local_time}.rs - one event channel per integration, shared Slot<T>; use LocalTime for any local time display
+- crates/transitus-app/src/{opener.rs,opener} - open links, files and folders without a shell; ProjectLink is the single source of project URLs
+- crates/transitus-app/src/{settings_screen.rs,settings_screen} - Settings window: rows, sections (settings_sections!), search, proxy form, requests handed to panels
+- crates/transitus-app/src/{snap_layouts.rs,title_bar.rs} - custom title bar and Windows 11 Snap Layouts; app-name click starts an update check after a delay
+- crates/transitus-app/src/{window_modes.rs,window_modes,windows.rs} - multi-window registry and roles, focus hand-back, tab drag-out, saved secondary windows, exit confirmation; window focus is pushed to every display, shown or not; update close_all stays unprompted
+- crates/transitus-app/tests - console subsystem, Windows manifest, run-script, release marker scan

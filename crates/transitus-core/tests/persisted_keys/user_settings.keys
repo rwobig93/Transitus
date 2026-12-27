@@ -6,6 +6,7 @@ close_tab_on_disconnect
 collapse_session_list_on_open
 connect_bar_chord
 connect_confirm_above
+confirm_close_live_sessions
 custom_theme
 editor_collapse_sections
 editor_expand_on_search

@@ -530,9 +530,10 @@ fn every_user_close_of_a_held_tab_closes_nothing_and_asks_once() {
         let asked = request(&tabs, pane);
         assert_eq!(
             workspace.take_events(),
-            [Event::CloseHeldRequested {
+            [Event::CloseConfirmRequested {
                 request: asked.clone(),
                 held: vec![(tabs[2], "deploy.lua".to_owned())],
+                live: 0,
             }],
             "{name}: one question and no TabClosed"
         );
@@ -574,12 +575,13 @@ fn a_question_names_every_held_tab_and_the_programmatic_closes_never_ask() {
     let events = workspace.take_events();
     assert_eq!(
         events,
-        [Event::CloseHeldRequested {
+        [Event::CloseConfirmRequested {
             request: CloseRequest::All,
             held: vec![
                 (tabs[0], "deploy.lua".to_owned()),
                 (tabs[2], "deploy.lua".to_owned())
             ],
+            live: 0,
         }]
     );
 
@@ -3217,4 +3219,128 @@ fn the_capture_pill_sets_the_keyboard_of_a_display_instead_of_flipping_it() {
     send(&mut workspace, Message::SetKeyboard(tab, false));
     send(&mut workspace, Message::SetKeyboard(tab, false));
     assert!(!display_holds_keyboard(&mut workspace, tab));
+}
+
+/// Three tabs of which the first `live` are connected and the others have ended.
+fn three_with_live(live: usize) -> (Workspace, Vec<TabId>) {
+    let mut workspace = empty();
+    let tabs: Vec<TabId> = ["a", "b", "c"]
+        .into_iter()
+        .map(|title| open(&mut workspace, title))
+        .collect();
+    let connected = tabs[..live].to_vec();
+    workspace.set_tab_signals(|id| TabSignal {
+        connection: if connected.contains(&id) {
+            ConnState::Live
+        } else {
+            ConnState::Down
+        },
+        prompting: false,
+    });
+    workspace.take_events();
+    (workspace, tabs)
+}
+
+/// The one question the events hold, nothing having closed: what was asked and how many
+/// sessions it names.
+fn asked_live(workspace: &mut Workspace) -> (CloseRequest, usize) {
+    match workspace.take_events().as_slice() {
+        [
+            Event::CloseConfirmRequested {
+                request,
+                held,
+                live,
+            },
+        ] if held.is_empty() => (request.clone(), *live),
+        other => panic!("expected one question, got {other:?}"),
+    }
+}
+
+#[test]
+fn closing_a_tile_with_two_live_tabs_asks_first() {
+    let (mut workspace, _) = three_with_live(2);
+    let pane = workspace.focused_pane();
+
+    send(&mut workspace, Message::CloseTile(pane));
+
+    assert_eq!(workspace.tabs().count(), 3);
+    assert_eq!(asked_live(&mut workspace), (CloseRequest::Tile(pane), 2));
+}
+
+#[test]
+fn restoring_over_two_live_tabs_asks_first() {
+    let (mut workspace, tabs) = three_with_live(2);
+    let layout = workspace.snapshot();
+    workspace.offer_restore(layout);
+
+    send(&mut workspace, Message::RestoreAccepted);
+
+    assert_eq!(asked_live(&mut workspace), (CloseRequest::Restore, 2));
+    assert!(
+        workspace.has_restore_offer(),
+        "the offer stays until answered"
+    );
+    assert!(workspace.contains_tab(tabs[0]));
+
+    workspace.perform_close(CloseRequest::Restore);
+    assert!(!workspace.has_restore_offer());
+    assert!(!workspace.contains_tab(tabs[0]), "the layout replaced it");
+}
+
+#[test]
+fn bulk_close_and_close_all_ask_for_two_live_tabs() {
+    let (mut workspace, tabs) = three_with_live(2);
+    send(
+        &mut workspace,
+        Message::TabAction(tabs[2], TabAction::CloseLeft),
+    );
+    assert_eq!(
+        asked_live(&mut workspace),
+        (CloseRequest::Tabs(vec![tabs[0], tabs[1]]), 2)
+    );
+
+    send(&mut workspace, Message::CloseAll);
+    assert_eq!(asked_live(&mut workspace), (CloseRequest::All, 2));
+    assert_eq!(workspace.tabs().count(), 3);
+}
+
+#[test]
+fn one_live_tab_or_only_ended_tabs_close_at_once() {
+    for live in [0, 1] {
+        let (mut workspace, _) = three_with_live(live);
+
+        send(&mut workspace, Message::CloseAll);
+
+        assert_eq!(workspace.tabs().count(), 0, "{live}");
+        assert_eq!(closed(&workspace.take_events()), 3, "{live}");
+    }
+}
+
+#[test]
+fn closing_a_single_live_tab_never_asks() {
+    let (mut workspace, tabs) = three_with_live(3);
+
+    send(&mut workspace, Message::CloseTab(tabs[0]));
+
+    assert!(!workspace.contains_tab(tabs[0]));
+    assert_eq!(closed(&workspace.take_events()), 1);
+}
+
+#[test]
+fn with_the_setting_off_live_tabs_close_at_once_and_held_tabs_still_ask() {
+    let (mut workspace, _) = three_with_live(3);
+    workspace.set_confirm_live_close(false);
+    send(&mut workspace, Message::CloseAll);
+    assert_eq!(workspace.tabs().count(), 0);
+
+    let (mut workspace, tabs) = three_with_live(3);
+    workspace.set_confirm_live_close(false);
+    workspace.set_tab_holds(|id| (id == tabs[0]).then(|| script_hold(Duration::ZERO)));
+    workspace.take_events();
+    send(&mut workspace, Message::CloseAll);
+    assert_eq!(workspace.tabs().count(), 3);
+    assert!(matches!(
+        workspace.take_events().as_slice(),
+        [Event::CloseConfirmRequested { live: 0, .. }]
+    ));
 }

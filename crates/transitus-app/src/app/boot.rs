@@ -281,6 +281,7 @@ impl App {
             )
             .map(Message::Automation);
         self.sync_local_api();
+        self.sync_local_shells();
         for event in self.trigger_events.start(self.session_lock.state()) {
             self.automation.trigger_event(event);
         }
@@ -592,11 +593,16 @@ impl App {
             );
             return Task::none();
         }
-        // Closing tabs a script run holds waits for the answer; a newer question replaces an
-        // older one.
-        if let workspace::Event::CloseHeldRequested { request, held } = event {
-            self.pending_close = Some(PendingClose::new(window, request, held));
-            return popup::focus(close_held::SCOPE);
+        // Closing held tabs or several live sessions waits for the answer; a newer question
+        // replaces an older one.
+        if let workspace::Event::CloseConfirmRequested {
+            request,
+            held,
+            live,
+        } = event
+        {
+            self.pending_close = Some(PendingClose::new(window, request, held, live));
+            return popup::focus(close_confirm::SCOPE);
         }
         // Enter in a disconnected terminal reconnects it like the menu's Reconnect.
         if let workspace::Event::ReconnectRequested { tab } = &event {

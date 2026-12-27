@@ -482,7 +482,7 @@ impl RdpSessions {
             | workspace::Event::FailureDetail { .. }
             | workspace::Event::OpenSettings(_)
             | workspace::Event::CancelHold { .. }
-            | workspace::Event::CloseHeldRequested { .. } => Effects::none(),
+            | workspace::Event::CloseConfirmRequested { .. } => Effects::none(),
         }
     }
 

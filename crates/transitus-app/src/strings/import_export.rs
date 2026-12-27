@@ -117,6 +117,7 @@ pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
         SettingKey::VaultIdleLock => "Vault idle lock",
         SettingKey::LockOnScreenLock => "Lock the vault on screen lock and sleep",
         SettingKey::CloseTabOnDisconnect => "Close tab on disconnect",
+        SettingKey::ConfirmCloseLiveSessions => "Ask before closing live sessions",
         SettingKey::CollapseSessionListOnOpen => "Collapse session list on open",
         SettingKey::EditorCollapseSections => "Collapse editor sections",
         SettingKey::EditorExpandOnSearch => "Expand sections that match a search",

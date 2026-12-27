@@ -36,6 +36,9 @@ use super::tab_fit::FitRow;
 /// tab strip stops this far short of the title bar's end while the button is drawn.
 pub const CLOSE_WIDTH: f32 = 26.0;
 
+/// The width and height of the close buttons of a tab and of a tile.
+pub const CLOSE_TARGET: f32 = 24.0;
+
 /// Space between two tabs.
 const TAB_SPACING: f32 = 2.0;
 

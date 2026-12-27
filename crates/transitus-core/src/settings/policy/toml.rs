@@ -110,6 +110,7 @@ pub(super) const KNOWN_TOML_KEYS: &[&str] = &[
     "terminal_scrollback_max_lines",
     "connect_confirm_above",
     "close_tab_on_disconnect",
+    "confirm_close_live_sessions",
     "collapse_session_list_on_open",
     "editor_collapse_sections",
     "editor_expand_on_search",
@@ -462,6 +463,12 @@ fn build_admin_policy_from_toml(
 
     let close_tab_on_disconnect =
         toml_field::<bool>(&mut table, &mut issues, source, "close_tab_on_disconnect");
+    let confirm_close_live_sessions = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "confirm_close_live_sessions",
+    );
     let collapse_session_list_on_open = toml_field::<bool>(
         &mut table,
         &mut issues,
@@ -571,6 +578,7 @@ fn build_admin_policy_from_toml(
             terminal_scrollback_max_lines,
             connect_confirm_above,
             close_tab_on_disconnect,
+            confirm_close_live_sessions,
             collapse_session_list_on_open,
             editor_collapse_sections,
             editor_expand_on_search,

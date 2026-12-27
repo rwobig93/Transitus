@@ -191,6 +191,15 @@ If you disable this setting, strict mode is off and locked off, and terminals ke
 
 If you do not configure this setting, strict mode is off and the user's OSC 52 choice applies.</string>
 
+      <string id="ConfirmCloseLiveSessions">Ask before closing live sessions</string>
+      <string id="ConfirmCloseLiveSessions_Help">Controls whether Transitus asks before one action disconnects two or more sessions.
+
+If you enable this setting, closing a tile, several tabs or an extra window, or restoring a layout over open tabs, asks first when two or more sessions are live, and users cannot change it. The Settings window shows the row as locked.
+
+If you disable this setting, those actions close at once and users cannot change it.
+
+If you do not configure this setting, users choose in Settings, and the default is to ask.</string>
+
       <string id="CloseTabOnDisconnect">Close session tabs on disconnect</string>
       <string id="CloseTabOnDisconnect_Help">Controls whether a session tab closes by itself once its session was connected and then ended, lost its connection or was disconnected by the user.
 

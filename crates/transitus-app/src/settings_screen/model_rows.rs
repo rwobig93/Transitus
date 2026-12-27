@@ -20,6 +20,7 @@ impl SettingsModel {
             RowId::LocalApi => self.locked.local_api_enabled,
             RowId::ConnectConfirm => self.locked.connect_confirm_above,
             RowId::CloseTabOnDisconnect => self.locked.close_tab_on_disconnect,
+            RowId::ConfirmCloseLiveSessions => self.locked.confirm_close_live_sessions,
             RowId::ClearScrollbackOnReconnect => self.locked.clear_scrollback_on_reconnect,
             RowId::CollapseSessionListOnOpen => self.locked.collapse_session_list_on_open,
             RowId::EditorCollapseSections => self.locked.editor_collapse_sections,
@@ -626,6 +627,11 @@ impl SettingsModel {
                 RowId::CloseTabOnDisconnect,
                 strings::LABEL_CLOSE_TAB_ON_DISCONNECT,
                 self.effective.close_tab_on_disconnect,
+            ),
+            switch_row(
+                RowId::ConfirmCloseLiveSessions,
+                strings::LABEL_CONFIRM_CLOSE_LIVE_SESSIONS,
+                self.effective.confirm_close_live_sessions,
             ),
             switch_row(
                 RowId::ClearScrollbackOnReconnect,

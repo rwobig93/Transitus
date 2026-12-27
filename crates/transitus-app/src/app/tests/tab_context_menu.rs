@@ -843,9 +843,9 @@ fn release_tab(app: &App, tab: TabId) {
 }
 
 /// Whether `window` draws the question before a held tab closes.
-fn shows_close_held(app: &App, window: window::Id) -> bool {
+fn shows_close_confirm(app: &App, window: window::Id) -> bool {
     let mut ui = crate::dialogs::keys::harness::Ui::new(app.view(window));
-    ui.focus(popup::focus_id(close_held::SCOPE));
+    ui.focus(popup::focus_id(close_confirm::SCOPE));
     ui.focused().is_some()
 }
 
@@ -862,18 +862,18 @@ fn closing_a_held_tab_asks_first_and_the_answer_decides() {
 
     assert!(app.find_tab(tab).is_some(), "nothing closed yet");
     assert!(app.pending_close.is_some() && app.modal_open() && app.modal_in(main));
-    assert!(shows_close_held(&app, main));
+    assert!(shows_close_confirm(&app, main));
     let shown = crate::credential_origin::probe::texts(app.view(main));
     assert!(shown.contains(&strings::close_held_confirm(&["wait.lua".to_owned()])));
     assert!(shown.contains(&strings::CLOSE_HELD_ACCEPT.to_owned()));
 
-    let _ = app.update(Message::CloseHeld(close_held::Answer::Declined));
+    let _ = app.update(Message::CloseConfirm(close_confirm::Answer::Declined));
     assert!(app.find_tab(tab).is_some() && app.pending_close.is_none());
-    assert!(!app.modal_open() && !shows_close_held(&app, main));
+    assert!(!app.modal_open() && !shows_close_confirm(&app, main));
     assert!(app.tab_held(tab), "the run is untouched");
 
     click_close(&mut app, main, tab);
-    let _ = app.update(Message::CloseHeld(close_held::Answer::Confirmed));
+    let _ = app.update(Message::CloseConfirm(close_confirm::Answer::Confirmed));
     assert!(app.find_tab(tab).is_none(), "closed once confirmed");
     assert!(
         !app.tab_held(tab),
@@ -904,7 +904,8 @@ fn a_newer_question_replaces_an_older_one_and_an_ended_run_drops_it() {
         Some(PendingClose::new(
             main,
             workspace::CloseRequest::Tab(second),
-            vec![(second, "wait.lua".to_owned())]
+            vec![(second, "wait.lua".to_owned())],
+            0
         ))
     );
 
@@ -912,6 +913,51 @@ fn a_newer_question_replaces_an_older_one_and_an_ended_run_drops_it() {
     let _ = app.refresh_tab_status();
     assert!(app.pending_close.is_none(), "the run ended: nothing to ask");
     assert!(app.find_tab(first).is_some() && app.find_tab(second).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_close_question_follows_the_scripts_and_sessions_while_it_is_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_links(&dir);
+    let main = app.windows.main_window();
+    let mut tabs = Vec::new();
+    for port in [23, 24, 25] {
+        let tab = quick_telnet(&mut app, port);
+        connected(&mut app, tab).await;
+        tabs.push(tab);
+    }
+    hold_tab(&app, tabs[0]);
+    let _ = app.refresh_tab_status();
+    let pane = app
+        .windows
+        .workspace_mut(main)
+        .expect("main")
+        .focused_pane();
+    let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+        main,
+        workspace::Message::CloseTile(pane),
+    )));
+    let asked = app.pending_close.clone().expect("a question");
+    let text = |app: &App| {
+        let pending = app.pending_close.as_ref().expect("a question");
+        crate::credential_origin::probe::texts(pending.popup().map(Message::CloseConfirm).view())
+            .join("\n")
+    };
+    assert!(text(&app).contains("3 sessions"), "{}", text(&app));
+
+    app.sessions.disconnect(tabs[2]);
+    let _ = app.refresh_tab_status();
+    assert!(text(&app).contains("2 sessions"), "{}", text(&app));
+
+    release_tab(&app, tabs[0]);
+    let _ = app.refresh_tab_status();
+    assert_ne!(app.pending_close, Some(asked));
+    assert!(
+        text(&app).contains(strings::CLOSE_LIVE_ACCEPT),
+        "{}",
+        text(&app)
+    );
+    assert!(!text(&app).contains("wait.lua"), "{}", text(&app));
 }
 
 /// A detached window holding one placeholder tab, and that tab.
@@ -946,15 +992,15 @@ fn closing_a_detached_window_over_a_held_tab_asks_and_cancels_nothing_until_answ
     os_close(&mut app, window);
 
     assert!(app.pending_close.is_some() && app.modal_in(window));
-    assert!(shows_close_held(&app, window));
+    assert!(shows_close_confirm(&app, window));
     assert!(app.find_tab(tab).is_some() && app.tab_held(tab));
     assert!(!closing(&app, window));
 
-    let _ = app.update(Message::CloseHeld(close_held::Answer::Declined));
+    let _ = app.update(Message::CloseConfirm(close_confirm::Answer::Declined));
     assert!(app.find_tab(tab).is_some() && app.tab_held(tab) && !closing(&app, window));
 
     os_close(&mut app, window);
-    let _ = app.update(Message::CloseHeld(close_held::Answer::Confirmed));
+    let _ = app.update(Message::CloseConfirm(close_confirm::Answer::Confirmed));
     assert!(app.find_tab(tab).is_none());
     assert!(!app.tab_held(tab), "its run was cancelled");
     assert!(closing(&app, window), "the emptied window goes");
@@ -989,8 +1035,8 @@ async fn the_question_shows_only_in_the_window_of_the_held_tab() {
     click_close(&mut app, window, tab);
 
     assert!(app.modal_open());
-    assert!(shows_close_held(&app, window));
-    assert!(!shows_close_held(&app, main), "not over the main window");
+    assert!(shows_close_confirm(&app, window));
+    assert!(!shows_close_confirm(&app, main), "not over the main window");
     assert!(app.find_tab(tab).is_some() && app.sessions.is_connected(tab));
 }
 
@@ -1489,4 +1535,37 @@ async fn closing_the_tab_before_the_editor_saves_still_saves_the_session() {
 
     assert!(app.find_tab(quick).is_none());
     assert_eq!(saved_session_ids(&dir).len(), 1);
+}
+
+#[test]
+fn closing_an_extra_window_with_live_tabs_asks_and_then_closes_the_window() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_in(&dir, LockedFields::default());
+    let (window, first) = detached_tab(&mut app);
+    let workspace = app.windows.workspace_mut(window).expect("its workspace");
+    let second = workspace.open_content(
+        "second",
+        None,
+        workspace::Content::Placeholder { kind: "x".into() },
+    );
+    workspace.set_tab_signals(|_| workspace::TabSignal {
+        connection: workspace::ConnState::Live,
+        prompting: false,
+    });
+
+    // Routed without the pass after a message, which reads the tab states from the real
+    // sessions these placeholders do not have.
+    let _ = app.route(Message::SessionProperties(
+        window,
+        session_editor::Message::CloseRequested,
+    ));
+
+    assert!(app.pending_close.is_some() && app.modal_in(window));
+    assert!(app.find_tab(first).is_some() && app.find_tab(second).is_some());
+    assert!(!closing(&app, window));
+
+    let _ = app.route(Message::CloseConfirm(close_confirm::Answer::Confirmed));
+
+    assert!(app.find_tab(first).is_none() && app.find_tab(second).is_none());
+    assert!(closing(&app, window));
 }

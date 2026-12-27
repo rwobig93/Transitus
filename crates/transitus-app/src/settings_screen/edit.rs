@@ -35,6 +35,7 @@ pub(super) enum Edit {
     EditorCollapseSections(bool),
     EditorExpandOnSearch(bool),
     CloseTabOnDisconnect(bool),
+    ConfirmCloseLiveSessions(bool),
     ClearScrollbackOnReconnect(bool),
     HistoryMax(u16),
     HistoryClearOnExit(bool),
@@ -88,6 +89,7 @@ impl Edit {
             Edit::EditorCollapseSections(_) => RowId::EditorCollapseSections,
             Edit::EditorExpandOnSearch(_) => RowId::EditorExpandOnSearch,
             Edit::CloseTabOnDisconnect(_) => RowId::CloseTabOnDisconnect,
+            Edit::ConfirmCloseLiveSessions(_) => RowId::ConfirmCloseLiveSessions,
             Edit::ClearScrollbackOnReconnect(_) => RowId::ClearScrollbackOnReconnect,
             Edit::HistoryMax(_) => RowId::HistoryMax,
             Edit::HistoryClearOnExit(_) => RowId::HistoryClearOnExit,
@@ -152,6 +154,9 @@ impl Edit {
             }
             RowId::CloseTabOnDisconnect => {
                 Edit::CloseTabOnDisconnect(default.close_tab_on_disconnect)
+            }
+            RowId::ConfirmCloseLiveSessions => {
+                Edit::ConfirmCloseLiveSessions(default.confirm_close_live_sessions)
             }
             RowId::ClearScrollbackOnReconnect => {
                 Edit::ClearScrollbackOnReconnect(default.clear_scrollback_on_reconnect)
@@ -280,6 +285,7 @@ impl Edit {
             Edit::EditorCollapseSections(on) => user.editor_collapse_sections = *on,
             Edit::EditorExpandOnSearch(on) => user.editor_expand_on_search = *on,
             Edit::CloseTabOnDisconnect(on) => user.close_tab_on_disconnect = *on,
+            Edit::ConfirmCloseLiveSessions(on) => user.confirm_close_live_sessions = *on,
             Edit::ClearScrollbackOnReconnect(on) => user.clear_scrollback_on_reconnect = *on,
             Edit::HistoryMax(sessions) => user.history_max = *sessions,
             Edit::HistoryClearOnExit(on) => user.history_clear_on_exit = *on,

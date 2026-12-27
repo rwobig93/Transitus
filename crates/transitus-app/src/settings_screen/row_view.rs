@@ -326,6 +326,12 @@ impl SettingsModel {
                     .on_toggle(Message::CloseTabOnDisconnectToggled)
                     .into()
             }
+            (RowId::ConfirmCloseLiveSessions, true) => {
+                key_check(self.effective.confirm_close_live_sessions)
+                    .label(strings::CONFIRM_CLOSE_LIVE_SESSIONS_ENABLE)
+                    .on_toggle(Message::ConfirmCloseLiveSessionsToggled)
+                    .into()
+            }
             (RowId::ClearScrollbackOnReconnect, true) => {
                 key_check(self.effective.clear_scrollback_on_reconnect)
                     .label(strings::CLEAR_SCROLLBACK_ON_RECONNECT_ENABLE)

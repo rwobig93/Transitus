@@ -305,6 +305,10 @@ pub struct AdminPolicy {
     /// leaves it to the user.
     pub close_tab_on_disconnect: Option<bool>,
 
+    /// Whether one action that would disconnect two or more sessions asks first. Absent
+    /// leaves it to the user.
+    pub confirm_close_live_sessions: Option<bool>,
+
     /// Whether opening a session from the session list slides an unpinned list away. Absent
     /// leaves it to the user.
     pub collapse_session_list_on_open: Option<bool>,
@@ -504,6 +508,10 @@ fn merge_admin_policy(
         close_tab_on_disconnect: merge_field(
             base.close_tab_on_disconnect,
             overlay.close_tab_on_disconnect,
+        ),
+        confirm_close_live_sessions: merge_field(
+            base.confirm_close_live_sessions,
+            overlay.confirm_close_live_sessions,
         ),
         collapse_session_list_on_open: merge_field(
             base.collapse_session_list_on_open,

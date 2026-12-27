@@ -18,7 +18,7 @@ use super::Message;
 use super::content::{Tab, TabId};
 use super::tab_index::TabNumber;
 use super::tab_menu::TabMenu;
-use super::tab_scroll::{CLOSE_WIDTH, TabScroll, inset};
+use super::tab_scroll::{CLOSE_TARGET, CLOSE_WIDTH, TabScroll, inset};
 use crate::strings;
 use crate::style;
 use crate::theme::{Derived, TabStatus, secondary_text};
@@ -442,7 +442,9 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             Some(Message::CloseTab(tab.id())),
         )
         .size(12.0)
-        .padding([0.0, 4.0]);
+        .width(CLOSE_TARGET)
+        .height(CLOSE_TARGET)
+        .padding(0.0);
         let status = tab.status();
         let mut face = Row::new()
             .spacing(6)
@@ -474,7 +476,7 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
             .push(stripe)
             .push(
                 container(face.push(close))
-                    .padding([3, 8])
+                    .padding([0, 8])
                     .width(Length::Fill),
             )
             .width(Length::Fill)
@@ -1421,7 +1423,7 @@ mod tests {
     const BAR_SIZE: Size<u32> = Size::new(300, 40);
     const BAR_FILL_Y: u32 = 4;
     // The x of a pixel inside each of the three tabs, after the new tab button.
-    const BAR_FIRST_X: u32 = 60;
+    const BAR_FIRST_X: u32 = 45;
     const BAR_SECOND_X: u32 = 110;
     const BAR_THIRD_X: u32 = 160;
 

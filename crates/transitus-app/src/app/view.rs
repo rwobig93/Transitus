@@ -204,7 +204,7 @@ impl App {
     fn main_window_view(&self, window: window::Id, theme: TerminalTheme) -> Element<'_, Message> {
         let main = self.main_view(theme);
         let main = self.paste_review_overlay(window, main);
-        let main = self.close_held_overlay(window, main);
+        let main = self.close_confirm_overlay(window, main);
         let main = self.prompt_overlays(window, main);
         let main = self.one_time_overlay(window, main);
         let main = self.session_lock.overlay_main(main, Message::VaultSetup);
@@ -238,7 +238,7 @@ impl App {
         .extend(status)
         .height(Length::Fill);
         let content = self.paste_review_overlay(window, content.into());
-        let content = self.close_held_overlay(window, content);
+        let content = self.close_confirm_overlay(window, content);
         let content = self.prompt_overlays(window, content);
         let content = self.one_time_overlay(window, content);
         self.unlock_overlay(window, content)
@@ -451,7 +451,7 @@ impl App {
 
     /// The question before closing tabs a script run holds over `base`, in the window that
     /// raised it only.
-    fn close_held_overlay<'a>(
+    fn close_confirm_overlay<'a>(
         &'a self,
         window: window::Id,
         base: Element<'a, Message>,
@@ -459,9 +459,9 @@ impl App {
         match self
             .pending_close
             .as_ref()
-            .filter(|_| self.close_held_in(window))
+            .filter(|_| self.close_confirm_in(window))
         {
-            Some(pending) => popup::over(base, pending.popup().map(Message::CloseHeld)),
+            Some(pending) => popup::over(base, pending.popup().map(Message::CloseConfirm)),
             None => base,
         }
     }

@@ -25,7 +25,7 @@ use iced::{Alignment, Border, Color, Element, Length, Size, Theme, border};
 use super::Message;
 use super::content::{Tab, TabId};
 use super::tab_menu::TabMenu;
-use super::tab_scroll::CLOSE_WIDTH;
+use super::tab_scroll::{CLOSE_TARGET, CLOSE_WIDTH};
 use super::tabs::{BarContext, DropTarget, DropZone, TabDrag, Tile, tab_bar};
 use crate::theme::Derived;
 use crate::widgets::connect_bar::{ConnectBar, Placement};
@@ -520,25 +520,20 @@ fn zone_highlight<'a>(zone: DropZone, size: Size) -> Element<'a, Message> {
 /// while there is more than one tile. Split and maximize are reached by their chords and a tab
 /// dropped on a tile edge.
 fn controls<'a>(pane: Pane) -> Element<'a, Message> {
-    container(icon_button(
-        strings::TILE_CLOSE_GLYPH,
-        strings::TILE_CLOSE_HINT,
-        Some(Message::CloseTile(pane)),
-    ))
+    container(
+        named_icon_button(
+            strings::TILE_CLOSE_GLYPH,
+            strings::TILE_CLOSE_HINT,
+            Some(Message::CloseTile(pane)),
+        )
+        .size(13.0)
+        .width(CLOSE_TARGET)
+        .height(CLOSE_TARGET)
+        .padding(0.0),
+    )
     .width(CLOSE_WIDTH)
     .align_x(Horizontal::Right)
     .into()
-}
-
-fn icon_button<'a>(
-    glyph: &'static str,
-    hint: &'static str,
-    on_press: Option<Message>,
-) -> Element<'a, Message> {
-    named_icon_button(glyph, hint, on_press)
-        .size(13.0)
-        .padding([2.0, 6.0])
-        .into()
 }
 
 fn title_bar_style(theme: &Theme, focused: bool) -> container::Style {
@@ -1212,6 +1207,50 @@ mod tests {
             .fold(f32::MAX, f32::min);
         assert_eq!(start, leftmost, "nothing is left of the new tab button");
         assert!(end - start > 24.0, "wider than before: {} px", end - start);
+    }
+
+    /// The size of every focus stop of a view.
+    #[derive(Default)]
+    struct Targets(Vec<iced::Size>);
+
+    impl iced::advanced::widget::Operation for Targets {
+        fn focusable(
+            &mut self,
+            _: Option<&iced::advanced::widget::Id>,
+            bounds: iced::Rectangle,
+            _: &mut dyn iced::advanced::widget::operation::Focusable,
+        ) {
+            self.0.push(bounds.size());
+        }
+
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+        ) {
+            operate(self);
+        }
+    }
+
+    fn targets(view: Element<'_, Message>) -> Vec<iced::Size> {
+        let mut found = Targets::default();
+        crate::dialogs::keys::harness::Ui::new(view).operate(&mut found);
+        found.0
+    }
+
+    #[test]
+    fn tab_and_tile_close_targets_are_at_least_24_px() {
+        let tracker = LiveTracker::default();
+        let tiling = tiles_with(&tracker, 2, &["a"]);
+        let pane = Tiling::new().focus();
+
+        let tile = targets(controls(pane));
+        let bars = targets(view(&tiling, &plain_ctx()));
+
+        assert_eq!(tile.len(), 1);
+        assert!(!bars.is_empty());
+        for size in tile.iter().chain(&bars) {
+            assert!(size.width >= 24.0 && size.height >= 24.0, "{size:?}");
+        }
     }
 
     #[test]

@@ -95,6 +95,7 @@ pub enum SettingKey {
     VaultIdleLock,
     LockOnScreenLock,
     CloseTabOnDisconnect,
+    ConfirmCloseLiveSessions,
     CollapseSessionListOnOpen,
     EditorCollapseSections,
     EditorExpandOnSearch,
@@ -151,6 +152,9 @@ pub struct PortableSettings {
     /// An export written before this setting existed imports it as off, the app's default.
     #[serde(default = "close_tab_on_disconnect_default")]
     pub close_tab_on_disconnect: bool,
+    /// An export written before this setting existed imports it as on, the app's default.
+    #[serde(default = "confirm_close_live_sessions_default")]
+    pub confirm_close_live_sessions: bool,
     /// An export written before this setting existed imports it as on, the app's default.
     #[serde(default = "collapse_session_list_on_open_default")]
     pub collapse_session_list_on_open: bool,
@@ -246,6 +250,9 @@ setting_keys! {
     CloseTabOnDisconnect, "close_tab_on_disconnect", close_tab_on_disconnect,
         |l: &LockedFields| l.close_tab_on_disconnect,
         |s: &PortableSettings| show_bool(s.close_tab_on_disconnect);
+    ConfirmCloseLiveSessions, "confirm_close_live_sessions", confirm_close_live_sessions,
+        |l: &LockedFields| l.confirm_close_live_sessions,
+        |s: &PortableSettings| show_bool(s.confirm_close_live_sessions);
     CollapseSessionListOnOpen, "collapse_session_list_on_open", collapse_session_list_on_open,
         |l: &LockedFields| l.collapse_session_list_on_open,
         |s: &PortableSettings| show_bool(s.collapse_session_list_on_open);
@@ -302,6 +309,10 @@ fn connect_confirm_above_default() -> u32 {
 
 fn lock_on_screen_lock_default() -> bool {
     UserSettings::default().lock_vault_on_screen_lock
+}
+
+fn confirm_close_live_sessions_default() -> bool {
+    UserSettings::default().confirm_close_live_sessions
 }
 
 fn close_tab_on_disconnect_default() -> bool {
@@ -384,7 +395,7 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 22] = [
+    pub const INCLUDED: [&'static str; 23] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
@@ -394,6 +405,7 @@ impl PortableSettings {
         "vault_idle_lock_minutes",
         "lock_vault_on_screen_lock",
         "close_tab_on_disconnect",
+        "confirm_close_live_sessions",
         "collapse_session_list_on_open",
         "editor_collapse_sections",
         "editor_expand_on_search",
@@ -457,6 +469,7 @@ impl PortableSettings {
             vault_idle_lock_minutes: user.vault_idle_lock_minutes,
             lock_vault_on_screen_lock: user.lock_vault_on_screen_lock,
             close_tab_on_disconnect: user.close_tab_on_disconnect,
+            confirm_close_live_sessions: user.confirm_close_live_sessions,
             collapse_session_list_on_open: user.collapse_session_list_on_open,
             editor_collapse_sections: user.editor_collapse_sections,
             editor_expand_on_search: user.editor_expand_on_search,
@@ -541,6 +554,7 @@ impl PortableSettings {
         user.vault_idle_lock_minutes = portable.vault_idle_lock_minutes;
         user.lock_vault_on_screen_lock = portable.lock_vault_on_screen_lock;
         user.close_tab_on_disconnect = portable.close_tab_on_disconnect;
+        user.confirm_close_live_sessions = portable.confirm_close_live_sessions;
         user.collapse_session_list_on_open = portable.collapse_session_list_on_open;
         user.editor_collapse_sections = portable.editor_collapse_sections;
         user.editor_expand_on_search = portable.editor_expand_on_search;

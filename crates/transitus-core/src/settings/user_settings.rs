@@ -78,6 +78,11 @@ pub struct UserSettings {
     /// and locks it. A file written before this setting existed loads as off.
     #[serde(default = "default_close_tab_on_disconnect")]
     pub close_tab_on_disconnect: bool,
+    /// Whether one action that would disconnect two or more sessions asks first. On by
+    /// default; an admin policy value wins and locks it. A file written before this setting
+    /// existed loads as on.
+    #[serde(default = "default_confirm_close_live_sessions")]
+    pub confirm_close_live_sessions: bool,
     /// Whether opening a session from the session list slides an unpinned list away. On by
     /// default; an admin policy value wins and locks it. A file written before this setting
     /// existed loads as on.
@@ -266,6 +271,11 @@ fn default_close_tab_on_disconnect() -> bool {
     false
 }
 
+/// The serde default of [`UserSettings::confirm_close_live_sessions`].
+fn default_confirm_close_live_sessions() -> bool {
+    true
+}
+
 /// The serde default of [`UserSettings::collapse_session_list_on_open`].
 fn default_collapse_session_list_on_open() -> bool {
     true
@@ -357,6 +367,7 @@ impl Default for UserSettings {
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
             lock_vault_on_screen_lock: default_lock_vault_on_screen_lock(),
             close_tab_on_disconnect: default_close_tab_on_disconnect(),
+            confirm_close_live_sessions: default_confirm_close_live_sessions(),
             collapse_session_list_on_open: default_collapse_session_list_on_open(),
             editor_collapse_sections: default_editor_collapse_sections(),
             editor_expand_on_search: default_editor_expand_on_search(),
@@ -1764,6 +1775,7 @@ mod tests {
             vault_idle_lock_minutes: None,
             lock_vault_on_screen_lock: true,
             close_tab_on_disconnect: true,
+            confirm_close_live_sessions: false,
             collapse_session_list_on_open: false,
             editor_collapse_sections: false,
             editor_expand_on_search: false,
@@ -1854,6 +1866,7 @@ mod tests {
             vault_idle_lock_minutes: Some(60),
             lock_vault_on_screen_lock: true,
             close_tab_on_disconnect: true,
+            confirm_close_live_sessions: false,
             collapse_session_list_on_open: false,
             editor_collapse_sections: false,
             editor_expand_on_search: false,

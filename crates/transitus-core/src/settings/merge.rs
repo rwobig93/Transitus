@@ -190,6 +190,9 @@ pub struct EffectiveSettings {
     /// Session tabs close once their session was connected and then disconnected: the policy
     /// value when set (it wins either way), else the user's switch.
     pub close_tab_on_disconnect: bool,
+    /// One action that would disconnect two or more sessions asks first: the policy value
+    /// when set (it wins either way), else the user's switch.
+    pub confirm_close_live_sessions: bool,
     /// Opening a session from the session list slides an unpinned list away: the policy value
     /// when set (it wins either way), else the user's switch.
     pub collapse_session_list_on_open: bool,
@@ -335,6 +338,8 @@ pub struct LockedFields {
     pub connect_confirm_above: bool,
     /// The admin policy manages `close_tab_on_disconnect`.
     pub close_tab_on_disconnect: bool,
+    /// The admin policy manages `confirm_close_live_sessions`.
+    pub confirm_close_live_sessions: bool,
     /// The admin policy manages `collapse_session_list_on_open`.
     pub collapse_session_list_on_open: bool,
     /// The admin policy manages `editor_collapse_sections`.
@@ -422,6 +427,11 @@ pub fn resolve_settings(
         policy.close_tab_on_disconnect.as_ref(),
         user.map(|u| &u.close_tab_on_disconnect),
         &default.close_tab_on_disconnect,
+    );
+    let (confirm_close_live_sessions, confirm_close_live_sessions_locked) = resolve_field(
+        policy.confirm_close_live_sessions.as_ref(),
+        user.map(|u| &u.confirm_close_live_sessions),
+        &default.confirm_close_live_sessions,
     );
     let (collapse_session_list_on_open, collapse_session_list_on_open_locked) = resolve_field(
         policy.collapse_session_list_on_open.as_ref(),
@@ -608,6 +618,7 @@ pub fn resolve_settings(
             vault_idle_lock_minutes,
             lock_vault_on_screen_lock,
             close_tab_on_disconnect,
+            confirm_close_live_sessions,
             collapse_session_list_on_open,
             editor_collapse_sections,
             editor_expand_on_search,
@@ -674,6 +685,7 @@ pub fn resolve_settings(
             terminal_scrollback_max_lines: policy.terminal_scrollback_max_lines.is_some(),
             connect_confirm_above: connect_confirm_above_locked,
             close_tab_on_disconnect: close_tab_on_disconnect_locked,
+            confirm_close_live_sessions: confirm_close_live_sessions_locked,
             collapse_session_list_on_open: collapse_session_list_on_open_locked,
             editor_collapse_sections: editor_collapse_sections_locked,
             editor_expand_on_search: editor_expand_on_search_locked,
@@ -709,6 +721,7 @@ mod tests {
             vault_idle_lock_minutes: Some(30),
             lock_vault_on_screen_lock: false,
             close_tab_on_disconnect: false,
+            confirm_close_live_sessions: true,
             collapse_session_list_on_open: true,
             editor_collapse_sections: true,
             editor_expand_on_search: true,

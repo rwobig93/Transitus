@@ -426,6 +426,7 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         vault_idle_lock_minutes: Some(5),
         lock_vault_on_screen_lock: true,
         close_tab_on_disconnect: true,
+        confirm_close_live_sessions: false,
         collapse_session_list_on_open: false,
         editor_collapse_sections: false,
         editor_expand_on_search: false,
@@ -992,6 +993,7 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
         vault_idle_lock_minutes: _,
         lock_vault_on_screen_lock: _,
         close_tab_on_disconnect: _,
+        confirm_close_live_sessions: _,
         collapse_session_list_on_open: _,
         editor_collapse_sections: _,
         editor_expand_on_search: _,
@@ -1089,4 +1091,23 @@ fn a_failed_settings_step_restores_the_assignments_and_removes_the_written_items
     assert_eq!(stored.count::<Session>(), 1);
     assert!(stored.load(&a).is_none());
     assert_eq!(stored.user_settings(), UserSettings::default());
+}
+
+#[test]
+fn an_export_without_the_live_close_switch_imports_it_as_on_and_a_current_one_applies() {
+    let settings = UserSettings {
+        confirm_close_live_sessions: false,
+        ..UserSettings::default()
+    };
+    let mut json = serde_json::to_value(PortableSettings::of(&settings)).expect("json");
+    assert_eq!(json["confirm_close_live_sessions"], false);
+    let current: PortableSettings = serde_json::from_value(json.clone()).expect("current");
+    assert!(!current.confirm_close_live_sessions);
+
+    json.as_object_mut()
+        .expect("object")
+        .remove("confirm_close_live_sessions");
+    let old: PortableSettings = serde_json::from_value(json).expect("older");
+
+    assert!(old.confirm_close_live_sessions);
 }

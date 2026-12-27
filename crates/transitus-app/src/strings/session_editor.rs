@@ -1077,13 +1077,28 @@ pub const EXIT_SCRIPTS_BODY: &str = "Running exit scripts...
 Transitus closes when they finish, after 10 seconds at the latest";
 pub const EXIT_SCRIPTS_SKIP: &str = "Close now";
 
+fn active_sessions(sessions: usize) -> String {
+    match sessions {
+        1 => "1 session is still active".to_owned(),
+        n => format!("{n} sessions are still active"),
+    }
+}
+
+pub const CLOSE_LIVE_TITLE: &str = "Close tabs?";
+pub const CLOSE_LIVE_ACCEPT: &str = "Close tabs";
+
+/// Asks before one action disconnects `sessions` live sessions.
+pub fn close_live_confirm(sessions: usize) -> String {
+    format!(
+        "{}. Closing these tabs disconnects them.",
+        active_sessions(sessions)
+    )
+}
+
 /// Asks before closing the main window ends `sessions` connected or connecting sessions and
 /// loses the changes of `unsaved` editor windows; names the parts that are not zero.
 pub fn exit_confirm(sessions: usize, unsaved: usize) -> String {
-    let active = match sessions {
-        1 => "1 session is still active".to_owned(),
-        n => format!("{n} sessions are still active"),
-    };
+    let active = active_sessions(sessions);
     let editors = match unsaved {
         1 => "1 properties window has unsaved changes".to_owned(),
         n => format!("{n} properties windows have unsaved changes"),

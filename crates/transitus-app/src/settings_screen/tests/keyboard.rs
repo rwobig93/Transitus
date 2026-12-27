@@ -42,7 +42,7 @@ const CONTROLS: [(SettingsSection, usize); 11] = [
     // size field with its Apply button and the clear on exit switch, then the mark
     // downloads switch, then the zoom reset switch and the minimum, maximum and percent
     // fields with their Apply buttons.
-    (SettingsSection::Panels, 24),
+    (SettingsSection::Panels, 25),
     // The Open protocol profiles button, the three host key lists, the PKCS#11 field and its
     // Apply button, then the OSC 52 list.
     (SettingsSection::Protocols, 7),

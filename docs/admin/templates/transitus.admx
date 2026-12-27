@@ -354,6 +354,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="ConfirmCloseLiveSessions" class="Machine" displayName="$(string.ConfirmCloseLiveSessions)" explainText="$(string.ConfirmCloseLiveSessions_Help)" key="Software\Policies\Transitus" valueName="ConfirmCloseLiveSessions">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="CloseTabOnDisconnect" class="Machine" displayName="$(string.CloseTabOnDisconnect)" explainText="$(string.CloseTabOnDisconnect_Help)" key="Software\Policies\Transitus" valueName="CloseTabOnDisconnect">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

@@ -64,6 +64,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | Terminal escape sequence strict mode | `EscapeStrictMode` (DWORD) | `escape_strict_mode` | `0` or `1`, `false` or `true` | off |
 | Maximum terminal scrollback lines | `TerminalScrollbackMaxLines` (DWORD) | `terminal_scrollback_max_lines` | `0` to `100000` | no cap, sessions keep up to `100000` |
 | Connect confirmation threshold | `ConnectConfirmAbove` (DWORD) | `connect_confirm_above` | `0` to `1000` | users choose, default `5` |
+| Ask before closing live sessions | `ConfirmCloseLiveSessions` (DWORD) | `confirm_close_live_sessions` | `0` or `1`, `false` or `true` | users choose, on |
 | Close session tabs on disconnect | `CloseTabOnDisconnect` (DWORD) | `close_tab_on_disconnect` | `0` or `1`, `false` or `true` | users choose, off |
 | Collapse session list on open | `CollapseSessionListOnOpen` (DWORD) | `collapse_session_list_on_open` | `0` or `1`, `false` or `true` | users choose, on |
 | Collapse editor sections | `EditorCollapseSections` (DWORD) | `editor_collapse_sections` | `0` or `1`, `false` or `true` | users choose, on |
@@ -116,6 +117,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Terminal escape sequence strict mode | `1` denies every reply a program in a terminal can ask Transitus for (window title reports, DECRQSS and color queries) and every OSC 52 clipboard action, in every terminal, whatever the user chose. Hyperlinks still ask before opening. `0` locks strict mode off. The Settings window then shows a locked "Strict terminal escapes" row | Yes |
 | Maximum terminal scrollback lines | The most history lines any terminal tab keeps, rejected (never clamped) outside 0 to 100000; `0` keeps no history. A session or protocol profile that asks for more is held to the cap, the editors show the cap and refuse a larger value, and stored values stay on disk. See [terminal-scrollback-policy.md](terminal-scrollback-policy.md) | Yes, new tabs and reconnects, and open tabs when settings are saved |
 | Connect confirmation threshold | The number of sessions a multi-connect may open before it asks first, rejected (never clamped) outside 0 to 1000; `0` never asks. The Settings window shows a locked "Ask before connecting to more than" row. Scripts and the local API are never asked | Yes, at once when settings are saved or the policy reloads |
+| Ask before closing live sessions | `1` asks before one action disconnects two or more sessions, `0` turns the question off. Either value locks the row in Settings | Yes, at once when settings are saved or the policy reloads |
 | Close session tabs on disconnect | `1` closes a session tab of any protocol once its session was connected and then ended, lost its connection or was disconnected by the user. A tab whose connect failed stays open with its reason and Retry, and a tab a running script holds stays open. `0` locks the setting off. The Settings window then shows a locked "Close tab on disconnect" row | Yes, at once when settings are saved or the policy reloads |
 | Collapse session list on open | `1` slides an unpinned session list away when a session opens from it and locks that on. `0` keeps the list open and locks that. A pinned list always stays. The Settings window then shows a locked "Collapse session list on open" row | Yes, at once when settings are saved or the policy reloads |
 | Collapse editor sections | `1` starts editor sections other than General collapsed and locks that on. `0` opens every section expanded and locks that. The Settings window then shows a locked "Collapse editor sections" row | Yes, at once when settings are saved or the policy reloads |
@@ -250,6 +252,7 @@ osc52_policy = "Deny"
 forbid_changed_identity_update = true
 rdp_clipboard = false
 escape_strict_mode = true
+confirm_close_live_sessions = true
 close_tab_on_disconnect = true
 collapse_session_list_on_open = true
 editor_collapse_sections = true

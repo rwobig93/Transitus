@@ -61,6 +61,7 @@ fn the_panels_section_has_a_panels_card_and_a_send_to_sessions_card() {
         RowId::TABS,
         [
             RowId::CloseTabOnDisconnect,
+            RowId::ConfirmCloseLiveSessions,
             RowId::ClearScrollbackOnReconnect
         ]
     );
@@ -1592,4 +1593,29 @@ fn the_app_log_retention_row_defaults_to_14_days_parses_days_and_keeps_all_when_
         model.update(Message::AppLogRetentionEdited("5".to_owned()));
         model.update(Message::AppLogRetentionSubmitted);
     }
+}
+
+#[test]
+fn the_live_close_question_is_on_by_default_toggles_persists_and_is_left_alone_when_locked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut model = SettingsModel::load_with(dir.path(), || (AdminPolicy::default(), Vec::new()));
+    assert!(model.effective().confirm_close_live_sessions);
+
+    model.update(Message::ConfirmCloseLiveSessionsToggled(false));
+
+    assert!(!model.effective().confirm_close_live_sessions);
+    let reloaded = SettingsModel::load_with(dir.path(), || (AdminPolicy::default(), Vec::new()));
+    assert!(!reloaded.effective().confirm_close_live_sessions);
+
+    let policy = AdminPolicy {
+        confirm_close_live_sessions: Some(true),
+        ..AdminPolicy::default()
+    };
+    let mut locked = SettingsModel::load_with(dir.path(), || (policy.clone(), Vec::new()));
+    assert_eq!(
+        find(&locked, RowId::ConfirmCloseLiveSessions).state,
+        RowState::AdminLocked
+    );
+    locked.update(Message::ConfirmCloseLiveSessionsToggled(false));
+    assert!(locked.effective().confirm_close_live_sessions);
 }

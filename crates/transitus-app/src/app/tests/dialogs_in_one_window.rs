@@ -875,7 +875,7 @@ async fn closing_the_tab_a_script_holds_cancels_the_script() {
     assert_eq!(cancelled(&app), Some(false), "the question comes first");
     assert!(app.find_tab(tab).is_some() && app.pending_close.is_some());
 
-    let _ = app.update(Message::CloseHeld(close_held::Answer::Confirmed));
+    let _ = app.update(Message::CloseConfirm(close_confirm::Answer::Confirmed));
 
     assert!(app.find_tab(tab).is_none());
     assert_eq!(cancelled(&app), Some(true), "the closed tab cancelled it");

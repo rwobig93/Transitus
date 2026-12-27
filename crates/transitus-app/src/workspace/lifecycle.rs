@@ -69,13 +69,59 @@ impl Workspace {
             }
             CloseRequest::Tile(pane) => self.close_tile(pane),
             CloseRequest::All => self.close_all(),
+            CloseRequest::Restore => self.restore(),
         }
     }
 
-    /// A close the user asked for: done at once, unless it takes tabs a script's run holds, in
-    /// which case nothing closes and [`Event::CloseHeldRequested`] asks the host.
+    /// Whether closing several live sessions at once asks first.
+    pub fn set_confirm_live_close(&mut self, confirm: bool) {
+        self.confirm_live_close = confirm;
+    }
+
+    /// A close the user asked for: done at once, unless it takes tabs a script's run holds or
+    /// two or more live sessions, in which case nothing closes and
+    /// [`Event::CloseConfirmRequested`] asks the host.
     pub(super) fn close_asking(&mut self, request: CloseRequest) {
-        let tabs: Vec<&Tab> = match &request {
+        let (held, live) = self.close_stakes(&request);
+        if held.is_empty() && live == 0 {
+            self.perform_close(request);
+        } else {
+            self.events.push(Event::CloseConfirmRequested {
+                request,
+                held,
+                live,
+            });
+        }
+    }
+
+    /// What `request` would end that is worth a question: the held tabs with their scripts,
+    /// and the live sessions.
+    pub fn close_stakes(&self, request: &CloseRequest) -> (Vec<(TabId, String)>, usize) {
+        let held = self
+            .tabs_of(request)
+            .into_iter()
+            .filter_map(|tab| Some((tab.id(), tab.hold()?.script.clone())))
+            .collect();
+        (held, self.live_to_ask_about(request))
+    }
+
+    /// The live sessions `request` would disconnect, when there are enough of them to ask
+    /// about and that question is on; else none.
+    fn live_to_ask_about(&self, request: &CloseRequest) -> usize {
+        if !self.confirm_live_close {
+            return 0;
+        }
+        let live = self
+            .tabs_of(request)
+            .into_iter()
+            .filter(|tab| matches!(tab.connection(), ConnState::Connecting | ConnState::Live))
+            .count();
+        if live >= 2 { live } else { 0 }
+    }
+
+    /// The open tabs `request` would close.
+    fn tabs_of(&self, request: &CloseRequest) -> Vec<&Tab> {
+        match request {
             CloseRequest::Tab(id) => self.tiling.tabs().filter(|tab| tab.id() == *id).collect(),
             CloseRequest::Tabs(ids) => self
                 .tiling
@@ -86,17 +132,7 @@ impl Workspace {
                 .tiling
                 .tile(*pane)
                 .map_or_else(Vec::new, |tile| tile.tabs().iter().collect()),
-            CloseRequest::All => self.tiling.tabs().collect(),
-        };
-        let held: Vec<(TabId, String)> = tabs
-            .into_iter()
-            .filter_map(|tab| Some((tab.id(), tab.hold()?.script.clone())))
-            .collect();
-        if held.is_empty() {
-            self.perform_close(request);
-        } else {
-            self.events
-                .push(Event::CloseHeldRequested { request, held });
+            CloseRequest::All | CloseRequest::Restore => self.tiling.tabs().collect(),
         }
     }
 

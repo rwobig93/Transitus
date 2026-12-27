@@ -37,6 +37,7 @@ fn changed_settings() -> UserSettings {
         vault_idle_lock_minutes: None,
         lock_vault_on_screen_lock: !default.lock_vault_on_screen_lock,
         close_tab_on_disconnect: !default.close_tab_on_disconnect,
+        confirm_close_live_sessions: !default.confirm_close_live_sessions,
         collapse_session_list_on_open: !default.collapse_session_list_on_open,
         editor_collapse_sections: !default.editor_collapse_sections,
         editor_expand_on_search: !default.editor_expand_on_search,

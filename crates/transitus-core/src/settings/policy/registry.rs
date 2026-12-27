@@ -559,7 +559,9 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// values are rejected), `EscapeStrictMode` (DWORD, 1 turns terminal strict mode on, 0 locks it
 /// off; other values are rejected), `TerminalScrollbackMaxLines` (DWORD, 0-100000 lines; other
 /// values are rejected), `ConnectConfirmAbove` (DWORD, 0-1000 sessions; other values are
-/// rejected), `CloseTabOnDisconnect` (DWORD, 1 closes session tabs once disconnected, 0 locks that
+/// rejected), `ConfirmCloseLiveSessions` (DWORD, 1 asks before one action disconnects two or more sessions, 0
+/// locks that off; other values are rejected),
+/// `CloseTabOnDisconnect` (DWORD, 1 closes session tabs once disconnected, 0 locks that
 /// off; other values are rejected), `CollapseSessionListOnOpen` (DWORD, 1 slides an unpinned
 /// session list away once a session opens, 0 locks that off; other values are rejected),
 /// `EditorCollapseSections` (DWORD, 1 starts editor sections other than General collapsed, 0
@@ -752,6 +754,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         });
 
     let close_tab_on_disconnect = registry_flag(source, &mut issues, "CloseTabOnDisconnect");
+    let confirm_close_live_sessions =
+        registry_flag(source, &mut issues, "ConfirmCloseLiveSessions");
     let collapse_session_list_on_open =
         registry_flag(source, &mut issues, "CollapseSessionListOnOpen");
     let editor_collapse_sections = registry_flag(source, &mut issues, "EditorCollapseSections");
@@ -838,6 +842,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             terminal_scrollback_max_lines,
             connect_confirm_above,
             close_tab_on_disconnect,
+            confirm_close_live_sessions,
             collapse_session_list_on_open,
             editor_collapse_sections,
             editor_expand_on_search,

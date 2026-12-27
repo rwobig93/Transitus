@@ -206,6 +206,8 @@ pub enum CloseRequest {
     Tabs(Vec<TabId>),
     Tile(Pane),
     All,
+    /// Replacing every tab with the offered saved layout.
+    Restore,
 }
 
 /// Something the host of the workspace must act on; drain with [`Workspace::take_events`].
@@ -263,12 +265,14 @@ pub enum Event {
     /// Cancel script was pressed on the card over a tab a script's run holds: the host asks the
     /// run to stop (the tab stays held until it ends).
     CancelHold { tab: TabId },
-    /// The user closed tabs a script's run holds: nothing was closed. The host asks first and,
-    /// when answered, closes with [`Workspace::perform_close`]. `held` names each held tab's
-    /// script.
-    CloseHeldRequested {
+    /// The user closed tabs a script's run holds, or several live sessions at once: nothing
+    /// was closed. The host asks first and, when answered, closes with
+    /// [`Workspace::perform_close`]. `held` names each held tab's script; `live` counts the
+    /// sessions that are a reason to ask, none while that question is off.
+    CloseConfirmRequested {
         request: CloseRequest,
         held: Vec<(TabId, String)>,
+        live: usize,
     },
 }
 
@@ -521,6 +525,9 @@ pub struct Workspace {
     /// Whether the connect prompt turns bare `localhost` into a local shell
     /// ([`set_local_shells`](Self::set_local_shells)).
     local_shells: bool,
+    /// Whether closing two or more live sessions at once asks first
+    /// ([`set_confirm_live_close`](Self::set_confirm_live_close)).
+    confirm_live_close: bool,
     /// Where each tile's tab bar was last scrolled to, to scroll a tile shown again to it.
     tab_offsets: HashMap<Pane, f32>,
     /// A tab dragged out of another window would move into this one
@@ -576,6 +583,7 @@ impl Workspace {
             keyboard: true,
             modal: false,
             local_shells: false,
+            confirm_live_close: true,
             tab_offsets: HashMap::new(),
             incoming_drop: false,
             outgoing_drop: None,
@@ -691,7 +699,7 @@ impl Workspace {
             Message::DragCursorEntered => self.with_drag(TabDrag::cursor_entered),
             Message::DragReleased => self.finish_drag(),
             Message::DragCancelled => self.cancel_drag(),
-            Message::RestoreAccepted => self.restore(),
+            Message::RestoreAccepted => self.close_asking(CloseRequest::Restore),
             Message::RestoreDismissed => self.persistence.offer = None,
             Message::PersistTick => self.persistence.resize_dirty = false,
             Message::RemoteDisplay(message) => return self.route_display(message),

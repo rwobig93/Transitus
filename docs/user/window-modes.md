@@ -34,7 +34,7 @@ Both modes can have extra windows, which look the same in either mode. Each has 
 - The tab menu does the same without dragging: **Move to new window**, and **Move to window**, which lists the other windows that hold tabs, most recently used first. Use it from the keyboard, or on Wayland, where a tab cannot be dropped onto another window (see [Window placement on Wayland and overlapping windows](#window-placement-on-wayland-and-overlapping-windows))
 - The only tab of an extra window cannot move to a new window, because it would only recreate the same window, but it can move into another window: the emptied extra window then closes
 - The main window can give away its last tab, to a new window or another window: it stays open with an empty tile
-- Closing an extra window, or closing its last tab, closes its tabs and ends their connections
+- Closing an extra window, or closing its last tab, closes its tabs and ends their connections. Closing a window with two or more live sessions asks first, unless **Ask before closing live sessions** is off
 
 Windows that show one monitor of an [RDP or VNC desktop](remote-desktop.md) are separate again: switching modes never touches them
 

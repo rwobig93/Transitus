@@ -66,6 +66,8 @@ pub enum RowId {
     EditorExpandOnSearch,
     /// Close a session tab once its session was connected and then disconnected.
     CloseTabOnDisconnect,
+    /// Ask before one action disconnects two or more sessions.
+    ConfirmCloseLiveSessions,
     /// Clear a terminal tab's scrollback history on every reconnect.
     ClearScrollbackOnReconnect,
     /// How many sessions the session history keeps.
@@ -203,8 +205,11 @@ impl RowId {
     ];
 
     /// The rows of the Session tab card of the Panels section, in display order.
-    pub(super) const TABS: [Self; 2] =
-        [Self::CloseTabOnDisconnect, Self::ClearScrollbackOnReconnect];
+    pub(super) const TABS: [Self; 3] = [
+        Self::CloseTabOnDisconnect,
+        Self::ConfirmCloseLiveSessions,
+        Self::ClearScrollbackOnReconnect,
+    ];
 
     /// The rows of the Session history card of the Panels section, in display order.
     pub(super) const HISTORY: [Self; 2] = [Self::HistoryMax, Self::HistoryClearOnExit];
@@ -302,6 +307,7 @@ impl RowId {
             Self::EditorCollapseSections => strings::DESC_EDITOR_COLLAPSE_SECTIONS,
             Self::EditorExpandOnSearch => strings::DESC_EDITOR_EXPAND_ON_SEARCH,
             Self::CloseTabOnDisconnect => strings::DESC_CLOSE_TAB_ON_DISCONNECT,
+            Self::ConfirmCloseLiveSessions => strings::DESC_CONFIRM_CLOSE_LIVE_SESSIONS,
             Self::ClearScrollbackOnReconnect => strings::DESC_CLEAR_SCROLLBACK_ON_RECONNECT,
             Self::HistoryMax => strings::DESC_HISTORY_MAX,
             Self::HistoryClearOnExit => strings::DESC_HISTORY_CLEAR_ON_EXIT,

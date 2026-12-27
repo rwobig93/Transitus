@@ -496,6 +496,10 @@ pub const LABEL_CLOSE_TAB_ON_DISCONNECT: &str = "Close tab on disconnect";
 pub const CLOSE_TAB_ON_DISCONNECT_ENABLE: &str = "Close a session tab when its session disconnects";
 pub const DESC_CLOSE_TAB_ON_DISCONNECT: &str =
     "Closes a session tab after its session ends. A tab whose connect failed stays open";
+pub const LABEL_CONFIRM_CLOSE_LIVE_SESSIONS: &str = "Ask before closing live sessions";
+pub const CONFIRM_CLOSE_LIVE_SESSIONS_ENABLE: &str = "Ask before closing several live sessions";
+pub const DESC_CONFIRM_CLOSE_LIVE_SESSIONS: &str =
+    "Ask before one action disconnects two or more sessions";
 pub const LABEL_CLEAR_SCROLLBACK_ON_RECONNECT: &str = "Clear session scrollback on reconnect";
 pub const CLEAR_SCROLLBACK_ON_RECONNECT_ENABLE: &str =
     "Clear a terminal tab's scrollback history each time it reconnects";

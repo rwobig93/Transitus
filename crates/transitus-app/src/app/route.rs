@@ -168,7 +168,7 @@ impl App {
                 self.after_windows_changed()
             }
             Message::PasteReview(message) => self.route_paste_review(message),
-            Message::CloseHeld(answer) => self.answer_close_held(answer),
+            Message::CloseConfirm(answer) => self.answer_close_confirm(answer),
             Message::Automation(message) => self.route_automation(message),
             Message::Updates(message) => self.route_updates(message),
             #[cfg(feature = "screenshots")]
@@ -225,6 +225,7 @@ impl App {
         if local_api(&self.settings) != local_api_before {
             self.sync_local_api();
         }
+        self.sync_local_shells();
         self.automation
             .set_result_window(self.settings.effective().script_result_window);
         self.automation

@@ -97,7 +97,7 @@ use crate::automation::triggers::{
 use crate::automation::{self, Automation};
 use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
-use crate::dialogs::close_held::{self, PendingClose};
+use crate::dialogs::close_confirm::{self, PendingClose};
 use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::home::DialogOwner;
 use crate::dialogs::keymaps::{self, KeymapsWindow};
@@ -300,7 +300,7 @@ pub enum Message {
     /// The review popup of a multi-line paste: its editor, checkbox and answer.
     PasteReview(paste_review::Message),
     /// The answer to the question before tabs a script run holds are closed.
-    CloseHeld(close_held::Answer),
+    CloseConfirm(close_confirm::Answer),
     /// Opens a file viewer window for a local file (`viewer`).
     ViewerRequest(ViewerRequest),
     /// Redraws the connecting views while a tab is connecting.
@@ -724,12 +724,12 @@ impl App {
     /// Carries out the answer to the question before tabs a script run holds are closed:
     /// confirming closes what was asked (the closed tabs cancel their runs), declining leaves
     /// everything as it was.
-    fn answer_close_held(&mut self, answer: close_held::Answer) -> Task<Message> {
+    fn answer_close_confirm(&mut self, answer: close_confirm::Answer) -> Task<Message> {
         let Some(pending) = self.pending_close.take() else {
             return Task::none();
         };
         let window = pending.window();
-        if answer == close_held::Answer::Confirmed
+        if answer == close_confirm::Answer::Confirmed
             && let Some(workspace) = self.windows.workspace_mut(window)
         {
             workspace.perform_close(pending.into_request());
@@ -847,14 +847,17 @@ impl App {
     }
 
     /// Tells the toolbar's connect bar and every window's prompt whether bare `localhost` opens
-    /// a local shell, which is while the administrator allows local shells.
+    /// a local shell, which is while the administrator allows local shells; and every window
+    /// whether closing several live sessions asks first.
     fn sync_local_shells(&mut self) {
         let allowed = self.settings.effective().local_shells_allowed;
+        let confirm = self.settings.effective().confirm_close_live_sessions;
         self.connect_bar.set_local_shells(allowed);
         let windows: Vec<_> = self.windows.workspaces().map(|(id, _)| id).collect();
         for id in windows {
             if let Some(workspace) = self.windows.workspace_mut(id) {
                 workspace.set_local_shells(allowed);
+                workspace.set_confirm_live_close(confirm);
             }
         }
     }
@@ -1566,11 +1569,16 @@ impl App {
         let held_changed = self
             .windows
             .set_tab_holds(|tab| holds.get(&transitus_script::api::TabId(tab.get())).cloned());
-        // The run the question was about ended: there is nothing left to ask.
-        if self.pending_close.as_ref().is_some_and(|pending| {
-            !pending.any_held(|tab| holds.contains_key(&transitus_script::api::TabId(tab.get())))
-        }) {
-            self.pending_close = None;
+        // The run the question was about ended, or the sessions did: nothing is left to ask.
+        // Until then its text follows what the close would end now.
+        if let Some(mut pending) = self.pending_close.take() {
+            let stakes = self
+                .windows
+                .workspace(pending.window())
+                .map(|workspace| workspace.close_stakes(pending.request()));
+            if stakes.is_some_and(|stakes| pending.refresh(stakes)) {
+                self.pending_close = Some(pending);
+            }
         }
         let held_sessions = self
             .sessions
@@ -2064,11 +2072,11 @@ impl App {
                 .flatten()
                 .any(|owner| self.windows.window_for(owner) == window)
             || self.paste_review_in(window).is_some()
-            || self.close_held_in(window)
+            || self.close_confirm_in(window)
     }
 
     /// Whether `window` draws the question before tabs a script run holds are closed.
-    fn close_held_in(&self, window: window::Id) -> bool {
+    fn close_confirm_in(&self, window: window::Id) -> bool {
         self.pending_close
             .as_ref()
             .is_some_and(|pending| pending.window() == window)

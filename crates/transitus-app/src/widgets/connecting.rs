@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn the_cancel_button_shows_only_when_the_card_has_controls() {
-        use crate::panels::focus_probe::Probe;
+        use crate::widgets::test_support::focus_probe::Probe;
 
         let bare: Element<'_, ()> = ConnectingView::new("Connecting", None, Instant::now()).view();
         assert_eq!(Probe::new(bare).focusable_count(), 0);

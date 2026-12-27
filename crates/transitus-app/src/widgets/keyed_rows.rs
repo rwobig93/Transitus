@@ -191,8 +191,8 @@ mod tests {
     use iced::widget::text;
 
     use super::*;
-    use crate::panels::focus_probe::Probe;
     use crate::widgets::key_button::key_button;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     /// One button per name, each publishing its own name.
     fn view<'a>(names: &[&'static str]) -> Element<'a, &'static str> {

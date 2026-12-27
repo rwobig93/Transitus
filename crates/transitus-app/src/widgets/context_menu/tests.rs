@@ -10,9 +10,9 @@ use super::super::key_button::test_support::{
     Recorder, Ui, build, key_event, key_event_with, send,
 };
 use super::*;
-use crate::panels::focus_probe::{Probe, named};
-use crate::panels::row_cues::paint::{render, rgb8};
 use crate::theme::ThemeCatalog;
+use crate::widgets::test_support::focus_probe::{Probe, named};
+use crate::widgets::test_support::paint::{render, rgb8};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Msg {

@@ -73,7 +73,7 @@ mod tests {
     use iced::{Rectangle, Size, Vector};
 
     use super::*;
-    use crate::panels::focus_probe::Probe;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     #[derive(Clone, Debug, PartialEq)]
     enum Seen {

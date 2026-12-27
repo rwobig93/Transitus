@@ -193,8 +193,8 @@ mod tests {
     use iced::keyboard::key::Named;
 
     use super::*;
-    use crate::dialogs::keys::harness::Ui;
     use crate::widgets::annotated::probe::collect;
+    use crate::widgets::test_support::modal::Ui;
     use crate::widgets::ui::Part;
 
     const ALL_REASONS: [FailureReason; 10] = [
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn the_panel_of_every_reason_shows_one_short_sentence_and_no_raw_error() {
         for reason in ALL_REASONS {
-            let shown = crate::credential_origin::probe::texts(
+            let shown = crate::widgets::test_support::texts::texts(
                 FailurePanel::new(FailureReport::new(reason, RAW_CHAIN), Pressed::Retry).view(),
             );
             assert!(
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_sentence_given_to_the_report_replaces_the_generic_one_on_the_panel() {
-        let shown = crate::credential_origin::probe::texts(
+        let shown = crate::widgets::test_support::texts::texts(
             FailurePanel::new(
                 FailureReport::new(FailureReason::ConnectionLost, "connection lost: early eof")
                     .with_line("The server closed the connection"),
@@ -334,7 +334,7 @@ mod tests {
             .action(strings::FAILURE_RETRY, RETRY_ID, Pressed::Retry)
             .view();
 
-        let buttons: Vec<String> = crate::credential_origin::probe::texts(panel)
+        let buttons: Vec<String> = crate::widgets::test_support::texts::texts(panel)
             .into_iter()
             .filter(|shown| ["Open settings", "Retry", "Details"].contains(&shown.as_str()))
             .collect();

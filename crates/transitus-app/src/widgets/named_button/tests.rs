@@ -409,7 +409,7 @@ fn a_labelled_button_without_a_glyph_draws_just_its_name() {
         let view: Element<'static, ()> = named_icon_button(glyph, "Scripts", Some(()))
             .labelled(true)
             .into();
-        crate::credential_origin::probe::texts(view)
+        crate::widgets::test_support::texts::texts(view)
     };
 
     assert_eq!(faces(""), ["Scripts"]);

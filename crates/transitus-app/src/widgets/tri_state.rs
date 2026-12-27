@@ -64,7 +64,7 @@ mod tests {
     use iced::keyboard::key::Named;
 
     use super::*;
-    use crate::dialogs::keys::harness::Ui;
+    use crate::widgets::test_support::modal::Ui;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Msg {

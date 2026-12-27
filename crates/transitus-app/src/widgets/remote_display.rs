@@ -900,7 +900,7 @@ mod tests {
 
     #[test]
     fn without_shaders_the_display_says_it_waits_for_the_graphics_device() {
-        use crate::panels::focus_probe::Probe;
+        use crate::widgets::test_support::focus_probe::Probe;
 
         let display = display(8, 8);
         let waiting = |shaders| {
@@ -960,7 +960,7 @@ mod tests {
 
     /// The logged lines that end in display id `id` (the field the display lines end with).
     fn lines_of_display(id: u64) -> Vec<String> {
-        crate::session_lock::tests::Capture::global()
+        crate::widgets::test_support::log_capture::Capture::global()
             .logged()
             .lines()
             .filter(|line| {
@@ -975,7 +975,7 @@ mod tests {
     fn a_key_press_in_a_window_the_display_thinks_inactive_is_warned_about_once_without_key_data() {
         use iced::widget::shader::Program;
 
-        crate::session_lock::tests::Capture::global();
+        crate::widgets::test_support::log_capture::Capture::global();
         let mut display = display_that_missed_its_window_focus_return();
         let id = display.id();
         let bounds = Rectangle::new(Point::ORIGIN, Size::new(8.0, 8.0));
@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn every_keyboard_state_change_of_a_display_is_one_debug_line_and_no_change_logs_nothing() {
-        crate::session_lock::tests::Capture::global();
+        crate::widgets::test_support::log_capture::Capture::global();
         let mut display = display(8, 8);
         let id = display.id();
         let changes = |id| {

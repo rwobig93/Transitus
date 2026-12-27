@@ -3,7 +3,7 @@ use iced::widget::{column, space};
 use iced::{Point, keyboard::Modifiers};
 
 use super::*;
-use crate::panels::focus_probe::{Probe, named};
+use crate::widgets::test_support::focus_probe::{Probe, named};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Msg {

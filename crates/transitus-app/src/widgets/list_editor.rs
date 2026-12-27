@@ -438,7 +438,7 @@ mod tests {
 
     #[test]
     fn the_input_picks_a_known_tag_with_the_keyboard_and_still_takes_a_typed_one() {
-        use crate::panels::focus_probe::Probe;
+        use crate::widgets::test_support::focus_probe::Probe;
         use iced::keyboard::Key;
         use iced::keyboard::key::Named;
 
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn without_known_tags_the_input_is_a_plain_field_that_lists_nothing() {
-        use crate::panels::focus_probe::Probe;
+        use crate::widgets::test_support::focus_probe::Probe;
         use iced::keyboard::Key;
         use iced::keyboard::key::Named;
 

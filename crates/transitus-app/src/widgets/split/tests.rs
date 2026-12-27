@@ -3,8 +3,8 @@ use iced::widget::{container, space};
 use iced::{Point, keyboard};
 
 use super::*;
-use crate::panels::focus_probe::{Probe, named};
 use crate::widgets::key_button::key_button;
+use crate::widgets::test_support::focus_probe::{Probe, named};
 use crate::widgets::ui::ButtonKind;
 
 const NAME: &str = "Resize the panes";

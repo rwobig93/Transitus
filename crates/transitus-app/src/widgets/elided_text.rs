@@ -190,7 +190,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::panels::focus_probe::Probe;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     const LONG: &str = "a-rather-long-host-name.example.net";
 
@@ -202,7 +202,7 @@ mod tests {
 
     /// The width `drawn` takes.
     fn width_of(content: &str) -> f32 {
-        let renderer = crate::dialogs::keys::harness::renderer();
+        let renderer = crate::widgets::test_support::renderer();
         TextMeasure::new(&renderer).width(content)
     }
 

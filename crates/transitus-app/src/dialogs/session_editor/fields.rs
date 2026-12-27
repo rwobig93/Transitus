@@ -715,11 +715,10 @@ impl<'f> FieldView<'f> {
 
 #[cfg(test)]
 mod tests {
-    use iced::advanced::renderer::Headless;
     use iced::advanced::widget::operation::focusable;
     use iced::advanced::widget::{Id, Operation};
     use iced::widget::{column, space};
-    use iced::{Font, Pixels, Rectangle, Size, Theme};
+    use iced::{Rectangle, Size, Theme};
     use iced_runtime::user_interface::{Cache, UserInterface};
 
     use super::*;
@@ -756,16 +755,7 @@ mod tests {
     impl Bounds {
         fn of(view: Element<'_, Message>) -> Self {
             // The software renderer finishes at once, so one poll is enough.
-            let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
-                Font::default(),
-                Pixels(16.0),
-                Some("tiny-skia"),
-            ));
-            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-            let mut renderer = match creating.poll(&mut context) {
-                std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
-                std::task::Poll::Pending => panic!("the software renderer waited on something"),
-            };
+            let mut renderer = crate::widgets::test_support::renderer();
             let mut ui: UserInterface<'_, Message, Theme, iced::Renderer> = UserInterface::build(
                 view,
                 Size::new(VIEW_WIDTH, 700.0),

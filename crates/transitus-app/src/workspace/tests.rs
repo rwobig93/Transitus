@@ -3345,3 +3345,23 @@ fn with_the_setting_off_live_tabs_close_at_once_and_held_tabs_still_ask() {
         [Event::CloseConfirmRequested { live: 0, .. }]
     ));
 }
+
+#[test]
+fn the_workspace_hands_the_ime_reset_to_the_tab_it_switches_to() {
+    let policy = SharedEscapePolicy::new(EscapePolicy::default());
+    let mut workspace = Workspace::new(policy.clone());
+    let a = workspace.open_terminal("a", None, Terminal::interim(policy.clone()));
+    let b = workspace.open_terminal("b", None, Terminal::interim(policy));
+    let _ = workspace.update(Message::Action(Action::PreviousTab));
+    let terminal = workspace.terminal_mut(a).expect("terminal a");
+    assert!(terminal.is_focused());
+    let message = terminal.preedit_message("\u{65e5}");
+    let _ = workspace.update(Message::Terminal(message));
+
+    let _ = workspace.update(Message::Action(Action::NextTab));
+    let b = workspace.terminal_mut(b).expect("terminal b");
+    assert!(b.is_focused());
+    assert!(b.is_ime_reset_armed());
+    let a = workspace.terminal_mut(a).expect("terminal a");
+    assert!(!a.holds_composition());
+}

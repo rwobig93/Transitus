@@ -102,8 +102,8 @@ mod tests {
     use iced::{Background, Color, Length, Point, Size, mouse};
 
     use super::*;
-    use crate::panels::row_cues::paint::{pointer_events, render_with_pointer, rgb8};
     use crate::theme::{Derived, ThemeCatalog};
+    use crate::widgets::test_support::paint::{pointer_events, render_with_pointer, rgb8};
 
     const SIZE: Size<u32> = Size::new(200, 24);
     const IN_ROW: Point = Point::new(100.0, 12.0);

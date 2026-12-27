@@ -829,6 +829,26 @@ impl Terminal {
         self.ime_reset.get().is_running()
     }
 
+    /// The message the widget sends for an uncommitted composition of `text`.
+    #[cfg(test)]
+    pub(crate) fn preedit_message(&self, text: &str) -> Message {
+        Message {
+            id: self.id,
+            kind: Kind::Ime(ImeEvent::Preedit(text.to_owned(), None)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_ime_reset_armed(&self) -> bool {
+        self.ime_reset.get() == ImeReset::Armed
+    }
+
+    /// Whether a composition is shown or was given up without the platform IME having heard.
+    #[cfg(test)]
+    pub(crate) fn holds_composition(&self) -> bool {
+        self.ime.is_composing() || self.ime_abandoned
+    }
+
     /// Scrolls the viewport `delta` rows (negative = back into history); 0 rows back follows
     /// the output again. The alternate screen has no history to scroll.
     pub fn scroll_display(&mut self, delta: isize) {

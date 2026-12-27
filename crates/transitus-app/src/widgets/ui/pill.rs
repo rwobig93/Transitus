@@ -135,9 +135,9 @@ mod tests {
     use iced::{Background, Point, Rectangle};
 
     use super::*;
-    use crate::panels::focus_probe::Probe;
     use crate::theme::{Derived, ThemeCatalog};
     use crate::widgets::annotated::probe::collect;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     const KINDS: [PillKind; 6] = [
         PillKind::Success,

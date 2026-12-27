@@ -155,7 +155,7 @@ pub(crate) mod probe {
     use iced::advanced::widget::{Id, Operation};
     use iced::{Element, Rectangle, Theme};
 
-    use crate::panels::focus_probe::Probe;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     struct Collect<T> {
         found: Vec<T>,

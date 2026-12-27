@@ -115,9 +115,9 @@ mod tests {
     use iced::{Event, Point, mouse};
 
     use super::*;
-    use crate::dialogs::keys::harness::Ui;
     use crate::theme::ThemeCatalog;
     use crate::widgets::selection_cue::{Shape, probe::flags};
+    use crate::widgets::test_support::modal::Ui;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Kind {

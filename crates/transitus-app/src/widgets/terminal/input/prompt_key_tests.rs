@@ -13,7 +13,7 @@ use super::super::ime::ImeEvent;
 use super::super::{Kind, Message, Terminal, TerminalTheme};
 use super::modal_tests::renderer;
 use crate::widgets::key_button::test_support::key_event_with;
-use crate::workspace::test_support::{enter, ime_commit, typed_x};
+use crate::widgets::test_support::key_events::{enter, ime_commit, typed_x};
 
 /// One focused terminal whose widget state persists across passes, as in the app.
 struct Window {

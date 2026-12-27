@@ -99,9 +99,9 @@ mod tests {
     use super::*;
     use crate::chords::Reserved;
     use crate::chords::workspace::Action;
-    use crate::panels::focus_probe::Probe;
     use crate::theme::ThemeCatalog;
     use crate::widgets::named_button::TipDelay;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     /// Every text a view shows, in tree order.
     struct Texts(Vec<String>);

@@ -433,8 +433,8 @@ mod tests {
     use iced::{Event, Point, Rectangle, Size, Theme, mouse};
 
     use super::*;
-    use crate::panels::focus_probe::Probe;
     use crate::widgets::named_button::TipDelay;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Lead {

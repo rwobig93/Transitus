@@ -871,9 +871,10 @@ pub(crate) mod test_support {
 
     use iced::advanced::subscription::{self, into_recipes};
     use iced::futures::{StreamExt, stream};
-    use iced::keyboard::key::{self, Named};
-    use iced::keyboard::{self, Key, Location, Modifiers};
+    use iced::keyboard::{Key, Modifiers};
     use iced::{Subscription, event, window};
+
+    pub use crate::widgets::test_support::key_events::{enter, ime_commit, key_press, typed_x};
 
     /// Hands `events` (as happening in `window`, uncaptured) to every listener of
     /// `subscription` and returns what they produced. Timers produce nothing here.
@@ -903,19 +904,6 @@ pub(crate) mod test_support {
         produced
     }
 
-    /// A key press of `key` with `modifiers`, typing `text`.
-    pub fn key_press(key: Key, modifiers: Modifiers, text: Option<&str>) -> iced::Event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            modified_key: key.clone(),
-            key,
-            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
-            location: Location::Standard,
-            modifiers,
-            text: text.map(Into::into),
-            repeat: false,
-        })
-    }
-
     /// Ctrl+Shift+W: closes the active tab.
     pub fn close_tab_chord() -> iced::Event {
         key_press(
@@ -923,21 +911,6 @@ pub(crate) mod test_support {
             Modifiers::CTRL | Modifiers::SHIFT,
             None,
         )
-    }
-
-    /// The letter `x`, typed.
-    pub fn typed_x() -> iced::Event {
-        key_press(Key::Character("x".into()), Modifiers::empty(), Some("x"))
-    }
-
-    /// Enter, typed.
-    pub fn enter() -> iced::Event {
-        key_press(Key::Named(Named::Enter), Modifiers::empty(), Some("\r"))
-    }
-
-    /// An IME commit of `text` (what a CJK input method sends when a word is chosen).
-    pub fn ime_commit(text: &str) -> iced::Event {
-        iced::Event::InputMethod(iced::advanced::input_method::Event::Commit(text.to_owned()))
     }
 }
 

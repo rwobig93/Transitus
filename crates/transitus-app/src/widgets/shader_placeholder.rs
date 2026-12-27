@@ -27,7 +27,7 @@ pub fn layer<'a, M: 'a>(shaders: bool) -> Element<'a, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::panels::focus_probe::Probe;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     #[test]
     fn the_note_shows_only_without_shaders() {

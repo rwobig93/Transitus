@@ -236,7 +236,7 @@ mod tests {
     use iced::widget::{container, text};
 
     use super::*;
-    use crate::dialogs::keys::harness::Ui;
+    use crate::widgets::test_support::modal::Ui;
 
     const ID: &str = "menu-key-under-test";
 

@@ -109,8 +109,8 @@ mod tests {
     use iced::{Point, Rectangle};
 
     use super::*;
-    use crate::panels::focus_probe::Probe;
     use crate::widgets::annotated::probe::collect;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     /// Every text a view shows, in tree order.
     struct Texts(Vec<String>);

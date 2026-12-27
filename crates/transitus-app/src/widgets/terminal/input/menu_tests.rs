@@ -11,7 +11,7 @@ use transitus_term::security_gate::EscapePolicy;
 use super::super::{Kind, Message, Terminal, TerminalConfig, TerminalTheme};
 use super::InputSink;
 use super::modal_tests::renderer;
-use crate::workspace::test_support::key_press;
+use crate::widgets::test_support::key_events::key_press;
 
 #[derive(Clone, Default)]
 struct Sent(Arc<Mutex<Vec<u8>>>);

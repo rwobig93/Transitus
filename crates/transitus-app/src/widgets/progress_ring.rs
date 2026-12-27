@@ -213,8 +213,8 @@ mod tests {
     use iced::advanced::widget::{Id, Operation};
 
     use super::*;
-    use crate::panels::focus_probe::Probe;
     use crate::widgets::annotated::probe::collect;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     fn alphas(ring: ProgressRing) -> Vec<f32> {
         (0..ring.dots).map(|dot| ring.alpha(dot)).collect()

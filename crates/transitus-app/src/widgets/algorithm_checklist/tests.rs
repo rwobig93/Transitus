@@ -2,7 +2,7 @@ use iced::keyboard::key::Named;
 use iced::{Event, Point, mouse};
 
 use super::*;
-use crate::panels::focus_probe::Probe;
+use crate::widgets::test_support::focus_probe::Probe;
 
 const CHACHA: &str = "chacha20-poly1305@openssh.com";
 const AES256: &str = "aes256-gcm@openssh.com";
@@ -307,8 +307,8 @@ fn the_legacy_lockout_reason_names_the_switch_the_owner_and_the_legacy_reason() 
 /// How many pixels below the row of `name` change when the pointer rests on its label, which
 /// only a tip opened by that row can do.
 fn tip_pixels(list: &AlgorithmChecklist, look: ChecklistLook<'_>, name: &str) -> usize {
-    use crate::panels::row_cues::paint::render_with_pointer;
     use crate::theme::ThemeCatalog;
+    use crate::widgets::test_support::paint::render_with_pointer;
 
     crate::widgets::named_button::TipDelay::instant_on_this_thread();
     let catalog = ThemeCatalog::builtin();

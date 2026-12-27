@@ -1249,8 +1249,10 @@ mod tests {
 
     #[test]
     fn the_user_theme_folder_is_the_app_paths_themes_folder() {
-        let dir = crate::test_support::PortableDir::new();
-        let paths = dir.paths();
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("portable"), b"").expect("marker");
+        let paths =
+            transitus_core::paths::AppPaths::resolve_from(dir.path()).expect("portable paths");
         assert_eq!(
             ThemeCatalog::user_dir(paths.config_dir()),
             paths.themes_dir()

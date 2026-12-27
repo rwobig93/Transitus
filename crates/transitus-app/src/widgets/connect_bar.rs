@@ -895,10 +895,10 @@ mod tests {
     use iced::keyboard::key::Named;
 
     use super::*;
-    use crate::panels::focus_probe::{Probe, named as id_name};
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::key_button::test_support::key_event;
     use crate::widgets::selection_cue::Cue;
+    use crate::widgets::test_support::focus_probe::{Probe, named as id_name};
 
     const INPUT: &str = "test-connect-input";
 
@@ -1266,7 +1266,7 @@ mod tests {
 
     #[test]
     fn a_match_row_reads_protocol_folder_name_and_host_and_names_them_for_a_screen_reader() {
-        use crate::credential_origin::probe::texts;
+        use crate::widgets::test_support::texts::texts;
 
         let prod = match_in("web", "10.0.0.1", "SSH", Some("prod"));
         let top = match_in("web", "10.0.0.2", "RDP", None);
@@ -1298,7 +1298,7 @@ mod tests {
 
     #[test]
     fn a_very_long_folder_or_session_name_keeps_the_match_on_one_line() {
-        use crate::dialogs::keys::harness::natural_height;
+        use crate::widgets::test_support::modal::natural_height;
 
         let height = |parent: &str, name: &str| {
             let bar = typed("w", vec![match_in(name, "host", "SSH", Some(parent))]);
@@ -1497,8 +1497,8 @@ mod tests {
             Placement::Toolbar => 14.0,
             Placement::Tile => 38.0,
         };
-        use crate::panels::row_cues::paint::render_with_pointer;
         use crate::theme::ThemeCatalog;
+        use crate::widgets::test_support::paint::render_with_pointer;
 
         crate::widgets::named_button::TipDelay::instant_on_this_thread();
         let catalog = ThemeCatalog::builtin();

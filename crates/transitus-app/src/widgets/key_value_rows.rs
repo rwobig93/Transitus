@@ -259,12 +259,12 @@ pub(crate) mod probe {
     use iced::advanced::widget::Tree;
 
     use super::*;
-    use crate::dialogs::keys::harness;
+    use crate::widgets::test_support::renderer;
 
     /// The laid-out bounds of the cells of `rows` (key, value, key, value, ...) in a window of
     /// `width`.
     pub fn cells<M>(rows: Element<'_, M, Theme, iced::Renderer>, width: f32) -> Vec<Rectangle> {
-        let renderer = harness::renderer();
+        let renderer = renderer();
         let mut rows = rows;
         let mut tree = Tree::new(&rows);
         let limits = layout::Limits::new(Size::ZERO, Size::new(width, 4000.0));
@@ -274,7 +274,7 @@ pub(crate) mod probe {
 
     /// The width of `content` on one line.
     pub fn width_of(content: &str) -> f32 {
-        TextMeasure::new(&harness::renderer())
+        TextMeasure::new(&renderer())
             .size(style::TEXT_BASE)
             .width(content)
     }

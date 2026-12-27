@@ -1882,7 +1882,7 @@ fn ctrl_click_on_a_link_confirms_with_the_stored_uri() {
 
 #[test]
 fn without_shaders_the_terminal_says_it_waits_for_the_graphics_device() {
-    use crate::panels::focus_probe::Probe;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     let terminal = terminal(3, 20);
     let waiting = |shaders| {
@@ -3149,31 +3149,6 @@ fn only_a_composition_abandoned_by_a_focus_move_resets_the_ime() {
     a.set_focused(true);
     Terminal::hand_over_ime([&mut a, &mut b]);
     assert_eq!(a.ime_reset.get(), ImeReset::Idle);
-}
-
-#[test]
-fn the_workspace_hands_the_ime_reset_to_the_tab_it_switches_to() {
-    use crate::workspace::{self, Action, Workspace};
-
-    let policy = SharedEscapePolicy::new(EscapePolicy::default());
-    let mut workspace = Workspace::new(policy.clone());
-    let a = workspace.open_terminal("a", None, Terminal::interim(policy.clone()));
-    let b = workspace.open_terminal("b", None, Terminal::interim(policy));
-    let _ = workspace.update(workspace::Message::Action(Action::PreviousTab));
-    let terminal = workspace.terminal_mut(a).expect("terminal a");
-    assert!(terminal.is_focused());
-    let message = Message {
-        id: terminal.id,
-        kind: Kind::Ime(ImeEvent::Preedit("\u{65e5}".to_owned(), None)),
-    };
-    let _ = workspace.update(workspace::Message::Terminal(message));
-
-    let _ = workspace.update(workspace::Message::Action(Action::NextTab));
-    let b = workspace.terminal_mut(b).expect("terminal b");
-    assert!(b.is_focused());
-    assert_eq!(b.ime_reset.get(), ImeReset::Armed);
-    let a = workspace.terminal_mut(a).expect("terminal a");
-    assert!(!a.ime.is_composing() && !a.ime_abandoned);
 }
 
 #[test]

@@ -2,38 +2,24 @@ use std::time::Instant;
 
 use iced::advanced::clipboard;
 use iced::advanced::input_method::{InputMethod, Purpose};
-use iced::advanced::renderer::Headless;
 use iced::keyboard::Modifiers;
 use iced::keyboard::key::Named;
 use iced::widget::text;
-use iced::{Element, Event, Font, Pixels, Size, event, mouse, window};
+use iced::{Element, Event, Size, event, mouse, window};
 use iced_runtime::user_interface::{Cache, State, UserInterface};
 use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
 
 use super::super::ime::ImeEvent;
 use super::super::{Kind, Message, Terminal, TerminalTheme};
 use crate::dialogs;
-use crate::workspace::test_support::{enter, ime_commit, key_press, typed_x};
+use crate::widgets::test_support::key_events::{enter, ime_commit, key_press, typed_x};
+pub(in crate::widgets::terminal) use crate::widgets::test_support::renderer;
 
 /// What one batch of events did to the window.
 struct Outcome {
     typed: usize,
     statuses: Vec<event::Status>,
     ime: InputMethod,
-}
-
-pub(in crate::widgets::terminal) fn renderer() -> iced::Renderer {
-    // The software backend is ready at once, so one poll is enough.
-    let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
-        Font::default(),
-        Pixels(16.0),
-        Some("tiny-skia"),
-    ));
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    match std::future::Future::poll(creating, &mut context) {
-        std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
-        std::task::Poll::Pending => panic!("the software renderer waited on something"),
-    }
 }
 
 /// Builds `terminal`'s view (under a dialog with no focused field when `modal`), sends

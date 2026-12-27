@@ -2,8 +2,8 @@ use iced::keyboard::key::Named;
 
 use super::document::{BlockKind, Link, SpanStyle};
 use super::*;
-use crate::dialogs::keys::harness::Ui;
 use crate::theme::{Derived, ThemeCatalog, floor};
+use crate::widgets::test_support::modal::Ui;
 
 const MAX: usize = 16 * 1024;
 const ALLOWED: &str = "https://example.org/releases/v1";

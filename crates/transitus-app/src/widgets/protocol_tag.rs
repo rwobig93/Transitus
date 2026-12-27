@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn the_tag_draws_its_label() {
-        use crate::credential_origin::probe::texts;
+        use crate::widgets::test_support::texts::texts;
 
         let shown = texts(ProtocolTag::new("SSH").selected(true).view::<()>());
         assert_eq!(shown, ["SSH"]);

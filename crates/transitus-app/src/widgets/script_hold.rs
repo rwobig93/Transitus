@@ -97,10 +97,10 @@ mod tests {
     use iced::keyboard::key::Named;
 
     use super::*;
-    use crate::credential_origin::probe::texts;
-    use crate::panels::focus_probe::Probe;
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::progress_ring::RingShown;
+    use crate::widgets::test_support::focus_probe::Probe;
+    use crate::widgets::test_support::texts::texts;
 
     #[derive(Clone, Debug, PartialEq)]
     struct Cancel;

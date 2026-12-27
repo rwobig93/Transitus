@@ -360,8 +360,8 @@ mod tests {
     use iced::{Point, Rectangle, Size};
 
     use super::*;
-    use crate::panels::focus_probe::Probe;
     use crate::theme::ThemeCatalog;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     const KINDS: [ButtonKind; 6] = [
         ButtonKind::Primary,

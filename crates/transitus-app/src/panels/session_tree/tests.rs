@@ -4916,7 +4916,6 @@ fn the_panel_listens_for_escape_only_while_something_can_be_cancelled() {
 
 /// How many controls Tab can reach in the panel's view.
 fn tab_stops(view: Element<'_, Message>) -> usize {
-    use iced::advanced::renderer::Headless;
     use iced::advanced::widget::{Operation, operation::focusable};
     use iced_runtime::user_interface::{Cache, UserInterface};
 
@@ -4936,16 +4935,7 @@ fn tab_stops(view: Element<'_, Message>) -> usize {
         }
     }
 
-    let creating = std::pin::pin!(<iced::Renderer as Headless>::new(
-        iced::Font::default(),
-        iced::Pixels(16.0),
-        Some("tiny-skia"),
-    ));
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    let mut renderer = match std::future::Future::poll(creating, &mut context) {
-        std::task::Poll::Ready(renderer) => renderer.expect("the software renderer"),
-        std::task::Poll::Pending => panic!("the software renderer waited"),
-    };
+    let mut renderer = crate::widgets::test_support::renderer();
     let mut ui = UserInterface::build(
         view,
         iced::Size::new(900.0, 700.0),

@@ -302,7 +302,7 @@ mod tests {
     use iced::Point;
 
     use super::*;
-    use crate::panels::focus_probe::Probe;
+    use crate::widgets::test_support::focus_probe::Probe;
 
     #[derive(Clone, Debug, PartialEq)]
     enum Seen {
@@ -368,7 +368,7 @@ mod tests {
     }
 
     fn arrow(key: Named) -> Event {
-        crate::dialogs::keys::harness::press(key, false)
+        crate::widgets::test_support::modal::press(key, false)
     }
 
     #[test]

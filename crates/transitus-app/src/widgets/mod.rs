@@ -51,6 +51,8 @@ pub mod shader_placeholder;
 pub mod split;
 pub mod tab_strip;
 pub mod terminal;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod text_measure;
 pub mod tri_state;
 pub mod ui;

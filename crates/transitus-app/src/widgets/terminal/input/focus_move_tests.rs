@@ -9,7 +9,7 @@ use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
 
 use super::super::{Terminal, TerminalTheme};
 use super::modal_tests::renderer;
-use crate::workspace::test_support::{ime_commit, typed_x};
+use crate::widgets::test_support::key_events::{ime_commit, typed_x};
 
 /// What one update pass did to the window.
 struct Pass {

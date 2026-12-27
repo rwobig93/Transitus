@@ -52,7 +52,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --network "container:${container}" \
     "${client_image}" \
     bash -c 'set -euo pipefail
         apt-get update -qq
-        apt-get install -y -qq --no-install-recommends libpcsclite-dev libasound2-dev pkg-config pcscd \
+        apt-get install -y -qq --no-install-recommends libpcsclite-dev libudev-dev libasound2-dev pkg-config pcscd \
             vsmartcard-vpcd vsmartcard-vpicc python3-virtualsmartcard python3-pycryptodome \
             >/dev/null
         pcscd --foreground >/tmp/pcscd.log 2>&1 &

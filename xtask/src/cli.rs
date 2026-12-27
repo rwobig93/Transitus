@@ -46,6 +46,7 @@ pub enum Command {
         only: Option<DenySection>,
     },
     /// Fast checks to run before every push: fmt-check, toolchain pins, dev-only features, docs links,
+    /// project map,
     /// protected cache, commit-lint of `<base>..HEAD`, deny and `cargo check`, stopping on first failure
     /// (needs network for the advisory database; not part of `ci`).
     PrePush {

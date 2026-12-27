@@ -1,6 +1,6 @@
 //! `xtask lint`: enforces `[workspace.metadata.transitus].dev-only-features`, checks that
 //! the Rust toolchain pins agree and the CI Dockerfiles pin their base images by digest, checks the RDP credential logging audit record, checks the
-//! documentation links, checks that protected-ref CI jobs share no cache key with merge request
+//! documentation links and the project map, checks that protected-ref CI jobs share no cache key with merge request
 //! jobs, then runs clippy with warnings denied.
 
 mod ci_config;
@@ -8,6 +8,7 @@ mod dev_only_features;
 mod dockerfile_pins;
 mod docs_links;
 mod logging_audit;
+mod project_map;
 mod protected_cache;
 mod toolchain_pins;
 
@@ -17,6 +18,7 @@ use dev_only_features::DevOnlyFeatureCheck;
 use dockerfile_pins::DockerfilePinCheck;
 use docs_links::DocsLinkCheck;
 use logging_audit::LoggingAuditCheck;
+use project_map::ProjectMapCheck;
 use protected_cache::ProtectedCacheCheck;
 use toolchain_pins::ToolchainPinCheck;
 
@@ -49,6 +51,11 @@ impl StaticChecks {
         DocsLinkCheck::from_workspace(&workspace_root()).check()
     }
 
+    /// Fails when the project map is over its size limits or names a path that does not exist.
+    pub(crate) fn project_map() -> Result<()> {
+        ProjectMapCheck::from_workspace(&workspace_root()).check()
+    }
+
     /// Fails when a CI job of a protected ref shares a cache key with a merge request job.
     pub(crate) fn protected_cache() -> Result<()> {
         ProtectedCacheCheck::from_workspace(&workspace_root())?.check()
@@ -68,9 +75,9 @@ impl XtaskCommand for DocsLinksCommand {
     }
 }
 
-/// Runs the dev-only-feature, toolchain pin, logging audit, docs link and protected cache
-/// checks, then `cargo clippy --workspace --all-targets -- -D warnings`, then the same for each
-/// [`FeaturePass`] with its feature on.
+/// Runs the dev-only-feature, toolchain pin, logging audit, docs link, project map and protected
+/// cache checks, then `cargo clippy --workspace --all-targets -- -D warnings`, then the same for
+/// each [`FeaturePass`] with its feature on.
 pub struct LintCommand;
 
 impl XtaskCommand for LintCommand {
@@ -83,6 +90,7 @@ impl XtaskCommand for LintCommand {
         StaticChecks::toolchain_pins()?;
         StaticChecks::logging_audit()?;
         StaticChecks::docs_links()?;
+        StaticChecks::project_map()?;
         StaticChecks::protected_cache()?;
 
         const DENY_WARNINGS: [&str; 3] = ["--", "-D", "warnings"];

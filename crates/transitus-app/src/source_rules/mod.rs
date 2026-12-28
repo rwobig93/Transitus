@@ -69,12 +69,47 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
-    /// The text before the first test module.
-    pub fn production(&self) -> &str {
-        self.text
-            .split("\n#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap_or_default()
+    /// The text without its test modules, see [`SourceFile::without_test_modules`].
+    pub fn production(&self) -> String {
+        Self::without_test_modules(&self.text)
+    }
+
+    /// `source` with every test module at column 0 blanked, so line numbers stay: a
+    /// `mod name;` declaration, or an inline module up to its closing brace at column 0.
+    pub fn without_test_modules(source: &str) -> String {
+        let lines: Vec<&str> = source.lines().collect();
+        let mut kept = lines.clone();
+        let mut at = 0;
+        while at < lines.len() {
+            if let Some(end) = Self::test_module_end(&lines, at) {
+                kept[at..end].fill("");
+                at = end;
+            } else {
+                at += 1;
+            }
+        }
+        kept.join("\n")
+    }
+
+    /// The line after the test module whose attribute is at `start`, if one is there.
+    fn test_module_end(lines: &[&str], start: usize) -> Option<usize> {
+        let attribute = lines[start];
+        if attribute != "#[cfg(test)]" && !attribute.starts_with("#[cfg(all(test,") {
+            return None;
+        }
+        // Further attributes and comments may stand between the two.
+        let item = (start + 1..lines.len())
+            .find(|&at| !lines[at].starts_with("#[") && !lines[at].starts_with("//"))?;
+        let declared = match lines[item].strip_prefix("pub") {
+            Some(rest) => rest.split_once(' ')?.1,
+            None => lines[item],
+        };
+        let body = declared.strip_prefix("mod ")?;
+        if body.ends_with(';') || body.ends_with('}') {
+            return Some(item + 1);
+        }
+        let close = (item + 1..lines.len()).find(|&at| lines[at] == "}");
+        Some(close.map_or(lines.len(), |at| at + 1))
     }
 
     /// Whether the whole file is test code: a test suite, or one of these rules with its
@@ -94,6 +129,28 @@ impl fmt::Display for SourceFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.root, self.path)
     }
+}
+
+#[test]
+fn a_test_module_declaration_does_not_end_the_scan() {
+    let source = "mod hsv;\n#[cfg(test)]\nmod tests;\n#[cfg(test)]\n#[path = \"x.rs\"]\n\
+                  pub(crate) mod test_support;\nfn after() {}";
+
+    assert_eq!(
+        SourceFile::without_test_modules(source),
+        "mod hsv;\n\n\n\n\n\nfn after() {}"
+    );
+}
+
+#[test]
+fn an_inline_test_module_is_skipped_up_to_its_closing_brace() {
+    let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {\n    }\n}\nfn b() {}\n\
+                  #[cfg(all(test, windows))]\nmod console {\n}\n#[cfg(test)]\nfn helper() {}";
+
+    assert_eq!(
+        SourceFile::without_test_modules(source),
+        "fn a() {}\n\n\n\n\n\nfn b() {}\n\n\n\n#[cfg(test)]\nfn helper() {}"
+    );
 }
 
 #[test]

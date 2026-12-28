@@ -2,7 +2,7 @@
 //! theme and their helpers) names no feature of the app, so features can depend on it and never
 //! the other way round.
 
-use super::GuiSources;
+use super::{GuiSources, SourceFile};
 
 /// The modules the UI layer may name.
 const UI_MODULES: [&str; 12] = [
@@ -94,12 +94,9 @@ fn tree(rest: &mut &str, above: &[String], paths: &mut Vec<Vec<String>>) {
     paths.push(path);
 }
 
-/// The source before its first test module, without its comment lines.
+/// The source without its test modules and comment lines.
 fn production_code(source: &str) -> String {
-    let end = source
-        .find("\n#[cfg(test)]\nmod tests")
-        .unwrap_or(source.len());
-    source[..end]
+    SourceFile::without_test_modules(source)
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect::<Vec<_>>()

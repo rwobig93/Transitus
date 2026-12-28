@@ -3,10 +3,10 @@
 //! `button`. A file that brings the `button` constructor in scope must be in [`ALLOWED`], with
 //! the reason it may.
 
-use super::GuiSources;
+use super::{GuiSources, SourceFile};
 
 /// Files that may use iced's own `button`, and why.
-const ALLOWED: [(&str, &str); 6] = [
+const ALLOWED: [(&str, &str); 7] = [
     (
         "contrast.rs",
         "reads the colors of button styles; no button is built",
@@ -24,6 +24,11 @@ const ALLOWED: [(&str, &str); 6] = [
         "non-interactive samples of the styles being edited",
     ),
     (
+        "panels/session_tree.rs",
+        "the folder marker of a row is pointer-only so a folder adds no Tab stop; Left and \
+         Right collapse and expand it in the tree",
+    ),
+    (
         "widgets/action_bar.rs",
         "the remote action bar is pointer-only so no focus competes with the remote keyboard; \
          its chords are also in the tab menu",
@@ -35,16 +40,9 @@ const ALLOWED: [(&str, &str); 6] = [
     ),
 ];
 
-/// The source before its first test item.
-fn before_any_test(source: &str) -> &str {
-    source
-        .find("#[cfg(test)]")
-        .map_or(source, |end| &source[..end])
-}
-
 /// Whether `source` brings iced's `button` constructor in scope or calls it by path.
 fn uses_plain_button(source: &str) -> bool {
-    let code = before_any_test(source);
+    let code = SourceFile::without_test_modules(source);
     if code.contains(concat!("widget::", "button", "(")) {
         return true;
     }
@@ -108,7 +106,9 @@ struct ProductionSource(String);
 
 impl ProductionSource {
     fn new(source: &str) -> Self {
-        let mut text = Self::without_comments_and_literals(source);
+        // A `mod tests;` declaration goes first: it has no block for the loop below to remove.
+        let source = SourceFile::without_test_modules(source);
+        let mut text = Self::without_comments_and_literals(&source);
         while let Some(start) = text.find("#[cfg(test)]") {
             let end = Self::block_end(&text, start).unwrap_or(text.len());
             text.replace_range(start..end, "");

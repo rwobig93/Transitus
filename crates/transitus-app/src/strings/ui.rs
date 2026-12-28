@@ -3,6 +3,17 @@
 
 use transitus_core::model::SessionAccent;
 
+pub const COLOR_PICKER_CLOSE_HINT: &str = "Esc closes the color picker";
+
+/// The keys of the open color picker, one line each under its controls.
+pub const COLOR_PICKER_HINTS: [&str; 3] = [
+    "Arrows: saturation and value",
+    "Page Up and Page Down: hue",
+    "Shift: larger steps, Enter or Esc: close",
+];
+
+pub const COLOR_PICKER_NAME: &str = "Color picker";
+
 pub const CONTEXT_MENU_CLOSE_HINT: &str = "Esc closes the menu";
 
 pub const CONTEXT_MENU_NAME: &str = "Context menu";

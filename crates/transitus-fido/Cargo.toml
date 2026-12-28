@@ -37,10 +37,10 @@ zeroize = "1.9.0"
 # dependency) polls its signal stream.
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-core = "0.3.34"
-zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
+zbus = { version = "5.19.1", default-features = false, features = ["async-io"] }
 
 [dev-dependencies]
 # The BlueZ module is built and tested on every platform.
 futures-core = "0.3.34"
 tokio = { version = "1.53.1", features = ["rt", "macros"] }
-zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
+zbus = { version = "5.19.1", default-features = false, features = ["async-io"] }

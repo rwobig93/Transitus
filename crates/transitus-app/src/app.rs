@@ -513,15 +513,16 @@ impl App {
         #[cfg(feature = "gpu-fault-injection")]
         crate::widgets::gpu_probe::FaultInjection::on_update();
         let pointer_move = matches!(&message, Message::Windows(inner) if inner.is_pointer_move());
-        let pass = self.update_timing.begin(&message, pointer_move);
+        let mut pass = self.update_timing.begin(&message, pointer_move);
         let vault = self.session_lock.state();
         let profiles_focused = self.is_profiles_focus(&message);
         let ticked = matches!(message, Message::SessionLock(session_lock::Message::Tick));
         let task = self.route(message);
+        pass.routed();
         // A pointer move over a display only goes to its session, which routing did. It changes
         // none of what the passes below catch up on, and the next other message runs them.
         if pointer_move {
-            crate::update_timing::UpdateTiming::end(pass);
+            self.update_timing.end(pass);
             return task;
         }
         #[cfg(test)]
@@ -617,7 +618,7 @@ impl App {
             self.sync_paste_reviews(),
             self.sync_modal_keyboard(),
         ]);
-        crate::update_timing::UpdateTiming::end(pass);
+        self.update_timing.end(pass);
         batch
     }
 

@@ -1,5 +1,6 @@
-//! A debug diagnostic for the app's update pass: it names the messages that took long and counts
-//! pointer moves per second, so a lag reported against one window layout can be measured.
+//! A debug diagnostic for the app's update pass: it names the messages that took long, counts
+//! pointer moves per second and sums per second what routing and the catch-up work after it cost,
+//! so a lag reported against one window layout can be measured.
 
 use std::fmt::{self, Write};
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ const WINDOW: Duration = Duration::from_secs(1);
 pub struct UpdateTiming {
     moves: u32,
     window_start: Option<Instant>,
+    costs: CostWindow,
     /// Passes that went on past routing to the catch-up work, for tests of what skips it.
     #[cfg(test)]
     pub catch_ups: usize,
@@ -25,6 +27,51 @@ pub struct Pass {
     started: Instant,
     /// The message's name, only kept while debug logging is on.
     label: Option<String>,
+    /// When routing ended, only taken while debug logging is on.
+    routed: Option<Instant>,
+}
+
+impl Pass {
+    /// Marks the end of routing: what follows is catch-up work.
+    pub fn routed(&mut self) {
+        if self.label.is_some() {
+            self.routed = Some(Instant::now());
+        }
+    }
+}
+
+/// What the passes of one window cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Costs {
+    messages: u32,
+    catch_up: Duration,
+    longest_catch_up: Duration,
+    routing: Duration,
+}
+
+/// Sums pass costs over windows of [`WINDOW`].
+#[derive(Debug, Default)]
+struct CostWindow {
+    start: Option<Instant>,
+    costs: Costs,
+}
+
+impl CostWindow {
+    /// Adds one pass. A pass that starts after the window ran out opens the next one and returns
+    /// the sums of the finished window.
+    fn add(&mut self, started: Instant, routed: Instant, ended: Instant) -> Option<Costs> {
+        let start = *self.start.get_or_insert(started);
+        let finished = (started.saturating_duration_since(start) >= WINDOW).then(|| {
+            self.start = Some(started);
+            std::mem::take(&mut self.costs)
+        });
+        let catch_up = ended.saturating_duration_since(routed);
+        self.costs.messages += 1;
+        self.costs.catch_up += catch_up;
+        self.costs.longest_catch_up = self.costs.longest_catch_up.max(catch_up);
+        self.costs.routing += routed.saturating_duration_since(started);
+        finished
+    }
 }
 
 impl UpdateTiming {
@@ -51,16 +98,30 @@ impl UpdateTiming {
         Pass {
             started,
             label: enabled.then(|| Self::label(message)),
+            routed: None,
         }
     }
 
-    /// Logs the pass when it was slow.
-    pub fn end(pass: Pass) {
-        let took = pass.started.elapsed();
-        if took >= SLOW
-            && let Some(label) = pass.label
-        {
-            tracing::debug!(took_ms = took.as_secs_f32() * 1000.0, message = %label, "slow app update");
+    /// While debug logging is on: logs the pass when it was slow, and the sums of a window that
+    /// ran out.
+    pub fn end(&mut self, pass: Pass) {
+        let Some(label) = pass.label else {
+            return;
+        };
+        let ended = Instant::now();
+        let took = ended.saturating_duration_since(pass.started);
+        if took >= SLOW {
+            tracing::debug!(took_ms = millis(took), message = %label, "slow app update");
+        }
+        let routed = pass.routed.unwrap_or(ended);
+        if let Some(costs) = self.costs.add(pass.started, routed, ended) {
+            tracing::debug!(
+                messages = costs.messages,
+                catch_up_ms = millis(costs.catch_up),
+                longest_catch_up_ms = millis(costs.longest_catch_up),
+                routing_ms = millis(costs.routing),
+                "app updates in the last window"
+            );
         }
     }
 
@@ -70,6 +131,10 @@ impl UpdateTiming {
         let _ = write!(label, "{message:?}");
         label.0
     }
+}
+
+fn millis(duration: Duration) -> f32 {
+    duration.as_secs_f32() * 1000.0
 }
 
 /// A string that refuses more than [`LABEL_CHARS`] characters, so formatting a large message
@@ -102,5 +167,42 @@ mod tests {
         let label = UpdateTiming::label(&Big(vec![7; 100_000]));
         assert_eq!(label.chars().count(), LABEL_CHARS);
         assert!(label.starts_with("Big("));
+    }
+
+    #[test]
+    fn a_window_reports_catch_up_time_apart_from_routing() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut window = CostWindow::default();
+
+        assert_eq!(window.add(at(0), at(3), at(4)), None);
+        assert_eq!(window.add(at(500), at(501), at(506)), None);
+
+        assert_eq!(
+            window.add(at(1000), at(1002), at(1009)),
+            Some(Costs {
+                messages: 2,
+                catch_up: Duration::from_millis(6),
+                longest_catch_up: Duration::from_millis(5),
+                routing: Duration::from_millis(4),
+            })
+        );
+        assert_eq!(window.costs.messages, 1);
+        assert_eq!(window.costs.catch_up, Duration::from_millis(7));
+    }
+
+    #[test]
+    fn nothing_is_summed_while_debug_logging_is_off() {
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
+            let mut timing = UpdateTiming::default();
+            let mut pass = timing.begin(&"message", false);
+            pass.routed();
+            assert_eq!(pass.routed, None);
+
+            timing.end(pass);
+
+            assert_eq!(timing.costs.start, None);
+            assert_eq!(timing.costs.costs, Costs::default());
+        });
     }
 }

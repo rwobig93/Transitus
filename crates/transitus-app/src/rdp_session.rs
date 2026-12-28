@@ -186,6 +186,20 @@ pub enum Message {
     },
 }
 
+impl Message {
+    /// The tab whose remote display frame this message announces.
+    pub fn traffic_tab(&self) -> Option<TabId> {
+        match self {
+            Self::Event {
+                tab,
+                event: RdpEvent::Frame,
+                ..
+            } => Some(*tab),
+            _ => None,
+        }
+    }
+}
+
 /// A connect the vault credential answers completely (username, and password or smart card), or
 /// a manual reconnect that resumes the server's session with the tab's account ([`resume`]), so
 /// no account dialog is shown; the monitors are the run or saved choice.

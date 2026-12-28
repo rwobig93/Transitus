@@ -79,6 +79,7 @@ mod restore_windows;
 mod script_windows_open;
 mod session_details;
 mod session_properties;
+mod session_traffic;
 mod session_warnings_window;
 mod settings_row;
 mod settings_window;

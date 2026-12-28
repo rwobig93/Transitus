@@ -176,6 +176,20 @@ pub enum Message {
     Prompt(prompt::Message),
 }
 
+impl Message {
+    /// The tab whose remote display frame this message announces.
+    pub fn traffic_tab(&self) -> Option<TabId> {
+        match self {
+            Self::Session {
+                tab,
+                event: SessionEvent::Redraw,
+                ..
+            } => Some(*tab),
+            _ => None,
+        }
+    }
+}
+
 /// What connecting needs from the rest of the app, read at connect time.
 pub struct ConnectEnv<'a> {
     pub data_dir: Option<&'a Path>,

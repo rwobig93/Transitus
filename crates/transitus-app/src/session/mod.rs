@@ -164,6 +164,21 @@ pub enum Message {
     },
 }
 
+impl Message {
+    /// The tab whose terminal output this message carries or parses.
+    pub fn traffic_tab(&self) -> Option<TabId> {
+        match self {
+            Self::Pump {
+                tab,
+                event: PumpEvent::Output(_) | PumpEvent::Idle,
+                ..
+            }
+            | Self::Drain { tab } => Some(*tab),
+            _ => None,
+        }
+    }
+}
+
 /// What the app has to run after a session call.
 pub type Effects = window_modes::Effects<Message>;
 

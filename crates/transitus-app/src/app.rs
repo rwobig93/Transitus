@@ -344,6 +344,19 @@ pub enum Message {
     SendOptions(window::Id, send_options::Message),
 }
 
+impl Message {
+    /// The tab whose terminal output or remote display frame this message is about. Such
+    /// messages come at a high rate.
+    fn traffic_tab(&self) -> Option<TabId> {
+        match self {
+            Self::Session(message) => message.traffic_tab(),
+            Self::Rdp(message) => message.traffic_tab(),
+            Self::Vnc(message) => message.traffic_tab(),
+            _ => None,
+        }
+    }
+}
+
 /// The widget id of the toolbar connect bar's input.
 const TOOLBAR_CONNECT_ID: &str = "toolbar-connect-input";
 /// How many backups the session store keeps of each session.
@@ -517,11 +530,22 @@ impl App {
         let vault = self.session_lock.state();
         let profiles_focused = self.is_profiles_focus(&message);
         let ticked = matches!(message, Message::SessionLock(session_lock::Message::Tick));
+        let traffic = message
+            .traffic_tab()
+            .map(|tab| (tab, self.link_of(tab), self.modal_open()));
         let task = self.route(message);
         pass.routed();
-        // A pointer move over a display only goes to its session, which routing did. It changes
-        // none of what the passes below catch up on, and the next other message runs them.
-        if pointer_move {
+        // A pointer move over a display only goes to its session, which routing did. Terminal
+        // output and display frames only change what is drawn, unless the tab's connection, the
+        // vault or an open dialog changed with them (a frame closes questions that were
+        // withdrawn). The next other message, at the latest the render health tick once a second,
+        // runs the passes below.
+        let only_drawn = traffic.is_some_and(|(tab, link, modal)| {
+            self.link_of(tab) == link
+                && self.modal_open() == modal
+                && self.session_lock.state() == vault
+        });
+        if pointer_move || only_drawn {
             self.update_timing.end(pass);
             return task;
         }
@@ -620,6 +644,15 @@ impl App {
         ]);
         self.update_timing.end(pass);
         batch
+    }
+
+    /// The connection state of `tab` as its owner has it now. A terminal or RDP tab's mark is
+    /// only as new as the last catch-up, so their sessions are asked too; a VNC tab keeps its
+    /// own mark.
+    fn link_of(&self, tab: TabId) -> (Option<ConnectionState>, Option<workspace::ConnState>) {
+        let session = self.sessions.state(tab).or_else(|| self.rdp.state(tab));
+        let mark = self.find_tab(tab).map(workspace::Tab::connection);
+        (session.cloned(), mark)
     }
 
     /// Reads the consent file again, off the UI thread, when the Settings window is open and the

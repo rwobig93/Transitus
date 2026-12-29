@@ -376,7 +376,8 @@ const EXIT_SCRIPTS_POPUP: &str = "exit-scripts";
 #[derive(Clone, Copy)]
 enum Initiator {
     User,
-    /// A script or the local API: never opens the vault unlock dialog.
+    /// A script, a trigger or the local API: never opens the vault unlock dialog, and is refused
+    /// a session whose tag credential is not known without it.
     Automation,
 }
 
@@ -2377,7 +2378,7 @@ impl App {
         initiator: Initiator,
     ) -> Task<Message> {
         // VNC sessions open their own tab kind; everything else is the session layer's.
-        if let Some(task) = self.vnc_action(&action) {
+        if let Some(task) = self.vnc_action(&action, initiator) {
             return task;
         }
         match action {
@@ -2385,10 +2386,16 @@ impl App {
             // quick connect has no saved session and connects to the host directly.
             // An RDP session opens a remote display tab instead.
             session_tree::Action::Connect(id) => {
-                if let Some(effects) =
-                    self.rdp
-                        .connect_saved(id, self.settings.effective(), self.settings.locked())
-                {
+                let connect_rdp = match initiator {
+                    Initiator::User => RdpSessions::connect_saved,
+                    Initiator::Automation => RdpSessions::connect_unattended,
+                };
+                if let Some(effects) = connect_rdp(
+                    &mut self.rdp,
+                    id,
+                    self.settings.effective(),
+                    self.settings.locked(),
+                ) {
                     return self.rdp_opened(effects);
                 }
                 let before = self.sessions.tabs().count();
@@ -2833,13 +2840,21 @@ impl App {
     }
 
     /// Opens a VNC tab when `action` connects a VNC session; `None` for anything else.
-    fn vnc_action(&mut self, action: &session_tree::Action) -> Option<Task<Message>> {
+    fn vnc_action(
+        &mut self,
+        action: &session_tree::Action,
+        initiator: Initiator,
+    ) -> Option<Task<Message>> {
         let sessions = &self.sessions;
         let chains = |username: &str, tab| sessions.chain_connector(username, tab);
         let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
         let opened = match action {
             session_tree::Action::Connect(id) => {
-                self.vnc.connect_saved(*id, &env, &mut self.windows)?
+                let connect = match initiator {
+                    Initiator::User => crate::vnc::VncSessions::connect_saved,
+                    Initiator::Automation => crate::vnc::VncSessions::connect_unattended,
+                };
+                connect(&mut self.vnc, *id, &env, &mut self.windows)?
             }
             session_tree::Action::QuickConnect(request) => {
                 self.vnc.connect_quick(request, &env, &mut self.windows)?

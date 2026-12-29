@@ -181,7 +181,7 @@ async fn a_file_tab_and_a_vnc_tab_feed_the_pill_and_the_window() {
     assert!(texts(app.view(window)).contains(&"Plain FTP sends everything unencrypted".to_owned()));
 
     let closed = crate::session::test_support::ClosedPort::reserve();
-    let _ = app.vnc_action(&session_tree::Action::QuickConnect(
+    let _ = app.session_tree_action(session_tree::Action::QuickConnect(
         session_tree::QuickConnect {
             protocol: session_tree::QuickProtocol::Vnc,
             username: None,

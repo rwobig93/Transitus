@@ -221,7 +221,7 @@ async fn a_vnc_question_is_a_dialog_in_the_window_of_its_tab_and_takes_the_keybo
     let main = app.windows.main_window();
     let [(_, alpha), (_, bravo)] = session_windows(&mut app, ["alpha", "bravo"]);
     let closed = crate::session::test_support::ClosedPort::reserve();
-    let _ = app.vnc_action(&session_tree::Action::QuickConnect(
+    let _ = app.session_tree_action(session_tree::Action::QuickConnect(
         session_tree::QuickConnect {
             protocol: session_tree::QuickProtocol::Vnc,
             username: None,

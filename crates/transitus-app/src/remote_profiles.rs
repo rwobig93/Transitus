@@ -39,20 +39,38 @@ pub struct RemoteLook {
 #[derive(Clone, Debug, Default)]
 pub struct ProfileInputs {
     vault: VaultSlot,
+    unattended: bool,
 }
 
 impl ProfileInputs {
     /// Inputs whose sessions resolve an unset credential by their tags over `vault`.
     pub fn with_vault(vault: VaultSlot) -> Self {
-        Self { vault }
+        Self {
+            vault,
+            unattended: false,
+        }
+    }
+
+    /// These inputs for a connect nobody attends: a session, or a jump host of it, whose tag
+    /// credential is not known yet is refused ([`VaultSlot::apply_tags_unattended`]).
+    pub fn unattended(&self) -> Self {
+        Self {
+            unattended: true,
+            ..self.clone()
+        }
     }
 
     /// The profiles under `dir` as they are now; the built-ins alone without a data directory.
     pub fn load(&self, dir: Option<&Path>) -> ProtocolProfileSet {
-        self.vault.apply_tags(match dir {
+        let profiles = match dir {
             Some(dir) => ProtocolProfileSet::load(dir, &PolicyBaseline::default()),
             None => ProtocolProfileSet::new(&PolicyBaseline::default()),
-        })
+        };
+        if self.unattended {
+            self.vault.apply_tags_unattended(profiles)
+        } else {
+            self.vault.apply_tags(profiles)
+        }
     }
 
     /// Whether connecting RDP or VNC `session` over `profiles` reads a stored credential, its own

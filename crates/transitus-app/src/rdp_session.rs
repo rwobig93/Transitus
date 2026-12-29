@@ -600,6 +600,25 @@ impl RdpSessions {
         Some(self.ask_account(target, None, false))
     }
 
+    /// [`Self::connect_saved`] for a script or the local API: a session whose tag credential, or
+    /// a jump host's, is not known before the vault's first unlock is refused. The reconnects of
+    /// a session that was connected are those of any other.
+    pub fn connect_unattended(
+        &mut self,
+        id: SessionId,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Option<Effects> {
+        self.remember_policy(effective, locked);
+        let target = self.profiles.unattended().saved_target(
+            self.data_dir.as_deref(),
+            id,
+            &effective.proxy,
+            locked.proxy,
+        )?;
+        Some(self.ask_account(target, None, false))
+    }
+
     /// Connects a one-time connect resolved to `plan` when it opens RDP; `None` otherwise. The
     /// saved session is connected as stored, another protocol's session like a quick connect
     /// (`spec::one_time`).

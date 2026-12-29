@@ -14,6 +14,7 @@ use crate::widgets::remote_display::RemoteDisplay;
 use crate::workspace::Content;
 
 mod reconnect_matrix;
+mod unattended_connect;
 
 const MASTER: &str = "master password";
 

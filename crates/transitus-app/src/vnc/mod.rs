@@ -272,6 +272,24 @@ impl VncSessions {
         Some(self.open(target, env, windows))
     }
 
+    /// [`Self::connect_saved`] for a script or the local API: a session whose tag credential, or
+    /// a jump host's, is not known before the vault's first unlock is refused. The reconnects of
+    /// a session that was connected are those of any other.
+    pub fn connect_unattended(
+        &mut self,
+        id: SessionId,
+        env: &ConnectEnv<'_>,
+        windows: &mut WindowModes,
+    ) -> Option<Effects> {
+        let target = env.profiles.unattended().saved_target(
+            env.data_dir,
+            id,
+            env.proxy,
+            env.locked_proxy,
+        )?;
+        Some(self.open(target, env, windows))
+    }
+
     /// The target of saved session `id`; `None` when it is missing, unreadable or not VNC.
     fn saved_target(id: SessionId, env: &ConnectEnv<'_>) -> Option<Result<VncTarget, String>> {
         env.profiles

@@ -242,7 +242,11 @@ fn an_unattended_connect_is_refused_while_the_tag_credential_is_unknown() {
         assert_eq!(h.sessions.tabs().count(), 0);
         let text = notice(&mut h);
         assert!(
-            text.contains(strings::VAULT_TAGS_LOCKED_UNATTENDED),
+            text.contains(
+                "the vault is locked, so the credential the session's tags choose is not known. A \
+                 script or the local API does not connect such a session: unlock the vault once, or \
+                 give the session a credential of its own or None"
+            ),
             "{text}"
         );
         let _ = h.sessions.prompts.update(PromptMessage::Dismiss);

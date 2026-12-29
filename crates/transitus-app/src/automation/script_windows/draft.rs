@@ -735,11 +735,11 @@ impl SettingsDraft {
             .is_none_or(|entry| entry != Self::compacted(self.loaded.clone()))
     }
 
-    /// Whether every value fits its declaration and the triggers can be saved.
+    /// Whether every value fits its declaration and changed triggers can be saved.
     pub fn is_valid(&self) -> bool {
         self.params.iter().all(|param| param.to_override().is_ok())
             && self.scopes.iter().all(|scope| scope.to_scope().is_ok())
-            && self.schedule.error().is_none()
+            && !self.schedule.blocks_save()
     }
 
     /// The entry to save: the loaded one with the draft's choices in place, so a choice this

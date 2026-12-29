@@ -657,7 +657,8 @@ impl ScriptSettings {
     /// Changes the entry of `identity` under the lock: reads the file again, applies `change`,
     /// drops the entry when it chose nothing and writes the file atomically (removing it when no
     /// entry is left). An invalid file or an entry breaking a limit is refused with nothing
-    /// written. Blocks while another writer holds the lock, so call it from a blocking thread.
+    /// written; triggers `change` leaves alone are written back as they are, valid or not. Blocks
+    /// while another writer holds the lock, so call it from a blocking thread.
     pub fn update(
         &self,
         identity: &ScriptIdentity,
@@ -697,15 +698,18 @@ impl ScriptSettings {
         let mut entries = self.read().map_err(|err| invalid(err.to_string()))?;
         for identity in identities {
             let mut entry = entries.remove(identity).unwrap_or_default();
+            let stored_triggers = entry.triggers.clone();
             change(identity, &mut entry).map_err(|err| invalid(err.to_string()))?;
             entry.compact();
             entry
                 .check()
                 .map_err(|problem| invalid(format!("{identity}: {problem}")))?;
-            entry
-                .triggers
-                .validate()
-                .map_err(|err| invalid(format!("{identity}: {err}")))?;
+            if entry.triggers != stored_triggers {
+                entry
+                    .triggers
+                    .validate()
+                    .map_err(|err| invalid(format!("{identity}: {err}")))?;
+            }
             if !entry.is_empty() {
                 entries.insert(identity.clone(), entry);
             }
@@ -1443,6 +1447,39 @@ mod tests {
             Some(DefaultValue::Text("/srv".into()))
         );
         assert_eq!(entry.triggers.specs().len(), 1);
+    }
+
+    #[test]
+    fn a_cron_schedule_that_cannot_be_read_survives_saves_and_is_refused_only_when_changed() {
+        const UNREADABLE: &str = "cron = \"0 0 5, * *\"";
+        let lab = Lab::new();
+        lab.write(&format!(
+            "version = 1\n[[script]]\nid = \"a.lua\"\n\
+             [[script.trigger]]\nkind = \"cron\"\n{UNREADABLE}\n\
+             [[script.trigger]]\nkind = \"every_unlock\"\n"
+        ));
+        let (script, other) = (id("a.lua"), id("b.lua"));
+        let stored = lab.settings().load().triggers(&script);
+        assert_eq!(stored.specs().len(), 2);
+
+        for saved in [&other, &script] {
+            lab.settings()
+                .update(saved, |entry| entry.ask = Some(AskSetting::Never))
+                .expect("save");
+            assert!(lab.text().contains(UNREADABLE), "{}", lab.text());
+            assert_eq!(lab.settings().load().triggers(&script), stored);
+        }
+
+        let before = lab.text();
+        let off = stored.specs().iter().map(|spec| TriggerSpec {
+            enabled: false,
+            ..spec.clone()
+        });
+        let result = lab
+            .settings()
+            .set_triggers(&script, ScriptTriggers::new(off.collect()));
+        assert!(matches!(result, Err(ScriptSettingsError::Invalid { .. })));
+        assert_eq!(lab.text(), before);
     }
 
     #[test]

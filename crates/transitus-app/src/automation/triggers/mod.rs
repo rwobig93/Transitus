@@ -303,6 +303,7 @@ impl TriggerHub {
 
 #[cfg(test)]
 mod trigger_events_hub {
+    use crate::widgets::test_support::log_capture::Capture;
     use transitus_core::model::{ScriptIdentity, ScriptTriggers, TriggerKind, TriggerSpec};
 
     use super::*;
@@ -387,6 +388,30 @@ mod trigger_events_hub {
         let mut hub = TriggerHub::default();
         hub.event(TriggerEvent::AppStarted, Now::system());
         assert!(hub.take_due().is_empty());
+    }
+
+    #[test]
+    fn a_cron_expression_in_the_file_that_cannot_be_read_is_warned_about_and_stays_there() {
+        let capture = Capture::global();
+        let dir = tempfile::tempdir().expect("dir");
+        let settings = ScriptSettings::in_config_dir(dir.path());
+        let text = "version = 1\n\n[[script]]\nid = \"old-schedule.lua\"\n\n\
+                    [[script.trigger]]\nkind = \"cron\"\ncron = \"0 0 5, * *\"\n";
+        std::fs::write(settings.file(), text).expect("write");
+        let mut hub = TriggerHub::default();
+        hub.open(settings.clone(), &dir.path().join("automation"));
+
+        assert!(run_all(&mut hub, vec![TriggerEvent::Tick; 2]).is_empty());
+        let script = id("old-schedule.lua");
+        let specs = settings.load().triggers(&script).specs().to_vec();
+        assert_eq!(hub.next_run(&script, &specs, Local::now()), None);
+        assert!(capture.logged().lines().any(|line| {
+            line.contains("old-schedule.lua") && line.contains("the cron expression cannot be read")
+        }));
+        assert_eq!(
+            std::fs::read_to_string(settings.file()).expect("read"),
+            text
+        );
     }
 
     #[test]

@@ -586,7 +586,8 @@ pub fn schedule_error(error: transitus_core::model::TriggersError) -> &'static s
         TriggersError::BadJitter => "A start jitter is longer than 60 minutes",
         TriggersError::BadScope => "A session trigger names 1 to 64 sessions",
         TriggersError::BadCron => {
-            "A cron expression needs 5 fields: minute hour day-of-month month day-of-week"
+            "The cron expression cannot be read. It needs 5 fields with valid values: minute hour \
+             day-of-month month day-of-week"
         }
     }
 }

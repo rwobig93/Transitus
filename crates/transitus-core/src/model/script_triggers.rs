@@ -27,8 +27,9 @@
 //! ```
 //!
 //! The types are pure data. A trigger that cannot be read (an unknown `kind`, a bad time) is
-//! dropped on load without touching the rest of the script's entry; [`ScriptTriggers::validate`]
-//! is the check applied before a change is saved.
+//! dropped on load without touching the rest of the script's entry. A cron trigger is kept with the
+//! text it has, also when [`CronSchedule`] cannot read it: it never runs, and the user can correct
+//! it. [`ScriptTriggers::validate`] is the check applied before a change is saved.
 
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -250,7 +251,7 @@ pub struct TriggerSpec {
     /// Only meaningful for the session kinds: which sessions count.
     pub scope: SessionScope,
     /// Only meaningful for `Cron`: the 5-field expression (minute hour day-of-month month
-    /// day-of-week).
+    /// day-of-week). One read from a file may not parse; such a trigger never runs.
     pub cron: String,
 }
 
@@ -412,9 +413,7 @@ impl TryFrom<RawSpec> for TriggerSpec {
         };
         let cron = match (kind, raw.cron) {
             (TriggerKind::Cron, expression) => {
-                let expression = expression.ok_or("`cron` needs a `cron` expression")?;
-                CronSchedule::parse(&expression).map_err(|err| err.to_string())?;
-                expression
+                expression.ok_or("`cron` needs a `cron` expression")?
             }
             _ => String::new(),
         };
@@ -475,7 +474,10 @@ pub enum TriggersError {
     BadJitter,
     #[error("a session trigger names 1 to 64 sessions")]
     BadScope,
-    #[error("a cron expression needs 5 fields: minute, hour, day of month, month, day of week")]
+    #[error(
+        "a cron expression cannot be read: it needs 5 fields with valid values (minute, hour, day \
+         of month, month, day of week)"
+    )]
     BadCron,
 }
 
@@ -510,6 +512,14 @@ impl ScriptTriggers {
 
     pub fn has_enabled(&self) -> bool {
         self.enabled().next().is_some()
+    }
+
+    /// These without a cron trigger whose expression cannot be read.
+    pub fn readable(&self) -> Self {
+        let is_readable = |spec: &&TriggerSpec| {
+            spec.kind != TriggerKind::Cron || CronSchedule::parse(&spec.cron).is_ok()
+        };
+        Self(self.0.iter().filter(is_readable).cloned().collect())
     }
 
     /// Checks the limits: see the constants. Applied before saving, not when reading.
@@ -914,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn cron_and_network_triggers_round_trip_and_a_bad_expression_is_dropped_on_load() {
+    fn cron_and_network_triggers_round_trip_and_a_bad_expression_is_kept_as_written() {
         let holder = Holder {
             trigger: ScriptTriggers::new(vec![
                 cron("*/10 * * * *"),
@@ -937,20 +947,15 @@ cron = \"* * * * *\"
         let plain = toml::to_string(&stray).expect("render");
         assert!(!plain.contains("cron"), "{plain}");
 
-        for body in [
-            "",
-            "cron = \"* * * * * *\"
-",
-            "cron = \"soon\"
-",
-        ] {
-            let dropped: Holder = toml::from_str(&format!(
-                "[[trigger]]
-kind = \"cron\"
-{body}"
-            ))
-            .expect("parse");
-            assert!(dropped.trigger.is_empty(), "{body}");
+        let dropped: Holder = toml::from_str("[[trigger]]\nkind = \"cron\"\n").expect("parse");
+        assert!(dropped.trigger.is_empty(), "no expression at all");
+
+        for bad in ["0 0 5, * *", "* * * * * *", " soon "] {
+            let text = format!("[[trigger]]\nkind = \"cron\"\ncron = \"{bad}\"\n");
+            let kept: Holder = toml::from_str(&text).expect("parse");
+            assert_eq!(kept.trigger, ScriptTriggers::new(vec![cron(bad)]));
+            assert_eq!(kept.trigger.validate(), Err(TriggersError::BadCron));
+            assert_eq!(toml::to_string(&kept).expect("render"), text);
         }
     }
 

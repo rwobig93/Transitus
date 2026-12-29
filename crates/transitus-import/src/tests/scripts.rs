@@ -464,18 +464,44 @@ fn network_change_and_cron_triggers_are_exported_and_apply_on_import() {
         json.contains("network_change") && json.contains("*/15 8-18 * * mon-fri"),
         "{json}"
     );
+}
 
+#[test]
+fn a_cron_trigger_that_cannot_be_read_is_not_imported_and_one_stored_here_stays() {
     let unreadable: PortableScripts = serde_json::from_str(&format!(
-        r#"{{"scripts":[{{"id":"{LIBRARY}","triggers":[{{"kind":"cron"}},{{"kind":"cron","cron":"0 0 * * * *"}},{{"kind":"network_change"}}]}}]}}"#
+        r#"{{"scripts":[{{"id":"{LIBRARY}","triggers":[{{"kind":"cron"}},{{"kind":"cron","cron":"0 0 5, * *"}},{{"kind":"network_change"}}]}}]}}"#
     ))
-    .expect("a cron trigger that cannot be read drops only itself");
-    let kept: Vec<_> = unreadable.scripts[0]
-        .triggers
-        .specs()
-        .iter()
-        .map(|spec| spec.kind)
-        .collect();
-    assert_eq!(kept, [TriggerKind::NetworkChange]);
+    .expect("scripts");
+    let labels = crate::scripts::VaultLabels::default();
+
+    let target = Install::new();
+    let folder = ScriptConfigFolder::new(&target.config(), &ALL);
+    unreadable
+        .apply(&folder, &labels, &mut Vec::new())
+        .expect("apply");
+    assert_eq!(
+        target.entry(LIBRARY).triggers,
+        ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::NetworkChange)]),
+        "the cron trigger drops only itself"
+    );
+
+    let here = Install::new();
+    let settings = ScriptSettings::in_config_dir(&here.config());
+    let stored = format!(
+        "version = 1\n\n[[script]]\nid = \"{LIBRARY}\"\n\n\
+         [[script.trigger]]\nkind = \"cron\"\ncron = \"0 0 5, * *\"\n"
+    );
+    std::fs::create_dir_all(here.config()).expect("config folder");
+    std::fs::write(settings.file(), &stored).expect("write");
+    let folder = ScriptConfigFolder::new(&here.config(), &ALL);
+    let changes = unreadable
+        .apply(&folder, &labels, &mut Vec::new())
+        .expect("apply");
+    assert!(changes[0].triggers_dropped);
+    assert_eq!(
+        std::fs::read_to_string(settings.file()).expect("read"),
+        stored
+    );
 }
 
 #[test]

@@ -1952,6 +1952,35 @@ async fn save_writes_the_triggers_with_the_behaviors_and_a_behaviors_save_keeps_
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cron_schedule_that_cannot_be_read_is_shown_and_written_back_with_other_choices() {
+    let stored = ScriptTriggers::new(vec![TriggerSpec {
+        cron: "0 0 5, * *".to_owned(),
+        ..TriggerSpec::new(TriggerKind::Cron)
+    }]);
+    let store = Arc::new(RecordingStore::default());
+    let store_dyn: Arc<dyn SettingsStore> = store.clone();
+    let mut window = scheduled(CapsDetails {
+        entry: ScriptEntry {
+            triggers: stored.clone(),
+            ..ScriptEntry::default()
+        },
+        parameters: vec![parameter("folder", "text")],
+        ..caps()
+    })
+    .with_store(Some(store_dyn));
+    assert!(mentions(&window, "The cron expression cannot be read"));
+
+    let _ = window.update(Message::Ask(AskChoice::Set(AskSetting::Never)));
+    assert!(window.can_save());
+    let save = window.update(Message::Save).task;
+    settle(&mut window, save).await;
+
+    let (_, written) = store.saved.lock().expect("lock")[0].clone();
+    assert_eq!(written.ask, Some(AskSetting::Never));
+    assert_eq!(written.triggers, stored);
+}
+
 fn scoped_names() -> (ScopeNames, ScopeTarget, ScopeTarget) {
     let (session, profile) = (SessionId::random(), ProtocolProfileId::random());
     let names = ScopeNames::new(

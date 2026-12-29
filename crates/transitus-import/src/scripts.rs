@@ -339,8 +339,10 @@ impl PortableScript {
     /// `current` with this script's choices in place of its own: the ask, result window,
     /// defaults, vault fields and triggers, and the defaults of each scope the file holds. A
     /// vault field reads the entry `labels` finds by its label; one it does not find is left
-    /// out. Secret bindings and the scopes the file does not hold stay. Triggers that break the
-    /// limits are not taken (the second value is then `true`) and the current ones stay.
+    /// out. Secret bindings and the scopes the file does not hold stay. A cron trigger that cannot
+    /// be read is not taken. Triggers that break the limits are not taken (the second value is then
+    /// `true`) and the current ones stay; so do they when the file and `current` both have a cron
+    /// trigger that cannot be read, which nothing but the user removes.
     fn over(&self, current: &ScriptEntry, labels: &VaultLabels) -> (ScriptEntry, bool) {
         let mut entry = current.clone();
         entry.ask = self.ask;
@@ -360,9 +362,11 @@ impl PortableScript {
             *entry.scope_mut(scope.target) = scope.as_scope(labels);
         }
         entry.scopes.retain(|scope| !scope.is_empty());
-        let dropped = self.triggers.validate().is_err();
+        let triggers = self.triggers.readable();
+        let dropped = triggers.validate().is_err()
+            || (triggers != self.triggers && current.triggers != current.triggers.readable());
         if !dropped {
-            entry.triggers = self.triggers.clone();
+            entry.triggers = triggers;
         }
         (entry, dropped)
     }

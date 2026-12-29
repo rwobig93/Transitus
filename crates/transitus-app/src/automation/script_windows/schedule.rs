@@ -315,7 +315,7 @@ impl ScheduleDraft {
             saved: saved.clone(),
             baseline: None,
         };
-        draft.baseline = draft.triggers().ok();
+        draft.baseline = draft.described().ok();
         draft
     }
 
@@ -409,6 +409,15 @@ impl ScheduleDraft {
 
     /// The triggers the rows describe, or the plain-words reason they cannot be saved.
     pub fn triggers(&self) -> Result<ScriptTriggers, String> {
+        let triggers = self.described()?;
+        triggers
+            .validate()
+            .map_err(|err| strings::schedule_error(err).to_owned())?;
+        Ok(triggers)
+    }
+
+    /// The triggers the rows describe, which may break a limit of [`ScriptTriggers::validate`].
+    fn described(&self) -> Result<ScriptTriggers, String> {
         let mut specs = Vec::new();
         for row in &self.fixed {
             let scope = if row.kind.has_scope() {
@@ -492,11 +501,7 @@ impl ScheduleDraft {
                 spec.jitter_secs = secs;
             }
         }
-        let triggers = ScriptTriggers::new(specs);
-        triggers
-            .validate()
-            .map_err(|err| strings::schedule_error(err).to_owned())?;
-        Ok(triggers)
+        Ok(ScriptTriggers::new(specs))
     }
 
     /// The random spread typed in, `None` while it is untouched.
@@ -546,15 +551,22 @@ impl ScheduleDraft {
         }
     }
 
-    /// Why the rows cannot be saved.
+    /// Why the rows cannot be saved; also of rows nobody changed, so a saved trigger that never
+    /// runs is explained.
     pub fn error(&self) -> Option<String> {
         self.triggers().err()
     }
 
-    /// Whether the rows differ from the triggers they started from; rows that cannot be saved
+    /// Whether the rows hold back a save: they were changed and cannot be saved. Unchanged rows
+    /// are not written, so the script's other choices can be saved next to them.
+    pub fn blocks_save(&self) -> bool {
+        self.is_dirty() && self.error().is_some()
+    }
+
+    /// Whether the rows differ from the triggers they started from; rows that cannot be read
     /// count as changed.
     pub fn is_dirty(&self) -> bool {
-        self.triggers().ok() != self.baseline
+        self.described().ok() != self.baseline
     }
 
     /// The kinds that are switched on; none while the rows cannot be saved.
@@ -1098,6 +1110,27 @@ mod schedule_draft_cron_and_network {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_saved_expression_that_cannot_be_read_is_shown_with_its_error_until_it_is_corrected() {
+        let saved = ScriptTriggers::new(vec![TriggerSpec {
+            cron: "0 0 5, * *".to_owned(),
+            ..TriggerSpec::new(TriggerKind::Cron)
+        }]);
+        let bad = strings::schedule_error(transitus_core::model::TriggersError::BadCron);
+        let mut draft = ScheduleDraft::of(&saved);
+        assert!(draft.cron().is_on() && draft.cron().expression() == "0 0 5, * *");
+        assert_eq!(draft.error().as_deref(), Some(bad));
+        assert!(!draft.is_dirty() && !draft.blocks_save());
+
+        draft.apply(ScheduleEdit::Fixed(FixedKind::AppStart, true));
+        assert!(draft.is_dirty() && draft.blocks_save());
+        draft.apply(ScheduleEdit::CronExpression("0 0 5 * *".to_owned()));
+        assert_eq!(draft.error(), None);
+        assert!(draft.is_dirty() && !draft.blocks_save());
+        let written = draft.triggers().expect("valid");
+        assert!(written.specs().iter().any(|spec| spec.cron == "0 0 5 * *"));
     }
 
     #[test]

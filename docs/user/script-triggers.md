@@ -157,6 +157,7 @@ Transitus triggers and an operating system scheduler do different jobs. Use both
 | Fewer runs than sessions that connected | A run is skipped while the script is still running | Let the script finish quickly, or limit the scope |
 | **On vault lock** does nothing for a script | The script reads the vault, which is locked when this trigger fires | Use a script that needs no secret |
 | **Save** is off in **Properties** | A time, a cron expression or an interval is invalid | Read the message under the rows. A time is `HH:MM`, a cron expression has 5 fields, an interval is 5 to 1440 minutes and the spread is 0 to 3600 seconds |
+| A saved **Cron** trigger never runs and **Schedule** says that its expression cannot be read | The expression is invalid, such as `0 0 5, * *` with an empty list entry. Transitus keeps it as it is and does not run it | Correct the expression and save |
 | Transitus closes without waiting for the exit script | Triggers are paused or forbidden, the window was closed a second time, or the script reads the vault and the vault was locked | Clear the pause, close once, or use a script that needs no secret |
 | A network change trigger never runs | Linux: NetworkManager is not running or the system bus is not reachable. Other systems than Windows and Linux report no network changes | Use a trigger that does not depend on the network, or run NetworkManager |
 

@@ -1,14 +1,16 @@
 use iced::advanced::Renderer as _;
 use iced::advanced::input_method;
 use iced::keyboard::key::Named;
-use iced::widget::{column, container, space, stack, text};
+use iced::widget::{column, container, space, stack, text, tooltip};
 use iced::{Length, Theme};
+use iced_runtime::user_interface::UserInterface;
 
 use super::super::annotated::probe::collect;
 use super::super::key_button::key_button;
 use super::super::key_button::test_support::{
-    Recorder, Ui, build, key_event, key_event_with, send,
+    Recorder, Ui, build, focus_next, key_event, key_event_with, send,
 };
+use super::super::named_button::{ControlName, TipDelay, focus_tip, tip, tip_element};
 use super::*;
 use crate::theme::ThemeCatalog;
 use crate::widgets::test_support::focus_probe::{Probe, named};
@@ -850,7 +852,7 @@ fn the_pointer_over_a_parent_menu_keeps_its_shape_while_a_submenu_is_open() {
     let view = context_menu(content, nested(), &state).on_close(Msg::Close);
     let mut probe = Probe::new(view.into());
     let far = Point::new(700.0, 600.0);
-    assert_eq!(probe.interaction_at(far), Interaction::Hidden);
+    assert_eq!(probe.interaction_at(far), Interaction::Idle);
 
     let more = row(&mut probe, "More").expect("the submenu row");
     probe.send_at(&[moved(more.center())], more.center());
@@ -877,7 +879,7 @@ fn the_pointer_over_a_parent_menu_keeps_its_shape_while_a_submenu_is_open() {
         Interaction::NotAllowed,
         "the submenu answers for itself"
     );
-    assert_eq!(probe.interaction_at(far), Interaction::Hidden);
+    assert_eq!(probe.interaction_at(far), Interaction::Idle);
 
     // The parent still gets the pointer: a press on its row runs it.
     let copy = row(&mut probe, "Copy").expect("a plain row");
@@ -982,4 +984,110 @@ fn down_then_enter_on_a_checked_item_publishes_it_once_and_closes() {
         key(&mut ui, Named::Enter).is_empty(),
         "a closed menu is silent"
     );
+}
+
+type View = Element<'static, Msg, Theme, Recorder>;
+
+/// The quads of one frame with the pointer at `at`, after the updates in which a tip opens and
+/// is laid out.
+fn quads_at(ui: &mut Ui<Msg>, at: Option<Point>) -> Vec<Quad> {
+    let pointer = at.map_or(Event::Mouse(mouse::Event::CursorLeft), moved);
+    send(ui, &[pointer], at);
+    let redraw = window::Event::RedrawRequested(std::time::Instant::now());
+    send(ui, &[Event::Window(redraw)], at);
+    let mut renderer = Recorder::default();
+    ui.draw(
+        &mut renderer,
+        &Theme::Dark,
+        &renderer::Style::default(),
+        at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available),
+    );
+    renderer.quads
+}
+
+/// `view` drawn next in the window of `ui`, with the widget state kept.
+fn rebuilt(ui: Ui<Msg>, view: View) -> Ui<Msg> {
+    UserInterface::build(
+        view,
+        Size::new(300.0, 300.0),
+        ui.into_cache(),
+        &mut Recorder::default(),
+    )
+}
+
+/// A tipped content with a menu above a tipped content without one.
+fn two_tipped(entries: Vec<MenuEntry<Msg>>, state: &ContextMenuState) -> View {
+    let tipped = || {
+        let content = space().width(80.0).height(20.0);
+        tip(content, tip_element("Tip"), tooltip::Position::Right)
+    };
+    let wrapped = context_menu(tipped(), entries, state).on_close(Msg::Close);
+    column![wrapped, tipped()].into()
+}
+
+#[test]
+fn no_tooltip_opens_or_stays_open_under_an_open_menu() {
+    TipDelay::instant_on_this_thread();
+    let closed = ContextMenuState::new("origin");
+    let open = opened(|s| s.open_at(Point::new(10.0, 10.0)));
+    // Left of the menu, on the wrapped content and on the other one.
+    let points = [Point::new(5.0, 5.0), Point::new(5.0, 25.0)];
+    // The second round opens the submenu of `nested`.
+    let submenu_keys = [Named::ArrowDown, Named::ArrowDown, Named::ArrowRight];
+
+    for (menu_entries, keys) in [
+        (entries as fn() -> Vec<MenuEntry<Msg>>, &[][..]),
+        (nested, &submenu_keys[..]),
+    ] {
+        for at in points {
+            let mut ui = build(two_tipped(menu_entries(), &closed));
+            let resting = quads_at(&mut ui, None).len();
+            let tipped = quads_at(&mut ui, Some(at)).len();
+            assert_eq!(tipped, resting + 1, "{at:?}: a tip is open");
+
+            let mut ui = rebuilt(ui, two_tipped(menu_entries(), &open));
+            for &named in keys {
+                key(&mut ui, named);
+            }
+            let without_pointer = quads_at(&mut ui, None);
+            assert_eq!(quads_at(&mut ui, Some(at)), without_pointer, "{at:?}");
+
+            let mut ui = rebuilt(ui, two_tipped(menu_entries(), &closed));
+            assert_eq!(quads_at(&mut ui, Some(at)).len(), tipped, "{at:?}: back");
+        }
+    }
+}
+
+/// The quads of `content` focused with its menu closed, then open.
+fn focused_then_open(content: fn() -> View) -> (Vec<Quad>, Vec<Quad>) {
+    let closed = ContextMenuState::new("origin");
+    let open = opened(ContextMenuState::open_on_content);
+    let mut ui = build(menu(content(), &closed));
+    focus_next(&mut ui);
+    let shut = quads(&mut ui);
+    let mut ui = rebuilt(ui, menu(content(), &open));
+    (shut, quads(&mut ui))
+}
+
+fn plain_button() -> View {
+    let content = space().width(80.0).height(20.0);
+    key_button(content).on_press(Msg::Base).into()
+}
+
+fn focus_tipped_button() -> View {
+    let name = ControlName {
+        glyph: "V".to_owned(),
+        name: "View".to_owned(),
+        labelled: false,
+    };
+    focus_tip(plain_button(), name, tooltip::Position::Bottom)
+}
+
+#[test]
+fn an_open_menu_hides_the_focus_tip_of_its_content() {
+    let (tip_shut, tip_open) = focused_then_open(focus_tipped_button);
+    let (plain_shut, plain_open) = focused_then_open(plain_button);
+
+    assert_eq!(tip_shut.len(), plain_shut.len() + 1, "the focus tip");
+    assert_eq!(tip_open, plain_open, "only the button and the menu");
 }

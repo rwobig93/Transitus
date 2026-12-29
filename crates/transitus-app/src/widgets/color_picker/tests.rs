@@ -4,6 +4,7 @@ use iced_runtime::user_interface::{Cache, UserInterface};
 
 use super::super::key_button::key_button;
 use super::super::key_button::test_support::{Recorder, Ui, key_event, key_event_with, run, send};
+use super::super::named_button::{TipDelay, tip, tip_element};
 use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -422,4 +423,46 @@ fn the_open_picker_reports_its_name() {
         ui.operate(&Recorder::default(), &mut found);
         assert_eq!(found.0, names);
     }
+}
+
+#[test]
+fn the_contents_tooltip_is_not_drawn_over_the_open_picker() {
+    TipDelay::instant_on_this_thread();
+    let content = tip(
+        space().width(CONTENT.width).height(CONTENT.height),
+        tip_element("Tip"),
+        iced::widget::tooltip::Position::Right,
+    );
+    let view = container(color_picker(content, color_of(start()), Msg::Color)).padding(CONTENT.x);
+    let mut ui: Ui<Msg> = UserInterface::build(
+        Element::from(view),
+        WINDOW,
+        Cache::default(),
+        &mut Recorder::default(),
+    );
+    // The quads of one frame with the pointer at `at`, once a tip had its updates.
+    let mut quads = |events: &[Event], at: Option<Point>| {
+        send(&mut ui, events, at);
+        let redraw = window::Event::RedrawRequested(std::time::Instant::now());
+        send(&mut ui, &[Event::Window(redraw)], at);
+        let mut renderer = Recorder::default();
+        ui.draw(
+            &mut renderer,
+            &Theme::Dark,
+            &renderer::Style::default(),
+            at.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available),
+        );
+        renderer.quads
+    };
+    let over = Some(CONTENT.center());
+    let resting = quads(&[], None).len();
+    assert_eq!(
+        quads(&[moved(CONTENT.center())], over).len(),
+        resting + 1,
+        "the tip is open"
+    );
+
+    quads(&[press(), release()], over);
+    let without_pointer = quads(&[Event::Mouse(mouse::Event::CursorLeft)], None);
+    assert_eq!(quads(&[moved(CONTENT.center())], over), without_pointer);
 }

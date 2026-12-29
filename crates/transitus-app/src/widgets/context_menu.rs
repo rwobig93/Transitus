@@ -42,6 +42,10 @@
 //! outside the menu, with any button, only closes it: the press is not passed on, so it cannot
 //! trigger what lies under the pointer. The window losing focus closes the menu too.
 //!
+//! While the menu is open the view under it gets no pointer (no hover fill, no tooltip, the
+//! arrow pointer) and the wrapped content's own overlays are not shown, so no tooltip is drawn
+//! over the menu.
+//!
 //! # Why the items are not key buttons
 //!
 //! A `key_button` takes keyboard focus and handles its own keys, so a menu built of them would
@@ -744,13 +748,16 @@ where
         let state = state.downcast_mut::<MenuState>();
         state.sync(self.placement, &self.entries);
 
-        let content = self.content.as_widget_mut().overlay(
-            &mut children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        );
+        let content = match state.visible() {
+            Some(_) => None,
+            None => self.content.as_widget_mut().overlay(
+                &mut children[0],
+                layout,
+                renderer,
+                viewport,
+                translation,
+            ),
+        };
         let menu = state.visible().map(|placement| {
             overlay::Element::new(Box::new(MenuOverlay {
                 anchor: placement.anchor(layout.bounds() + translation),
@@ -1162,15 +1169,14 @@ where
         _renderer: &Renderer,
     ) -> mouse::Interaction {
         if !cursor.is_over(layout.bounds()) {
-            return cursor
-                .position()
-                .and_then(|at| {
-                    self.ancestors
-                        .iter()
-                        .rev()
-                        .find(|(bounds, _)| bounds.contains(at))
-                })
-                .map_or(mouse::Interaction::None, |(_, interaction)| *interaction);
+            // Anything but `None` makes the runtime hide the pointer from the view underneath.
+            return cursor.position().map_or(mouse::Interaction::None, |at| {
+                self.ancestors
+                    .iter()
+                    .rev()
+                    .find(|(bounds, _)| bounds.contains(at))
+                    .map_or(mouse::Interaction::Idle, |(_, interaction)| *interaction)
+            });
         }
         entry_under(layout, cursor).map_or(mouse::Interaction::Idle, |index| {
             self.entries[index].interaction()

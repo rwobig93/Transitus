@@ -430,13 +430,18 @@ where
         let state = state.downcast_mut::<PickerState>();
         state.follow(self.color);
 
-        let content = self.content.as_widget_mut().overlay(
-            &mut children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        );
+        // The content's tooltip would be drawn over the picker.
+        let content = if state.open {
+            None
+        } else {
+            self.content.as_widget_mut().overlay(
+                &mut children[0],
+                layout,
+                renderer,
+                viewport,
+                translation,
+            )
+        };
         let picker = state.open.then(|| {
             overlay::Element::new(Box::new(PickerOverlay {
                 anchor: layout.bounds() + translation,

@@ -4368,6 +4368,37 @@ fn the_pointer_over_an_idle_row_fills_it_and_leaving_clears_it() {
 }
 
 #[test]
+fn a_row_under_an_open_menu_takes_no_hover_fill_or_tooltip() {
+    crate::widgets::named_button::TipDelay::instant_on_this_thread();
+    let (mut h, _, _, _, a, _) = move_fixture();
+    let theme = iced::Theme::Dark;
+    // On the row, right of the menu.
+    let over = Some(iced::Point::new(450.0, 12.0));
+    let paint = |h: &Harness, pointer| {
+        let line = h.tree.rows.iter().find(|r| r.node == node_of(&a));
+        crate::panels::row_cues::paint::render_settled(
+            h.tree.row_view(line.expect("the row exists")),
+            &theme,
+            iced::Size::new(600, 700),
+            theme.palette().background,
+            pointer,
+        )
+        .rgba
+    };
+    assert!(
+        paint(&h, over) != paint(&h, None),
+        "with no menu the row reacts to the pointer"
+    );
+
+    let _ = h.send(Message::OpenMenuAt(
+        node_of(&a),
+        Point::new(4.0, ROW_HEIGHT),
+    ));
+
+    assert!(paint(&h, over) == paint(&h, None));
+}
+
+#[test]
 fn a_selected_row_keeps_its_fill_under_the_pointer() {
     use crate::panels::row_cues::paint::rgb8;
     let (mut h, _, _, _, a, _) = move_fixture();

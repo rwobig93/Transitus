@@ -110,6 +110,18 @@ impl VaultSlot {
         }
     }
 
+    /// [`apply_tags`](Self::apply_tags) for a connect nobody attends, which cannot ask to
+    /// unlock: while the tags are not known, a session they may give a credential is refused
+    /// instead of signing in with another login.
+    pub fn apply_tags_unattended(&self, profiles: ProtocolProfileSet) -> ProtocolProfileSet {
+        let set = self.apply_tags(profiles);
+        if self.is_unopened() || set.tag_credentials().is_known() {
+            set
+        } else {
+            set.with_unreadable_vault(strings::VAULT_TAGS_LOCKED_UNATTENDED)
+        }
+    }
+
     pub fn is_filled(&self) -> bool {
         self.vault.read_recover().is_some()
     }

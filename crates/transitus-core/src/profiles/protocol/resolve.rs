@@ -980,9 +980,10 @@ impl ProtocolProfileSet {
         }
     }
 
-    /// This set over a vault that is there but cannot be opened: its tags stay
-    /// [`unknown`](TagCredentials::unknown), and [`connect_block`](Self::connect_block) answers
-    /// `reason` for the sessions they may give a credential.
+    /// This set over a vault that cannot be opened, or is locked and its tags were never read,
+    /// for a connect nobody attends: its tags stay [`unknown`](TagCredentials::unknown), and
+    /// [`connect_block`](Self::connect_block) answers `reason` for the sessions they may give a
+    /// credential.
     #[must_use]
     pub fn with_unreadable_vault(self, reason: impl Into<String>) -> Self {
         Self {
@@ -1046,8 +1047,9 @@ impl ProtocolProfileSet {
 
     /// Why `session` must not be connected as it is stored: its
     /// [`newer_version_block`](Self::newer_version_block), or its tags may give it a credential of
-    /// a vault that [cannot be opened](Self::with_unreadable_vault), so it would sign in with
-    /// another login than its own. Telnet and serial sessions sign in with no stored credential.
+    /// a vault that [cannot be opened, or is locked and its tags were never read, for a connect
+    /// nobody attends](Self::with_unreadable_vault), so it would sign in with another login than
+    /// its own. Telnet and serial sessions sign in with no stored credential.
     pub fn connect_block(&self, session: &Session) -> Option<&str> {
         self.newer_version_block(session).or_else(|| {
             let signs_in = !matches!(

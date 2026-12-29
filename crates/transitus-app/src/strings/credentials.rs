@@ -284,6 +284,11 @@ pub const VAULT_TAGS_UNREADABLE: &str = "the vault could not be opened, so the c
      One-time connect with a credential you type, or make the vault readable and start Transitus \
      again";
 
+/// Why a script or the local API does not connect such a session before the vault's first unlock.
+pub const VAULT_TAGS_LOCKED_UNATTENDED: &str = "the vault is locked, so the credential the \\
+     session's tags choose is not known. A script or the local API does not connect such a \\
+     session: unlock the vault once, or give the session a credential of its own or None";
+
 // Vault creation and the credential manager
 pub const VAULT_CREATE_BUTTON: &str = "Create vault";
 pub const VAULT_MANAGE_BUTTON: &str = "Credentials";

@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 use super::protocol_profiles::{bare_ssh, ssh_target, store_profile, store_unpinned};
 use super::{ConnectSpec, Harness, Message, Recording, RecordingTransport, saved};
-use crate::session::prompt::EnteredCredential;
+use crate::session::prompt::{EnteredCredential, Message as PromptMessage, Outcome};
 use crate::session::spec::{
     ConnectOverride, OneTimeConnect, OneTimeOrigin, SpecError, profiles_in,
 };
@@ -206,6 +206,82 @@ async fn a_skipped_unlock_is_not_asked_again_and_the_connect_goes_on_without_the
     assert!(
         h.sessions.has_prompt(),
         "the username prompt, no second unlock"
+    );
+}
+
+/// The text of the notice in front.
+fn notice(h: &mut Harness) -> String {
+    match h.sessions.prompts.update(PromptMessage::CopyNotice) {
+        Outcome::Copy(text) => text,
+        _ => panic!("a notice is in front"),
+    }
+}
+
+#[test]
+fn an_unattended_connect_is_refused_while_the_tag_credential_is_unknown() {
+    let vault = TaggedVault::new();
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.sessions.vault = vault.lock.vault_slot();
+    h.sessions.unlock = Some(vault.lock.unlock_hub());
+    let lab = tagged("lab", &["lab"], ProtocolConfig::Ssh(bare_ssh("lab")));
+    let behind_lab = SshSessionConfig {
+        proxy: Some(ProxyChoice::Via(ProxyRef::Session(lab.id))),
+        ..bare_ssh("inner")
+    };
+    let inner = saved("inner", ProtocolConfig::Ssh(behind_lab));
+    store_unpinned(&dir, &lab, &[]);
+    store_unpinned(&dir, &inner, &[]);
+
+    for id in [lab.id, inner.id] {
+        let _ = h
+            .sessions
+            .connect_unattended(id, &h.effective, &h.locked, &mut h.windows);
+
+        assert_eq!(h.sessions.tabs().count(), 0);
+        let text = notice(&mut h);
+        assert!(
+            text.contains(strings::VAULT_TAGS_LOCKED_UNATTENDED),
+            "{text}"
+        );
+        let _ = h.sessions.prompts.update(PromptMessage::Dismiss);
+        assert!(!h.sessions.has_prompt());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_connect_goes_on_once_the_vault_was_unlocked_and_locked_again() {
+    let vault = TaggedVault::new();
+    let mut h = Harness::new(Recording(RecordingTransport::new()));
+    let dir = h.dir.path().to_owned();
+    h.sessions.set_data_dir(&dir);
+    h.sessions.vault = vault.lock.vault_slot();
+    h.sessions.unlock = Some(vault.lock.unlock_hub());
+    let login = SshSessionConfig {
+        username: Some("root".to_owned()),
+        ..bare_ssh("lab")
+    };
+    let session = tagged("lab", &["lab"], ProtocolConfig::Ssh(login));
+    store_unpinned(&dir, &session, &[]);
+    vault.unlock();
+    vault
+        .lock
+        .vault_slot()
+        .get()
+        .expect("vault")
+        .lock()
+        .expect("vault lock")
+        .lock();
+
+    let _ = h
+        .sessions
+        .connect_unattended(session.id, &h.effective, &h.locked, &mut h.windows);
+
+    let tab = h.sessions.tabs().max().expect("a tab");
+    assert_eq!(
+        h.sessions.spec(tab).expect("spec").credential(),
+        Some(vault.id)
     );
 }
 

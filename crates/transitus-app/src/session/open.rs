@@ -54,7 +54,8 @@ impl Sessions {
     }
 
     /// Connects saved session `id` for a script or the local API: like [`Self::connect_saved`],
-    /// except that the connection never opens the vault unlock dialog.
+    /// except that the connection never opens the vault unlock dialog. A session whose tag
+    /// credential is not known without that is refused.
     pub fn connect_unattended(
         &mut self,
         id: SessionId,
@@ -62,7 +63,12 @@ impl Sessions {
         locked: &LockedFields,
         windows: &mut WindowModes,
     ) -> Effects {
-        match self.saved_spec(id, effective, locked) {
+        let profiles = self.vault.apply_tags_unattended(spec::protocol_profiles(
+            self.data_dir.as_deref(),
+            effective,
+            locked,
+        ));
+        match self.saved_spec_over(id, &profiles, effective, locked) {
             Ok(spec) => self.connect_spec(spec.unattended(), None, effective, locked, windows),
             Err(error) => self.refuse(&error),
         }
@@ -215,13 +221,24 @@ impl Sessions {
         effective: &EffectiveSettings,
         locked: &LockedFields,
     ) -> Result<ConnectSpec, SpecError> {
-        let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
         let profiles = self.protocol_profiles(effective, locked);
+        self.saved_spec_over(id, &profiles, effective, locked)
+    }
+
+    /// [`Self::saved_spec`] resolved over `profiles`.
+    fn saved_spec_over(
+        &self,
+        id: SessionId,
+        profiles: &ProtocolProfileSet,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Result<ConnectSpec, SpecError> {
+        let dir = self.data_dir.as_deref().ok_or(SpecError::NotFound)?;
         // The spec resolves the session itself, from the stored units, to learn which of them
         // the session or its profile decides and what of the login is inherited.
         let SavedSession { store, session } = SavedSession::read(dir, id)?;
         let mut spec =
-            ConnectSpec::from_session(&session, &profiles, &store, &effective.proxy, locked.proxy)?;
+            ConnectSpec::from_session(&session, profiles, &store, &effective.proxy, locked.proxy)?;
         let resolved = profiles.materialise(&session);
         spec.folder = if self.log_settings(effective, locked).needs_folder() {
             spec::folder_name(dir, &resolved)

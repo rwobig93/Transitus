@@ -242,6 +242,8 @@ publish-release:
       artifacts: false
     - job: "smoke:tarball:release"
       artifacts: false
+    - job: "smoke:flatpak:release"
+      artifacts: false
     - job: "smoke:msi:release"
       artifacts: false
   script:

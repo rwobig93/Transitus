@@ -18,7 +18,7 @@
 - fuzz - own cargo workspace: targets, shared harnesses, seeds, corpus, regressions; README.md; runs via scripts/fuzz-docker.sh
 - fuzz/src - #[path] includes of ssh/rdp parsers must sit in files beside lib.rs (not inline mod blocks); every import harness calls bundle_check
 - packaging - wix, deb, appimage, tarball, flatpak, pinned python runtime, minisign keys, icons; release-notes.sample.md; StartupWMClass equals APPLICATION_ID in the app windows.rs; .ico comes from cargo xtask icons
-- packaging/flatpak - manifest and metainfo, built by scripts/flatpak/build.sh
+- packaging/flatpak - manifest and metainfo: release bundle by `xtask package flatpak`, source build by scripts/flatpak/build.sh
 - packaging/wix - MSI keeps a custom install folder and remembered choices across upgrades
 - scripts - thin xtask wrappers, host setup, e2e (sftp, scp, ftp, kerberos, rdp, vnc, smartcard, builtin), linux-check.sh, ci-lint.sh, clean-storage.sh, worktree and pipeline helpers
 - scripts/ci - package smoke tests, target cleanup, protection check; tests/ are unittest tests of the publish gates

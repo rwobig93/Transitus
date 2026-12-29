@@ -1,5 +1,5 @@
 # Packaging pipeline: builds every package kind (MSI/zip on the Windows shell runner,
-# deb/AppImage/tarball on the Linux Docker runner) and uploads each artifact plus its
+# deb/AppImage/tarball/Flatpak on the Linux Docker runner) and uploads each artifact plus its
 # `SHA256SUMS.<kind>` line. Every job drives `cargo xtask package <kind>` through
 # scripts/xtask.sh/.ps1, matching ci/quality.yml's convention of never duplicating
 # build/package logic in CI-only script lines.
@@ -19,15 +19,15 @@
 # version stamp (xtask/src/commands/package/layout.rs), so the second and later kinds reuse the
 # first kind's build and only stage, compress and hash:
 #   package:windows   msi, then zip, then release-guard (below)
-#   package:linux     deb, then AppImage, then tarball, then release-guard (below)
+#   package:linux     deb, then AppImage, then tarball, then Flatpak, then release-guard (below)
 # Until pipeline 953 package:linux was three `parallel: matrix` jobs, one package each, because
 # deb + AppImage + tarball (about 170 MB, pipeline 946) were above GitLab's 100 MB default
 # artifact limit (`413 Request Entity Too Large`, pipeline 878). The three jobs compiled the same
 # release build three times at once on the shared Linux runners and, together with lint,
 # test and an overlapping pipeline, overloaded it until every compile hit the 1 h timeout
-# (pipelines 952/953). The owner raised the maximum artifact size so one job can upload all
-# three. `xtask package` prints `size <file>: <n> MiB` and warns from 90 MiB per package, not
-# per job.
+# (pipelines 952/953). The owner raised the maximum artifact size so one job can upload every
+# Linux package (about 300 MB with the Flatpak). `xtask package` prints `size <file>: <n> MiB`
+# and warns from 90 MiB per package, not per job.
 #
 # Concurrency and timeouts: see "Heavy Linux compiles" in ci/quality.yml. package:linux starts
 # after lint:linux (no artifacts, ordering only), so one MR pipeline runs at most two
@@ -132,22 +132,24 @@ package:windows:release:
       artifacts: true
       optional: true
 
-# --- Linux (deb/AppImage/tarball all run in $CI_LINUX_IMAGE, which already carries cargo-deb,
-# linuxdeploy, appimagetool and cargo-about) -----------------------------------------------------
+# --- Linux (deb/AppImage/tarball/Flatpak all run in $CI_LINUX_IMAGE, which already carries
+# cargo-deb, linuxdeploy, appimagetool, flatpak, appstream-compose and cargo-about) -------------
 
 .package_linux:
   extends:
     - .linux_job
     - .package_job
-  # No healthy run of the single job yet: one release build was 607 s (build:linux, pipeline
-  # 950), and each further kind plus release-guard's release test build add a few minutes.
+  # One release build was 607 s (build:linux, pipeline 950), and each further kind plus
+  # release-guard's release test build add a few minutes; the Flatpak about 4, because its
+  # bundle is compressed on one core.
   timeout: 45m
   variables:
     # The artifacts below.
     CI_KEEP_TARGET_PATHS: >-
       target/package/dist/*.deb target/package/dist/*.AppImage target/package/dist/*.tar.gz
-      target/package/dist/SHA256SUMS.deb target/package/dist/SHA256SUMS.appimage
-      target/package/dist/SHA256SUMS.tarball
+      target/package/dist/*.flatpak target/package/dist/SHA256SUMS.deb
+      target/package/dist/SHA256SUMS.appimage target/package/dist/SHA256SUMS.tarball
+      target/package/dist/SHA256SUMS.flatpak
   script:
     - !reference [.runner_capacity, script]
     - bash scripts/xtask.sh release-guard --secrets-only
@@ -164,6 +166,7 @@ package:windows:release:
     - bash scripts/xtask.sh package deb
     - bash scripts/xtask.sh package appimage
     - bash scripts/xtask.sh package tarball
+    - bash scripts/xtask.sh package flatpak
     - |
       # The package build stamped CI_COMMIT_TAG without the `v`, or 0.0.0-dev without a tag
       # (xtask/src/commands/package/naming.rs); a different stamp only costs a rebuild.
@@ -174,9 +177,11 @@ package:windows:release:
       - target/package/dist/*.deb
       - target/package/dist/*.AppImage
       - target/package/dist/*.tar.gz
+      - target/package/dist/*.flatpak
       - target/package/dist/SHA256SUMS.deb
       - target/package/dist/SHA256SUMS.appimage
       - target/package/dist/SHA256SUMS.tarball
+      - target/package/dist/SHA256SUMS.flatpak
     expire_in: 7 days
 
 package:linux:
@@ -211,8 +216,9 @@ package:linux:release:
 # and on protected v* tags against the package:*:release artifacts, where publish-release needs
 # them (ci/release.yml): a package that does not install is never published. The Linux jobs run
 # in a bare Ubuntu 24.04 container, which matches the glibc 2.39 the CI image builds against
-# (packages built there do not run on older distributions). The version a job expects is the tag
-# without its `v`, or 0.0.0-dev on a merge request, as the scripts default it.
+# (packages built there do not run on older distributions; the Flatpak brings its own runtime,
+# which the job fetches from Flathub). The version a job expects is the tag without its `v`, or
+# 0.0.0-dev on a merge request, as the scripts default it.
 
 variables:
   # public.ecr.aws mirror of Docker Hub's ubuntu:24.04 (no pull limit), pinned by index digest.
@@ -280,6 +286,19 @@ smoke:tarball:
   script:
     - bash scripts/ci/smoke-linux.sh tarball target/package/dist/transitus-*.tar.gz
 
+smoke:flatpak:
+  extends:
+    - .smoke_linux
+    - .package_mr
+  needs:
+    - job: package:linux
+      artifacts: true
+  # The runtime comes from Flathub.
+  timeout: 20m
+  retry: 1
+  script:
+    - bash scripts/ci/smoke-linux.sh flatpak target/package/dist/transitus-*.flatpak
+
 smoke:msi:
   extends:
     - .smoke_windows
@@ -322,6 +341,19 @@ smoke:tarball:release:
       artifacts: true
   script:
     - bash scripts/ci/smoke-linux.sh tarball target/package/dist/transitus-*.tar.gz
+
+smoke:flatpak:release:
+  extends:
+    - .smoke_linux
+    - .package_release
+  needs:
+    - job: package:linux:release
+      artifacts: true
+  # The runtime comes from Flathub.
+  timeout: 20m
+  retry: 1
+  script:
+    - bash scripts/ci/smoke-linux.sh flatpak target/package/dist/transitus-*.flatpak
 
 smoke:msi:release:
   extends:

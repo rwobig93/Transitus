@@ -33,6 +33,8 @@ GitLab-side settings cannot be read from a checkout. Each row names the command 
 
 Every Rust build job takes its image from the single `$CI_LINUX_IMAGE` variable in `.gitlab-ci.yml`: `.linux_job` in `ci/quality.yml` (used by the lint, test, deny, commit-lint, interop, `script-examples:lua-js`, `fuzz:scheduled`, package, `plan-release`, `release-notes`, `release-sbom` and `merge-sha256sums` jobs) and `.release_secret_job` in `ci/release.yml` (used by `tag-release`, `sign-manifest`, `publish-release` and `publish-github`). The other images (Semgrep, the bare Ubuntu 24.04 image of the `smoke:*` jobs (`CI_SMOKE_LINUX_IMAGE` in `ci/package.yml`, from `public.ecr.aws` to avoid Docker Hub pull limits), the Python image of the `script-examples:python` and `builtin-scripts:python` jobs, the ggshield image of `secret:ggshield`, the image-build tool, and the VNC and RDP service images) are pinned by digest in the `ci/*.yml` file that uses them. The pinning convention is described next to `CI_LINUX_IMAGE`
 
+The `smoke:flatpak` jobs add to their pinned image what is not pinned: `flatpak` from Ubuntu and the runtime from Flathub, whose GPG key comes with the `.flatpakrepo` file the bundle names. These jobs publish nothing
+
 The analyzer image of the GitLab-managed `Jobs/Secret-Detection.gitlab-ci.yml` template, included by `ci/quality.yml`, is the one exception. It follows a major version (`SECRETS_ANALYZER_VERSION: "7"`, set explicitly in `secret_detection`) instead of a digest. The value of a secret-detection analyzer is its current pattern database, and pinning an exact digest would stop it from catching newly published patterns. A build environment is the opposite case, where reproducibility matters most
 
 ### SAST
@@ -105,6 +107,8 @@ These mitigations remain:
 - **Release-secret guard.** Every package job starts with `xtask release-guard --secrets-only` and fails when a release secret is in its environment, so code planted on a runner cannot read the signing key from a package job
 - **Separate caches for protected refs.** Protected-ref jobs restore no cache archive a merge request job wrote: they set `cache: []`, and GitLab keeps separate caches for protected branches, see [Cache separation](#cache-separation)
 - **Package protection.** Only Maintainers can push or replace release files in the Generic Package Registry, see [Release package protection](#release-package-protection)
+
+The Flatpak is packed from the finished release build without `flatpak-builder`, so the release path needs no privileged runner. The `--disable-sandbox` option of its `flatpak build-export` step only turns off the sandbox around the check of our own icon
 
 None of these stops state that a merge request left on a runner host from reaching the next release build. Keep the `windows` runner dedicated to this project, so only this project's merge requests can write to that host
 

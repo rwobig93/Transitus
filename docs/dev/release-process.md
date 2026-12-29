@@ -6,7 +6,7 @@ This page describes how releases are cut, signed and published, how to set the p
 
 ## How a release happens
 
-1. The merge request pipeline runs every check automatically: lint, commit lint, tests, interop, script examples, Semgrep, secret detection, the optional ggshield scan, cargo-deny, and the `package:windows` and `package:linux` jobs that build all five packages. The MR can only merge when its pipeline passes
+1. The merge request pipeline runs every check automatically: lint, commit lint, tests, interop, script examples, Semgrep, secret detection, the optional ggshield scan, cargo-deny, and the `package:windows` and `package:linux` jobs that build all six packages. The MR can only merge when its pipeline passes
 2. The merge lands on `main`. The `main` pipeline has two jobs and nothing else, so a merge cannot fail it on code, flaky tests or newly published advisories. `plan-release` runs `xtask version next` and stores the answer as an artifact
 3. `tag-release` reads that answer:
    - `<version> (no release)` - logs `no releasable commits since v<version> ... - not tagging` and exits 0 without contacting the remote
@@ -28,10 +28,10 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `sast:semgrep-rust`, `secret_detection`, `secret:ggshield` (scans only with a key) | yes | - | - | - |
 | `deny:policy` | yes | - | - | - |
 | `deny:advisories` | yes | - | - | yes |
-| `package:windows` (MSI and zip), `package:linux` (deb, AppImage and tarball) | yes | - | - | - |
+| `package:windows` (MSI and zip), `package:linux` (deb, AppImage, tarball and Flatpak) | yes | - | - | - |
 | `package:windows:release`, `package:linux:release` (the same packages) | - | - | protected `v*` | - |
-| `smoke:msi`, `smoke:deb`, `smoke:appimage`, `smoke:tarball` | yes | - | - | - |
-| `smoke:msi:release`, `smoke:deb:release`, `smoke:appimage:release`, `smoke:tarball:release` | - | - | protected `v*` | - |
+| `smoke:msi`, `smoke:deb`, `smoke:appimage`, `smoke:tarball`, `smoke:flatpak` | yes | - | - | - |
+| `smoke:msi:release`, `smoke:deb:release`, `smoke:appimage:release`, `smoke:tarball:release`, `smoke:flatpak:release` | - | - | protected `v*` | - |
 | `vnc-image:*`, `rdp-image:xrdp` | when its Dockerfile changes | - | - | - |
 | `plan-release`, `tag-release` | - | yes | - | - |
 | `release-notes`, `release-sbom`, `merge-sha256sums`, `sign-manifest`, `publish-release`, `publish-github` | - | - | protected `vX.Y.Z` only | - |
@@ -43,7 +43,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 - **Schedules** - every schedule runs `deny:advisories` and `release:sources-agree`; the weekly `fuzz` schedule (no variable) also runs `fuzz:scheduled`, the daily schedule with the variable `SCHEDULE_KIND=advisories` does not. A failed scheduled pipeline means a new advisory or a fuzz finding against `main`, fixed in a merge request, or that GitHub and GitLab name different latest releases (see [Troubleshooting](#troubleshooting))
 - **Test-server images** - a merge request that changes `ci/vnc-*.Dockerfile`, `ci/rdp-xrdp.Dockerfile` or `ci/rdp-xrdp-gfx.Dockerfile` builds and pushes that image and prints its digest; pin the digest in the same MR so its interop jobs test the new image
 - **Package artifacts** expire after 7 days on both MR and tag pipelines (one shared job definition); the Generic Package Registry upload by `publish-release` is the durable copy of a release
-- **Heavy Linux compiles** - `lint:linux`, `test:linux` and `package:linux` each compile the whole workspace on the shared Linux runners, and running them all at once exceeds the runner capacity and hits the 1 h timeout. `package:linux` waits for `lint:linux` (on MRs only), so one pipeline runs at most two of them at a time, and each has its own `resource_group`, so overlapping pipelines run at most one of each. Explicit timeouts at about 2-2.5x the healthy duration (lint 20 min, test 25 min, `package:linux` 45 min, Windows 15, 25 and 35 min) surface an overloaded runner early. Each of the three Linux jobs prints one `runner capacity:` line (CPUs, memory, load average) at its start; [`ci/quality.yml`](../../ci/quality.yml) explains the numbers
+- **Heavy Linux compiles** - `lint:linux`, `test:linux` and `package:linux` each compile the whole workspace on the shared Linux runners, and running them all at once exceeds the runner capacity and hits the 1 h timeout. `package:linux` waits for `lint:linux` (on MRs only), so one pipeline runs at most two of them at a time, and each has its own `resource_group`, so overlapping pipelines run at most one of each. Explicit timeouts at about 2-2.5x the healthy duration (lint 20 min, test 25 min, `package:linux` 45 min, Windows 15, 25 and 35 min) surface an overloaded runner early. Packing the Flatpak adds about 4 minutes to `package:linux`, because its bundle is compressed on one core. Each of the three Linux jobs prints one `runner capacity:` line (CPUs, memory, load average) at its start; [`ci/quality.yml`](../../ci/quality.yml) explains the numbers
 
 ## Versions
 
@@ -70,8 +70,8 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 |---|---|---|---|
 | `plan-release` | `main` push | none | `xtask version next` -> `target/release/next-version.txt` |
 | `tag-release` | `main` push | `RELEASE_TOKEN` | [`tag-release.sh`](../../scripts/release/tag-release.sh): tag and push, or log a no-op |
-| `package:windows:release`, `package:linux:release` | tag | none | builds MSI and zip, and deb, AppImage and tarball, each from one release build; the MR runs the same script as `package:windows` and `package:linux` ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard`. They wait for `release-notes` and embed its `release-notes.app.md` in the app (`TRANSITUS_RELEASE_NOTES_FILE`): a `vX.Y.Z` package without it fails, and so does one whose app binary does not hold the file. Merge requests embed [`release-notes.sample.md`](../../packaging/release-notes.sample.md) and pass the same binary check |
-| `smoke:*:release` | tag | none | installs or unpacks one package in a clean environment and requires `transitus-cli --version` to print `transitus <version>`: [`smoke-linux.sh`](../../scripts/ci/smoke-linux.sh) in a bare Ubuntu 24.04 container for deb (installed with `apt-get`, then removed), AppImage (extracted, plus `--appimage-extract-and-run --version` on the GUI binary) and tarball, and [`smoke-msi.ps1`](../../scripts/ci/smoke-msi.ps1) on the Windows runner (`msiexec /i`, run the installed CLI, `msiexec /x`, install folder gone; the msiexec logs are artifacts on failure). `publish-release` needs all four, so a package that does not install is never published. Merge requests run the same scripts against the `package:*` artifacts as `smoke:msi`, `smoke:deb`, `smoke:appimage` and `smoke:tarball` |
+| `package:windows:release`, `package:linux:release` | tag | none | builds MSI and zip, and deb, AppImage, tarball and Flatpak, each from one release build; the MR runs the same script as `package:windows` and `package:linux` ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard`. They wait for `release-notes` and embed its `release-notes.app.md` in the app (`TRANSITUS_RELEASE_NOTES_FILE`): a `vX.Y.Z` package without it fails, and so does one whose app binary does not hold the file. Merge requests embed [`release-notes.sample.md`](../../packaging/release-notes.sample.md) and pass the same binary check |
+| `smoke:*:release` | tag | none | installs or unpacks one package in a clean environment and requires `transitus-cli --version` to print `transitus <version>`: [`smoke-linux.sh`](../../scripts/ci/smoke-linux.sh) in a bare Ubuntu 24.04 container for deb (installed with `apt-get`, then removed), AppImage (extracted, plus `--appimage-extract-and-run --version` on the GUI binary), tarball and Flatpak, and [`smoke-msi.ps1`](../../scripts/ci/smoke-msi.ps1) on the Windows runner (`msiexec /i`, run the installed CLI, `msiexec /x`, install folder gone; the msiexec logs are artifacts on failure). The Flatpak test installs the bundle with `flatpak install`, which fetches the runtime from Flathub, and runs `transitus-cli`, `transitus` and the bundled Python with `chroot` inside that runtime: it catches a broken bundle, a missing library, a newer glibc than the runtime has and a wrong version, but not wrong sandbox permissions, a window that does not open or anything else that needs `flatpak run`. `publish-release` needs all five, so a package that does not install is never published. Merge requests run the same scripts against the `package:*` artifacts as `smoke:msi`, `smoke:deb`, `smoke:appimage`, `smoke:tarball` and `smoke:flatpak` |
 | `merge-sha256sums` | tag | none | `xtask release-manifest --notes-file target/release/release-notes.txt --markdown-notes-file target/release/release-notes.app.md` -> canonical `SHA256SUMS` + `release-manifest.json` with both notes embedded (needs `release-notes`) |
 | `release-notes` | tag | none | runs in the `build` stage, before packaging. `xtask release-notes` for this tag only -> `release-notes.md` (release pages), `release-notes.txt` and `release-notes.app.md` (signed) |
 | `release-sbom` | tag | none | [`generate-sbom.sh`](../../scripts/release/generate-sbom.sh): CycloneDX JSON SBOM of `transitus-app` (every platform, no build or dev dependencies) from the pinned cargo-cyclonedx -> `transitus-X.Y.Z.cdx.json` in the dist directory, so `merge-sha256sums` hashes and signs it with the packages |
@@ -86,7 +86,7 @@ The other release jobs only run on protected refs: `main` push pipelines, and ta
 Every asset is uploaded to the Generic Package Registry as package `transitus`, version `X.Y.Z`, and linked from the release:
 
 - `transitus-X.Y.Z-windows-x86_64.msi`, `transitus-X.Y.Z-windows-x86_64.zip`
-- `transitus-X.Y.Z-linux-x86_64.deb`, `transitus-X.Y.Z-linux-x86_64.AppImage`, `transitus-X.Y.Z-linux-x86_64.tar.gz`
+- `transitus-X.Y.Z-linux-x86_64.deb`, `transitus-X.Y.Z-linux-x86_64.AppImage`, `transitus-X.Y.Z-linux-x86_64.tar.gz`, `transitus-X.Y.Z-linux-x86_64.flatpak`
 - `transitus-X.Y.Z.cdx.json` - CycloneDX 1.5 SBOM listing the dependency tree of `transitus-app` (`transitus-cli` uses a subset of it); the component version inside is the Cargo manifest version, the file name carries the release version. It is listed in the manifest as kind `sbom` for OS and architecture `any`, so the update client never selects it
 - `SHA256SUMS` - `sha256sum -c` format, one line per package and the SBOM
 - `release-manifest.json` - schema version, name, version, tag, commit, each asset's name, kind, OS, architecture, size and SHA-256, and the `release_notes`
@@ -107,7 +107,7 @@ The manifest has two notes fields. `release_notes` is plain text and read by eve
 
 Every package contains the `LICENSE` and a `THIRD-PARTY-NOTICES` file generated at build time, see [Third-party notices](build.md#third-party-notices)
 
-The Flatpak is not a release asset: `scripts/flatpak/build.sh` builds it locally, and `scripts/flatpak/add-release.sh` adds the AppStream `<releases>` entry (the build version and the HEAD commit date, or a development release for `0.0.0-dev`) to the metainfo it installs, so the committed metainfo carries no per-release entry
+The Flatpak is packed by `cargo xtask package flatpak` from the same release build as the other Linux packages. It has the branch `stable` and names Flathub as the source of its runtime. It is not GPG-signed: like the other packages, it is trusted through the signed manifest. [`add-release.sh`](../../scripts/flatpak/add-release.sh) adds the AppStream `<releases>` entry (the build version and the commit date; a version with a suffix, `0.0.0-dev` included, gets a development release) to the metainfo in the bundle, so the committed metainfo carries no per-release entry. The runtime, `org.freedesktop.Platform` 26.08, is supported until about September 2028 ([endoflife.date](https://endoflife.date/freedesktop-sdk), third-party): move `runtime-version` once a year when the new runtime is out, and let the smoke test prove it
 
 To verify a download by hand, see [Verify a release](#verify-a-release)
 
@@ -171,7 +171,7 @@ Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11, 
 | 10 | CI image | `ci/linux/Dockerfile` rebuilt with minisign and glab, pushed, and its digest set as `CI_LINUX_IMAGE` in `.gitlab-ci.yml` ([build-image.md](../../ci/linux/build-image.md)) | Completed - v0.1.0 to v0.3.0 were signed and published with it |
 | 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | Applied by the owner before release |
 | 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Applied by the owner before release |
-| 13 | Maximum artifacts size | At least 250 MB (an administrator setting, in MB, on the project, group or instance), because `package:linux` uploads deb, AppImage and tarball together (about 170 MB) | Raised by the owner on 2026-10-15; the project and group API values were `null` (inherited from the instance, which a project token cannot read), so the first `package:linux` upload is the confirmation |
+| 13 | Maximum artifacts size | At least 400 MB (an administrator setting, in MB, on the project, group or instance), because `package:linux` uploads deb, AppImage, tarball and Flatpak together (about 300 MB) | Raised by the owner on 2026-10-15; the project value was 1500 MB on 2026-12-28 |
 | 14 | Generic package protection | **Settings > Packages and registries > Package registry > Protected packages**: a rule for package name `transitus`, type generic, minimum access level to push **Maintainer**, to delete **Maintainer** or higher, so a Developer or a merge request pipeline `CI_JOB_TOKEN` cannot add or remove release files | Applied by the owner before release |
 | 15 | Duplicate generic packages | Top-level group **Settings > Packages and registries > Package registry > Allow duplicates** off, and no exception regex that matches `transitus`, so a second upload under a release asset name is refused | Applied by the owner before release |
 
@@ -197,7 +197,7 @@ glab auth login --hostname gitlab.wobig.tech
 | 8 | `glab api projects/:id/job_token_scope` and `glab api projects/:id/job_token_scope/allowlist` | `inbound_enabled: true`, and the allowlist names no other project |
 | 10 | `grep CI_LINUX_IMAGE: .gitlab-ci.yml` | The digest is not the all-zero placeholder |
 | 11, 12 | `glab api projects/:id \| jq '{merge_method, only_allow_merge_if_pipeline_succeeds, allow_merge_on_skipped_pipeline}'` | `"ff"`, `true`, `false` |
-| 13 | `glab api projects/:id \| jq .max_artifacts_size`; with `null`, ask an administrator for **Admin > Settings > CI/CD > Maximum artifacts size** | At least `250`, or the latest MR pipeline's `package:linux` uploaded its artifacts |
+| 13 | `glab api projects/:id \| jq .max_artifacts_size`; with `null`, ask an administrator for **Admin > Settings > CI/CD > Maximum artifacts size** | At least `400`, or the latest MR pipeline's `package:linux` uploaded its artifacts |
 | 14, 15 | `bash scripts/ci/check-package-protection.sh` (reads the protection rules and the group package settings with `glab`, needs `jq`) | Exits 0 and prints `package-protection: ... is protected`; otherwise it names each missing setting |
 
 If API access is not available, ask the maintainer for screenshots of **Settings > CI/CD > Variables**, **Settings > Access tokens**, **Settings > Repository > Protected branches / Protected tags**, **Settings > CI/CD > Runners** and **Settings > CI/CD > Job token permissions** showing the same values
@@ -240,11 +240,11 @@ To exercise `sign-manifest.sh`, generate a throwaway password-protected key with
 
 Run these checks after each tag pipeline. Checks marked **unverified** have not been run against a published release
 
-1. **Pipeline and page** - the tag pipeline passed, and the release page lists the five packages, the SBOM `transitus-X.Y.Z.cdx.json`, `SHA256SUMS`, `release-manifest.json` and `release-manifest.json.minisig`, with the notes of the `release-notes` job
+1. **Pipeline and page** - the tag pipeline passed, and the release page lists the six packages, the SBOM `transitus-X.Y.Z.cdx.json`, `SHA256SUMS`, `release-manifest.json` and `release-manifest.json.minisig`, with the notes of the `release-notes` job
 2. **Signature and hashes** - download every asset into one empty folder. The project is public and each asset has a direct link on the release:
 
    ```bash
-   v=X.Y.Z; for f in transitus-$v-windows-x86_64.msi transitus-$v-windows-x86_64.zip transitus-$v-linux-x86_64.deb transitus-$v-linux-x86_64.AppImage transitus-$v-linux-x86_64.tar.gz transitus-$v.cdx.json SHA256SUMS release-manifest.json release-manifest.json.minisig; do curl -fsSLO "https://gitlab.wobig.tech/applications/transitus/-/releases/v$v/downloads/$f"; done
+   v=X.Y.Z; for f in transitus-$v-windows-x86_64.msi transitus-$v-windows-x86_64.zip transitus-$v-linux-x86_64.deb transitus-$v-linux-x86_64.AppImage transitus-$v-linux-x86_64.tar.gz transitus-$v-linux-x86_64.flatpak transitus-$v.cdx.json SHA256SUMS release-manifest.json release-manifest.json.minisig; do curl -fsSLO "https://gitlab.wobig.tech/applications/transitus/-/releases/v$v/downloads/$f"; done
    ```
 
    Check the signature with the primary key from a checkout of this repository. It must verify, and its trusted comment must name `tag:vX.Y.Z`:
@@ -281,6 +281,7 @@ Run these checks after each tag pipeline. Checks marked **unverified** have not 
    | Windows portable zip | Extract into a writable folder and run `transitus.exe` | Settings and data are created inside the extracted folder |
    | Ubuntu, X11 and GNOME Wayland sessions | `sudo apt install ./transitus-X.Y.Z-linux-x86_64.deb` | Starts in both session types |
    | Fedora, X11, GNOME Wayland and KDE Wayland sessions | `chmod +x` and run the AppImage, or extract the tarball and run `transitus` | The window renders and a local session opens |
+   | Fedora or another Flatpak desktop | `flatpak install --user ./transitus-X.Y.Z-linux-x86_64.flatpak` | Starts from the menu, opens a session, Settings shows Flatpak |
 
    Record per machine: OS build, session type, install log, version string
 4. **In-app update** (**unverified** between two published releases) - install the previous release, run `transitus --check-for-updates`, which must report `update available X.Y.Z`, then update from the app and confirm the new version. Expected per install type: the MSI is installed and Transitus restarts; the portable zip and the tarball swap on restart and keep `.transitus-update/rollback-<old version>/`; the AppImage keeps `<file>.previous`; the deb is only downloaded. Installing the newer package by hand is not this check. `scripts/update-e2e/` runs the same flow locally between two builds ([update end-to-end test](build.md#update-end-to-end-test))
@@ -312,6 +313,7 @@ Steps, with B the bad version and G the last known-good one:
    | Portable zip, tarball, AppImage after an in-app update | `transitus --rollback-update` while B has not yet started successfully (exit code 0); otherwise close Transitus and move `.transitus-update/rollback-G/` back over the program folder, keeping `data`, or rename the AppImage's `<file>.previous` to `<file>` ([Updates](../user/updates.md#go-back-to-an-older-version-by-hand)) |
    | Portable zip, tarball, AppImage installed by hand | Close Transitus, then extract the verified G archive over the program folder (keep `data`) or replace the AppImage |
    | deb | `sudo apt install --allow-downgrades ./transitus-G-linux-x86_64.deb` (apt refuses a downgrade without the flag; **unverified** on a clean machine) |
+   | Flatpak | `flatpak install --user ./transitus-G-linux-x86_64.flatpak` over the newer one, which replaces it in place |
 
    Then confirm the version and that sessions and settings load; if they do not, restore the backup
 6. **Suspected compromise** - treat every vB asset as untrusted: delete the release and its registry package files, and revoke and rotate `RELEASE_TOKEN` (`release-tagger`), `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD`. Installed clients trust both embedded keys and cannot revoke one, so if the primary key leaked, sign from now on with the rotation key `A5771C1D4CABF440` (clients already trust it) and ship a client release that drops the leaked key and embeds a fresh rotation key
@@ -328,7 +330,7 @@ Steps, with B the bad version and G the last known-good one:
 | `tag-release: error: required variable RELEASE_TOKEN is missing or empty` | Token variable missing, unprotected, or not scoped to `release-tagging` | Re-check settings 4 and 9 |
 | `tag-release` push fails with HTTP 401/403 | Token expired or revoked, or lacks Maintainer role on the `v*` protected tag | Rotate `release-tagger`, update `RELEASE_TOKEN` |
 | `merge-sha256sums`: `no ... asset for kind(s)` | A package job produced no file matching its artifact path | Fix that package job; the release is intentionally blocked |
-| A package job fails with `413 Request Entity Too Large` while uploading artifacts | The job's artifact archive is above the maximum artifacts size (100 MB by default; `package:linux` uploads about 170 MB) | Check setting 13 of the one-time setup, then shrink the packages (see [build.md](build.md)) |
+| A package job fails with `413 Request Entity Too Large` while uploading artifacts | The job's artifact archive is above the maximum artifacts size (100 MB by default; `package:linux` uploads about 300 MB, the project value is 1500 MB) | Check setting 13 of the one-time setup, then shrink the packages (see [build.md](build.md)) |
 | `glab release create` returns 404 | `GITLAB_TOKEN` was set to `CI_JOB_TOKEN` | Leave `GITLAB_TOKEN` unset; the script uses `GLAB_ENABLE_CI_AUTOLOGIN=true` |
 | Re-running `publish-release` fails at `glab release create` | The release already exists (`--no-update`) | Nothing to do if the release page is complete; otherwise delete the release and re-run |
 | `publish-github: error: tag ... did not reach rwobig93/Transitus within 600s` | The mirror has not pushed the tag | Fix the mirror, then retry the job |

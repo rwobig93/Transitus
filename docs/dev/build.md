@@ -66,7 +66,7 @@ The full list, with every pinned tool version and checksum, is [`ci/linux/Docker
 | `cargo-nextest` | `cargo xtask test` (it falls back to `cargo test` with a warning) | `cargo install --locked cargo-nextest` |
 | `cargo-deny` | `cargo xtask deny` | `cargo install --locked cargo-deny` |
 | `cargo-about` | `cargo xtask third-party-notices` and every `package` | `cargo install --locked cargo-about --features cli` |
-| `cargo-deb`, WiX, `linuxdeploy`, `appimagetool` | The deb, MSI and AppImage packages | See the packaging section |
+| `cargo-deb`, WiX, `linuxdeploy`, `appimagetool`, `flatpak`, `appstream-compose` | The deb, MSI, AppImage and Flatpak packages | See the packaging section |
 | `lefthook` | The local commit message and pre-push hooks | See [Contributing](contributing.md) |
 
 Use the versions in `ci/linux/Dockerfile` when you want to match CI. Python 3.11 or newer is optional: the Python-backed tests skip with a `SKIPPED` line without it
@@ -87,7 +87,7 @@ Run them as `cargo xtask <command>`
 | `pre-push` | The fast checks before a push, stopping at the first failure, with a time per step: `fmt-check`, the toolchain pin, dev-only feature, docs link, project map and protected cache checks of `lint`, `commit-lint` of `<base>..HEAD` (`--base`, default `origin/main`; fails if the base ref is missing), `deny` (needs network), then `cargo check --workspace --all-targets --locked` and `cargo check --manifest-path fuzz/Cargo.toml --locked --all-targets`. Run it before every push; `lefthook install` runs it on `git push`. Not part of `ci`. Clippy, tests, Linux and packaging run in the merge request pipeline |
 | `release-guard` | Fails when `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD`, `RELEASE_TOKEN` or `WT_GITHUB_MIRROR_TOKEN` is in the environment (names only, see [ci-security.md](ci-security.md#secret-reachability)), then `cargo build --release -p transitus-app -p transitus-cli` and the release-mode `update_hooks_release_guard` test that scans the `transitus` binary for the e2e update hook marker. Two release compiles, so not part of `ci`; both package jobs run it after their packages. `--secrets-only` runs only the environment check, the first step of both package jobs |
 | `fuzz` | The cargo-fuzz targets, for a bounded time. Not part of `ci`. See [fuzz/README.md](../../fuzz/README.md) |
-| `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage` or `tarball`. `--e2e-update-hooks` builds a test package, see [Update end-to-end test](#update-end-to-end-test) |
+| `package <kind>` | Builds `msi`, `zip`, `deb`, `appimage`, `tarball` or `flatpak`. `--e2e-update-hooks` builds a test package, see [Update end-to-end test](#update-end-to-end-test) |
 | `version next` | The next version from Conventional Commits |
 | `changelog` | Regenerates `CHANGELOG.md` |
 | `commit-lint` | Lints a commit message, a ref range or a merge request title |
@@ -220,10 +220,13 @@ Module-level docs explain each crate's contract; the [architecture](architecture
 | `deb` | Debian or Ubuntu package | Linux, `cargo-deb` |
 | `appimage` | AppImage | Linux, `linuxdeploy` and `appimagetool` |
 | `tarball` | Linux portable archive | Linux |
+| `flatpak` | Flatpak single-file bundle | Linux, `flatpak` and `appstream-compose`, and the PC/SC client library in `/opt/pcsc-lite` of the CI image |
 
 The version is `--version`, else `CI_COMMIT_TAG` without its `v`, else `0.0.0-dev`. Each package is staged from the same layout: `transitus`, `transitus-cli`, the `LICENSE`, the third-party notices, the bundled Python runtime and the `transitus` Python client. The portable archives also carry the empty `portable` marker. Per-format notes are in [`packaging/`](../../packaging/)
 
-Each run prints the package size. CI uploads every package as a GitLab artifact, which fails with `413 Request Entity Too Large` above the maximum artifacts size (100 MiB by default, raised for this project because `package:linux` uploads all three Linux packages), and the run warns from 90 MiB per package. The deb keeps its symlinks as symlinks. The tarball has none, because released updaters refuse an archive with links: its packaging replaces them and fails when one is left. Keep the Linux Python runtime on the stripped asset (the plain one carries 190 MB of debug info); the `package:*` jobs run automatically in merge request and tag pipelines
+Each run prints the package size. CI uploads every package as a GitLab artifact, which fails with `413 Request Entity Too Large` above the maximum artifacts size (100 MiB by default, raised for this project because `package:linux` uploads all four Linux packages, about 300 MB), and the run warns from 90 MiB per package. The deb keeps its symlinks as symlinks. The tarball has none, because released updaters refuse an archive with links: its packaging replaces them and fails when one is left. Keep the Linux Python runtime on the stripped asset (the plain one carries 190 MB of debug info); the `package:*` jobs run automatically in merge request and tag pipelines
+
+The Flatpak is packed from the finished release build. [`scripts/flatpak/build.sh`](../../scripts/flatpak/build.sh) is the separate build from source with `flatpak-builder`, which CI does not run
 
 Packages are built natively, so build the Linux ones on Linux; on Windows use the CI image with Docker and a named volume for `target/`, because a bind mount is too slow for the Python runtime's thousands of files
 

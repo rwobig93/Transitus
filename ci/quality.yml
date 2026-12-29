@@ -228,6 +228,7 @@ test:ci-scripts:
   timeout: 10m
   script:
     - python3 -m unittest discover -s scripts/ci/tests -v
+    - bash scripts/flatpak/add-release-tests.sh
 
 # --- security --------------------------------------------------------------------------------
 

@@ -15,7 +15,9 @@ use super::{
     ChildExit, ElevationProbe, LaunchSpec, LaunchedProcess, Relauncher, Spawner, WhenElevated,
 };
 use crate::health::{PendingStart, SwapLayout, UpdateHealth};
-use crate::install::{InstallPlatform, MsiLaunch, MsiRegistration, MsiScope, executable_name};
+use crate::install::{
+    InstallPlatform, MsiLaunch, MsiRegistration, MsiScope, SwapRecord, executable_name,
+};
 
 pub(crate) fn v(text: &str) -> Version {
     Version::parse(text).expect("version")
@@ -155,8 +157,12 @@ pub(crate) fn unelevated(spawner: &Arc<FakeSpawner>) -> Relauncher {
 #[derive(Default)]
 pub(crate) struct CopyPlatform {
     pub replace_error: Option<io::ErrorKind>,
+    /// Replacing the executable panics: the process ends in the middle of a rollback.
+    pub crash_on_replace: bool,
     pub msi: Vec<MsiRegistration>,
     pub replaced: Mutex<usize>,
+    /// Whether the swap record exists, at each flush of a swap.
+    pub recorded_at_flush: Mutex<Vec<bool>>,
 }
 
 impl InstallPlatform for CopyPlatform {
@@ -181,6 +187,7 @@ impl InstallPlatform for CopyPlatform {
     }
 
     fn replace_running_exe(&self, current_exe: &Path, new_exe: &Path) -> io::Result<()> {
+        assert!(!self.crash_on_replace, "simulated crash");
         if let Some(kind) = self.replace_error {
             return Err(io::Error::new(kind, "simulated swap failure"));
         }
@@ -191,6 +198,12 @@ impl InstallPlatform for CopyPlatform {
 
     fn launch_msiexec(&self, _launch: &MsiLaunch) -> io::Result<Option<u32>> {
         Err(io::Error::other("not used"))
+    }
+
+    fn flush_swapped(&self, install_dir: &Path, _executable: &Path) -> io::Result<()> {
+        let work = install_dir.join(crate::install::UPDATE_DIR_NAME);
+        lock(&self.recorded_at_flush).push(SwapRecord::is_present(&work));
+        Ok(())
     }
 }
 
@@ -258,6 +271,13 @@ impl PortableInstall {
 
     pub fn rollback(&self) -> PathBuf {
         self.layout().rollback_for(&v(FROM))
+    }
+
+    /// The record of a swap in progress.
+    pub fn swap_record(&self) -> PathBuf {
+        self.app
+            .join(crate::install::UPDATE_DIR_NAME)
+            .join("applying.json")
     }
 
     pub fn failed_dir(&self) -> PathBuf {

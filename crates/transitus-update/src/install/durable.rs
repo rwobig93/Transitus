@@ -4,8 +4,22 @@
 use std::io;
 use std::path::Path;
 
+use transitus_core::storage::sync_dir;
+
 /// The flushes of a portable swap.
 pub(super) struct Durability;
+
+impl Durability {
+    /// Flushes the renames into and out of `folders`, skipping those that do not exist.
+    pub fn flush_renames(folders: &[&Path]) -> io::Result<()> {
+        folders
+            .iter()
+            .try_for_each(|folder| match sync_dir(folder) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                synced => synced,
+            })
+    }
+}
 
 #[cfg(target_os = "linux")]
 impl Durability {

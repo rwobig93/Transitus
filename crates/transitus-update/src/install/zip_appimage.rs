@@ -7,8 +7,8 @@
 //! with a journal that undoes those moves if any step fails; the running executable goes last,
 //! through `self_replace`, after a copy of it has been kept. A record on disk ([`SwapRecord`])
 //! covers the moves, so the next start can undo a swap that was cut off. The previous version
-//! stays in `.transitus-update/rollback-<version>/` for manual rollback. `data/` (portable
-//! settings and data) is never touched.
+//! stays in `.transitus-update/rollback-<version>/` for a rollback, which [`restore_portable`]
+//! records the same way. `data/` (portable settings and data) is never touched.
 //!
 //! An AppImage cannot use `self_replace`: the running binary lives in the read-only mount, so
 //! the `.AppImage` file itself is replaced by an atomic rename, keeping the old one as
@@ -22,7 +22,9 @@ use std::path::{Component, Path, PathBuf};
 use semver::Version;
 use transitus_core::storage::sync_dir;
 
-use super::{InstallError, InstallPlatform, SwapRecord, remove_file_if_present};
+use super::{
+    Durability, InstallError, InstallPlatform, SwapRecord, SwapRecovery, remove_file_if_present,
+};
 use crate::verify::VerifiedAsset;
 
 /// Working directory next to a portable install for staging and rollback copies.
@@ -117,14 +119,14 @@ impl PortableApplier<'_> {
                 .and_then(|()| SwapRecord::begin(install_dir, running, new, &names))
                 .map_err(|err| InstallError::ApplyFailed(err.to_string()))
                 .and_then(|()| self.swap_in(install_dir, &staging, &rollback, &names));
-            if swapped.is_ok() {
-                // Before the record goes: it is what would undo a half-written swap.
-                self.flush_swap(install_dir, &rollback);
+            // Flushed before the record goes: it is what would undo a half-written swap.
+            match &swapped {
+                Ok(()) => flush_swap(self.platform, install_dir, self.executable, &rollback),
+                Err(InstallError::ApplyFailed(_)) => flush_undone(&[install_dir, &rollback]),
+                Err(_) => {}
             }
-            if !matches!(swapped, Err(InstallError::RollbackIncomplete { .. }))
-                && let Err(err) = SwapRecord::finish(&work)
-            {
-                tracing::warn!(error = %err, "could not remove the swap record; the next start does");
+            if !matches!(swapped, Err(InstallError::RollbackIncomplete { .. })) {
+                SwapRecord::finish_or_warn(&work);
             }
             // A fully undone attempt leaves nothing worth keeping; an incomplete undo leaves
             // the only copy of some previous files there.
@@ -167,17 +169,6 @@ impl PortableApplier<'_> {
         self.platform
             .flush_tree(staging)
             .map_err(|err| InstallError::io("could not write the update to disk", &err))
-    }
-
-    /// Flushes a finished swap. The files are in place by now, so a failure is only logged.
-    fn flush_swap(&self, install_dir: &Path, rollback: &Path) {
-        let flushed = self
-            .platform
-            .flush_swapped(install_dir, self.executable)
-            .and_then(|()| sync_dir(rollback));
-        if let Err(err) = flushed {
-            tracing::warn!(error = %err, "could not flush the installed update to disk");
-        }
     }
 
     fn swap_in(
@@ -223,6 +214,24 @@ impl PortableApplier<'_> {
     }
 }
 
+/// Flushes a finished swap and the replaced files in `saved`. The files are in place by now, so a
+/// failure is only logged.
+fn flush_swap(platform: &dyn InstallPlatform, install_dir: &Path, executable: &Path, saved: &Path) {
+    let flushed = platform
+        .flush_swapped(install_dir, executable)
+        .and_then(|()| sync_dir(saved));
+    if let Err(err) = flushed {
+        tracing::warn!(error = %err, "could not flush the replaced files to disk");
+    }
+}
+
+/// Flushes the renames of an undone swap between `folders`; a failure is only logged.
+fn flush_undone(folders: &[&Path]) {
+    if let Err(err) = Durability::flush_renames(folders) {
+        tracing::warn!(error = %err, "could not flush the files put back to disk");
+    }
+}
+
 /// The top-level names of the extracted package in the order they are swapped in, the
 /// executable last.
 fn staged_names(staging: &Path, exe_name: &str) -> io::Result<Vec<OsString>> {
@@ -233,9 +242,10 @@ fn staged_names(staging: &Path, exe_name: &str) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
-/// Saves the live portable marker as a copy, so that one rename can replace it and it is never
-/// missing: without it an interrupted install would start as a non-portable one, with other
-/// data and without looking for the swap record.
+/// Puts a copy of the portable marker `live` at `saved` in one rename, made in `staging` first.
+/// Markers are only copied and replaced, so that the live one is never missing: without it an
+/// interrupted install would start as a non-portable one, with other data and without looking for
+/// the swap record.
 pub(crate) fn save_marker(staging: &Path, live: &Path, saved: &Path) -> io::Result<()> {
     let copy = staging.join("portable.previous");
     copy_synced(live, &copy)?;
@@ -592,15 +602,20 @@ impl MoveJournal {
 /// Each entry of the rollback directory moves back into the install directory, the current
 /// entry of the same name moving to `.transitus-update/failed-{failed}/` first; the executable
 /// goes last (see [`ExeState`]) and its bytes are compared with the rollback copy before that
-/// copy is removed. `data/` is never touched, and entries the failed version added are left
-/// where they are. Returns the directory holding the replaced files.
+/// copy is removed. The portable marker is never moved away, only replaced in one rename.
+/// `data/` is never touched, and entries the failed version added are left where they are.
+/// Returns the directory holding the replaced files.
+///
+/// A record on disk covers the moves: when they are cut off, the next start of the failed version
+/// undoes them. The record of an earlier swap is settled first, which can put files back into
+/// `rollback`.
 ///
 /// Before anything moves, `rollback` must be a real directory directly inside the install's
-/// `.transitus-update` with a `rollback-` name and must hold the executable and the portable
-/// marker; otherwise [`RestoreError::Refused`]. A failing step undoes the moves made so far
-/// ([`RestoreError::Undone`]); an undo that fails leaves the rest in `rollback`
-/// ([`RestoreError::Incomplete`]). The rollback copy is never deleted unless the restore was
-/// verified.
+/// `.transitus-update` with a `rollback-{version}` name and must hold the executable and the
+/// portable marker; otherwise [`RestoreError::Refused`]. A failing step undoes the moves made so
+/// far ([`RestoreError::Undone`]); an undo that fails leaves the rest in `rollback`
+/// ([`RestoreError::Incomplete`]) and the record for the next start. The rollback copy is never
+/// deleted unless the restore was verified.
 pub fn restore_portable(
     platform: &dyn InstallPlatform,
     executable: &Path,
@@ -617,13 +632,22 @@ pub fn restore_portable(
         .parent()
         .ok_or_else(|| refused("the executable has no directory"))?;
     let work = install_dir.join(UPDATE_DIR_NAME);
-    let is_rollback_name = rollback
+    let previous = rollback
         .file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with("rollback-"));
-    if rollback.parent() != Some(work.as_path()) || !is_rollback_name {
+        .and_then(|name| name.to_str()?.strip_prefix("rollback-"))
+        .and_then(|version| Version::parse(version).ok());
+    let Some(previous) = previous.filter(|_| rollback.parent() == Some(work.as_path())) else {
         return Err(refused(
             "the rollback copy is not in the install's update directory",
         ));
+    };
+    if SwapRecord::is_present(&work) {
+        SwapRecovery::run(install_dir, failed).map_err(|err| match err {
+            RestoreError::Incomplete { message, .. } => RestoreError::Refused(format!(
+                "an interrupted update or rollback could not be undone: {message}"
+            )),
+            err => err,
+        })?;
     }
     if !fs::symlink_metadata(rollback).is_ok_and(|meta| meta.is_dir()) {
         return Err(refused("the rollback copy is missing"));
@@ -639,7 +663,7 @@ pub fn restore_portable(
         .and_then(|dir| dir.map(|entry| entry.map(|e| e.file_name())).collect())
         .map_err(|err| RestoreError::Refused(format!("cannot read the rollback copy: {err}")))?;
     names.sort();
-    names.retain(|name| name.as_os_str() != exe_name.as_str());
+    names.retain(|name| name != exe_name.as_str() && name != PORTABLE_MARKER);
     let reserved = names.iter().any(|name| {
         RESERVED_TOP_LEVEL.contains(&name.to_string_lossy().to_ascii_lowercase().as_str())
     });
@@ -651,7 +675,33 @@ pub fn restore_portable(
     fresh_dir(&failed_dir).map_err(|err| {
         RestoreError::Refused(format!("cannot create {}: {err}", failed_dir.display()))
     })?;
+    // Without the marker a start after a crash would not look for the record.
+    let (marker, previous_marker) = (
+        install_dir.join(PORTABLE_MARKER),
+        rollback.join(PORTABLE_MARKER),
+    );
+    if !marker.exists() {
+        save_marker(&failed_dir, &previous_marker, &marker).map_err(|err| {
+            RestoreError::Refused(format!("cannot restore `{PORTABLE_MARKER}`: {err}"))
+        })?;
+    }
+    if let Err(err) = sync_dir(install_dir) {
+        tracing::warn!(error = %err, "could not flush the install folder before the rollback");
+    }
+    let mut recorded = names.clone();
+    recorded.push(exe_name.as_str().into());
+    SwapRecord::begin_restore(install_dir, failed, &previous, &recorded)
+        .map_err(|err| RestoreError::Refused(format!("cannot record the rollback: {err}")))?;
 
+    let undo = |journal: MoveJournal, cause: &io::Error| {
+        let error = journal.undo(rollback, &failed_dir, cause);
+        // After an incomplete undo the next start needs the record to complete it.
+        if !error.left_install_changed() {
+            flush_undone(&[install_dir, rollback, &failed_dir]);
+            SwapRecord::finish_or_warn(&work);
+        }
+        error
+    };
     let mut journal = MoveJournal::default();
     for name in &names {
         let live = install_dir.join(name);
@@ -662,7 +712,7 @@ pub fn restore_portable(
             journal.rename(&rollback.join(name), &live)
         })();
         if let Err(err) = step {
-            return Err(journal.undo(rollback, &failed_dir, &err));
+            return Err(undo(journal, &err));
         }
     }
 
@@ -675,13 +725,17 @@ pub fn restore_portable(
         ExeState::Stopped => put_back_stopped_exe(executable, &previous_exe, &kept_exe),
     };
     if let Err(err) = swapped {
-        return Err(journal.undo(rollback, &failed_dir, &err));
+        return Err(undo(journal, &err));
     }
 
-    let unverified = |message: String| RestoreError::Incomplete {
-        rollback: rollback.to_path_buf(),
-        failed: failed_dir.clone(),
-        message,
+    let unverified = |message: String| {
+        // Every move is done, so there is nothing left for the next start to undo.
+        SwapRecord::finish_or_warn(&work);
+        RestoreError::Incomplete {
+            rollback: rollback.to_path_buf(),
+            failed: failed_dir.clone(),
+            message,
+        }
     };
     match same_contents(executable, &previous_exe) {
         Ok(true) => {}
@@ -697,6 +751,11 @@ pub fn restore_portable(
         }
     }
     // Verified: every other entry moved back, and the executable copy is live now.
+    if let Err(err) = save_marker(&failed_dir, &previous_marker, &marker) {
+        tracing::warn!(error = %err, "keeping the portable marker of the failed version");
+    }
+    flush_swap(platform, install_dir, executable, &failed_dir);
+    SwapRecord::finish_or_warn(&work);
     if let Err(err) = fs::remove_dir_all(rollback) {
         tracing::debug!(error = %err, "could not remove the emptied rollback directory");
     }
@@ -706,11 +765,11 @@ pub fn restore_portable(
 /// Copies the live (not running) executable to `keep_as`, then puts `previous` in its place
 /// through a temporary file and a rename. Undoes the copy on failure.
 fn put_back_stopped_exe(live: &Path, previous: &Path, keep_as: &Path) -> io::Result<()> {
-    fs::copy(live, keep_as)?;
+    copy_synced(live, keep_as)?;
     let mut temporary = live.as_os_str().to_owned();
     temporary.push(".restore");
     let temporary = PathBuf::from(temporary);
-    let result = fs::copy(previous, &temporary).and_then(|_| fs::rename(&temporary, live));
+    let result = copy_synced(previous, &temporary).and_then(|()| fs::rename(&temporary, live));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
         let _ = fs::remove_file(keep_as);
@@ -762,9 +821,14 @@ pub fn restore_appimage(image: &Path, previous: &Path) -> Result<(), RestoreErro
 }
 
 /// Removes the `failed-*` directories earlier restores left in the update directory of the
-/// portable install at `install_dir`; failures only cost disk space. Returns how many went.
+/// portable install at `install_dir`; failures only cost disk space. Returns how many went. None
+/// go while a swap record exists: they may hold the only copy of some files.
 pub fn prune_failed_copies(install_dir: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(install_dir.join(UPDATE_DIR_NAME)) else {
+    let work = install_dir.join(UPDATE_DIR_NAME);
+    if SwapRecord::is_present(&work) {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(work) else {
         return 0;
     };
     let mut removed = 0;

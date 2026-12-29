@@ -467,8 +467,8 @@ impl UpdateHealth {
         }
     }
 
-    /// Puts the files of `running` back when a portable update away from it was cut off part
-    /// way. Does nothing while another process is still installing.
+    /// Puts the files of `running` back when a portable update or rollback away from it was cut
+    /// off part way. Does nothing while another process is still installing.
     pub fn recover_interrupted_swap(&self, running: &Version) {
         let SwapLayout::Portable { install_dir } = &self.layout else {
             return;
@@ -480,18 +480,22 @@ impl UpdateHealth {
         let _lock = match ApplyGuard::acquire(&work) {
             Ok(lock) => lock,
             Err(err) => {
-                tracing::info!(reason = %err, "leaving an unfinished update as it is");
+                tracing::info!(reason = %err, "leaving an unfinished update or rollback as it is");
                 return;
             }
         };
         match SwapRecovery::run(install_dir, running) {
             Ok(None) => {}
+            Ok(Some(recovered)) if recovered.restore => tracing::warn!(
+                version = %recovered.not_installed,
+                "an interrupted rollback was undone; this version was not restored"
+            ),
             Ok(Some(recovered)) => tracing::warn!(
                 version = %recovered.not_installed,
                 "an interrupted update was undone; this version was not installed"
             ),
             Err(err) => {
-                tracing::error!(error = %err, "an interrupted update could not be undone; the next start tries again");
+                tracing::error!(error = %err, "an interrupted update or rollback could not be undone; the next start tries again");
             }
         }
     }
@@ -722,7 +726,7 @@ impl UpdateHealth {
     }
 }
 
-/// Undoes an interrupted portable update, then runs the startup check for the running process
+/// Undoes an interrupted portable update or rollback, then runs the startup check for the running process
 /// (called by `main` after the paths and logging are set up, before the GUI): the real platform,
 /// [`NativePrompt`] and an unelevated relaunch with this process's arguments. Also removes the
 /// directories of earlier MSI relaunch helpers and remembers the install layout for a later

@@ -324,6 +324,7 @@ fn a_failed_executable_swap_undoes_every_move_and_keeps_the_rollback_copy() {
         start(&install, TO, &prompt, &spawner);
     }
     assert_eq!(install.snapshot(), before, "fully undone");
+    assert!(!install.swap_record().exists(), "nothing left to undo");
     assert_eq!(install.read("lib.txt"), b"new lib");
     assert_eq!(
         fs::read(install.rollback().join("lib.txt")).expect("kept"),
@@ -365,6 +366,235 @@ fn restore_refuses_a_rollback_copy_outside_the_update_directory_or_with_user_dat
         "{refused:?}"
     );
     assert_eq!(install.read(&executable_name()), b"new gui");
+}
+
+/// Goes back to [`FROM`] from the running [`TO`].
+fn restore(install: &PortableInstall) -> Result<PathBuf, RestoreError> {
+    restore_portable(
+        install.platform.as_ref(),
+        &install.exe(),
+        &install.rollback(),
+        &v(TO),
+        ExeState::Running,
+    )
+}
+
+/// [`PortableInstall`] with an entry only the previous version has.
+fn install_missing_an_old_entry() -> PortableInstall {
+    let install = PortableInstall::new();
+    fs::write(install.rollback().join("removed.txt"), b"only in the old").expect("old entry");
+    install
+}
+
+/// A rollback that is cut off right before the executable is replaced.
+fn crash_the_rollback(install: &mut PortableInstall) {
+    let working = std::mem::replace(
+        &mut install.platform,
+        Arc::new(CopyPlatform {
+            crash_on_replace: true,
+            ..CopyPlatform::default()
+        }),
+    );
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| restore(install)));
+    assert!(crashed.is_err());
+    install.platform = working;
+    assert_eq!(install.read("lib.txt"), b"old lib", "files of two versions");
+    assert_eq!(install.read(&executable_name()), b"new gui");
+    assert!(install.swap_record().is_file());
+}
+
+fn assert_rolled_back(install: &PortableInstall) {
+    assert_eq!(install.read(&executable_name()), b"old gui");
+    assert_eq!(install.read("lib.txt"), b"old lib");
+    assert_eq!(install.read("portable"), b"old marker");
+    assert_eq!(
+        fs::read(install.failed_dir().join("lib.txt")).expect("kept"),
+        b"new lib"
+    );
+    assert!(!install.rollback().exists());
+    assert!(!install.swap_record().exists());
+}
+
+#[test]
+fn a_crashed_rollback_is_undone_at_the_next_start_and_can_be_repeated() {
+    let mut install = install_missing_an_old_entry();
+    let before = install.snapshot();
+
+    crash_the_rollback(&mut install);
+    assert!(
+        AppPaths::resolve_from(&install.app).is_ok_and(|paths| paths.is_portable()),
+        "the next start is still a portable one"
+    );
+    install.health().recover_interrupted_swap(&v(TO));
+
+    assert_eq!(install.snapshot(), before, "with a complete rollback copy");
+    restore(&install).expect("the second rollback");
+    assert_rolled_back(&install);
+    assert_eq!(install.read("removed.txt"), b"only in the old");
+}
+
+/// Records a rollback and does the first `moves` of its three renames.
+fn interrupt_rollback(install: &PortableInstall, moves: usize) {
+    let names = [
+        "lib.txt".into(),
+        "removed.txt".into(),
+        executable_name().into(),
+    ];
+    fs::create_dir_all(install.failed_dir()).expect("failed dir");
+    SwapRecord::begin_restore(&install.app, &v(TO), &v(FROM), &names).expect("record");
+    let (app, rollback) = (&install.app, install.rollback());
+    let renames = [
+        (app.join("lib.txt"), install.failed_dir().join("lib.txt")),
+        (rollback.join("lib.txt"), app.join("lib.txt")),
+        (rollback.join("removed.txt"), app.join("removed.txt")),
+    ];
+    for (from, to) in renames.iter().take(moves) {
+        fs::rename(from, to).expect("rename");
+    }
+}
+
+#[test]
+fn a_rollback_cut_off_after_any_rename_is_undone() {
+    for moves in 0..=3 {
+        let install = install_missing_an_old_entry();
+        let before = install.snapshot();
+        interrupt_rollback(&install, moves);
+
+        let undone = SwapRecovery::run(&install.app, &v(TO))
+            .expect("recovered")
+            .expect("a record");
+
+        assert_eq!((undone.not_installed, undone.restore), (v(FROM), true));
+        assert_eq!(install.snapshot(), before, "{moves} renames");
+    }
+}
+
+#[test]
+fn undoing_a_rollback_never_overwrites_the_rollback_copy() {
+    let install = install_missing_an_old_entry();
+    let before = install.snapshot();
+    interrupt_rollback(&install, 1);
+    for name in ["lib.txt", "removed.txt"] {
+        fs::write(install.app.join(name), b"made after the crash").expect("stray file");
+    }
+
+    SwapRecovery::run(&install.app, &v(TO)).expect("recovered");
+
+    assert_eq!(install.snapshot(), before);
+}
+
+#[test]
+fn a_finished_rollback_with_a_leftover_record_keeps_the_previous_files() {
+    let mut install = PortableInstall::new();
+    crash_the_rollback(&mut install);
+    fs::write(install.exe(), b"old gui").expect("the last step");
+    let mut finished = install.snapshot();
+
+    assert_eq!(SwapRecovery::run(&install.app, &v(FROM)), Ok(None));
+
+    finished.retain(|(path, _)| !path.ends_with("applying.json"));
+    assert_eq!(install.snapshot(), finished);
+}
+
+#[test]
+fn a_leftover_record_does_not_block_the_rollback_command() {
+    let updated = PortableInstall::new();
+    let names = ["lib.txt".into(), executable_name().into()];
+    SwapRecord::begin(&updated.app, &v(FROM), &v(TO), &names).expect("record");
+    let mut crashed = PortableInstall::new();
+    crash_the_rollback(&mut crashed);
+
+    for install in [updated, crashed] {
+        let outcome = install.health().rollback_command(&v(TO));
+
+        assert_eq!(outcome.exit_code(), 0, "{outcome:?}");
+        assert_rolled_back(&install);
+    }
+}
+
+#[test]
+fn a_record_that_cannot_be_settled_refuses_the_rollback() {
+    let install = PortableInstall::new();
+    let before = install.snapshot();
+    fs::create_dir(install.swap_record()).expect("a folder in place of the record");
+
+    let refused = restore(&install);
+
+    assert!(
+        matches!(refused, Err(RestoreError::Refused(_))),
+        "{refused:?}"
+    );
+    assert_eq!(install.snapshot(), before, "nothing moved");
+}
+
+#[test]
+fn a_missing_portable_marker_is_back_before_anything_moves() {
+    let mut install = PortableInstall::new();
+    fs::remove_file(install.app.join("portable")).expect("remove");
+
+    crash_the_rollback(&mut install);
+    assert_eq!(install.read("portable"), b"old marker");
+
+    restore(&install).expect("the rollback copy still has its marker");
+    assert_rolled_back(&install);
+}
+
+#[test]
+fn the_rollback_is_flushed_while_its_record_still_exists() {
+    let install = PortableInstall::new();
+    restore(&install).expect("rolled back");
+    assert_eq!(
+        *install.platform.recorded_at_flush.lock().expect("lock"),
+        [true]
+    );
+    assert_rolled_back(&install);
+}
+
+#[test]
+fn copies_of_a_failed_version_stay_while_a_record_exists() {
+    let mut install = PortableInstall::new();
+    crash_the_rollback(&mut install);
+
+    assert_eq!(prune_failed_copies(&install.app), 0);
+    assert!(install.failed_dir().join("lib.txt").is_file());
+
+    fs::remove_file(install.swap_record()).expect("remove");
+    assert_eq!(prune_failed_copies(&install.app), 1);
+}
+
+#[test]
+fn a_record_going_the_wrong_way_moves_nothing() {
+    for (from, to, restore) in [(FROM, TO, true), (TO, FROM, false), (TO, TO, true)] {
+        let install = PortableInstall::new();
+        let before = install.snapshot();
+        let record = serde_json::json!({
+            "from": from,
+            "to": to,
+            "entries": [{"name": "lib.txt", "existed": false}],
+            "restore": restore,
+        });
+        fs::write(install.swap_record(), record.to_string()).expect("record");
+
+        assert_eq!(SwapRecovery::run(&install.app, &v(from)), Ok(None));
+        assert_eq!(install.snapshot(), before, "{record}");
+    }
+}
+
+/// Transitus 1.9 writes no `restore`.
+#[test]
+fn a_record_without_a_kind_is_an_update() {
+    let install = PortableInstall::new();
+    let record = format!(
+        r#"{{"from":"{FROM}","to":"{TO}","entries":[{{"name":"lib.txt","existed":true}}]}}"#
+    );
+    fs::write(install.swap_record(), record).expect("record");
+
+    let undone = SwapRecovery::run(&install.app, &v(FROM))
+        .expect("recovered")
+        .expect("a record");
+
+    assert_eq!((undone.not_installed, undone.restore), (v(TO), false));
+    assert_eq!(install.read("lib.txt"), b"old lib");
 }
 
 struct AppImageInstall {

@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::{
-    FolderId, ScriptTriggers, SessionId, SessionScope, TriggerKind, TriggerSpec,
+    CronSchedule, FolderId, ScriptTriggers, SessionId, SessionScope, TriggerKind, TriggerSpec,
 };
 use transitus_core::settings::{Weekday, Weekdays};
 
@@ -407,11 +407,12 @@ impl ScheduleDraft {
         }
     }
 
-    /// The triggers the rows describe, or the plain-words reason they cannot be saved.
+    /// The triggers the rows describe, or the plain-words reason they cannot be saved. Rows that
+    /// only switch saved triggers can be saved even when one of them breaks a limit.
     pub fn triggers(&self) -> Result<ScriptTriggers, String> {
         let triggers = self.described()?;
         triggers
-            .validate()
+            .validate_change(&self.saved)
             .map_err(|err| strings::schedule_error(err).to_owned())?;
         Ok(triggers)
     }
@@ -472,6 +473,12 @@ impl ScheduleDraft {
             }),
             (None, false) => {}
         }
+        // An expression nobody edited stays word for word, so unticking is a pure switch
+        let typed = self.cron.expression.trim();
+        let expression = match &self.cron.saved {
+            Some(saved) if saved.cron.trim() == typed => saved.cron.clone(),
+            _ => typed.to_owned(),
+        };
         match (&self.cron.saved, self.cron.on) {
             (_, true) => {
                 let base = self
@@ -481,13 +488,13 @@ impl ScheduleDraft {
                     .unwrap_or_else(|| TriggerSpec::new(TriggerKind::Cron));
                 specs.push(TriggerSpec {
                     enabled: true,
-                    cron: self.cron.expression.trim().to_owned(),
+                    cron: expression,
                     ..base
                 });
             }
             (Some(saved), false) => specs.push(TriggerSpec {
                 enabled: false,
-                cron: self.cron.expression.trim().to_owned(),
+                cron: expression,
                 ..saved.clone()
             }),
             (None, false) => {}
@@ -501,6 +508,15 @@ impl ScheduleDraft {
                 spec.jitter_secs = secs;
             }
         }
+        // The row shows the first cron trigger only; others that cannot be read are not deleted
+        let unshown = self.saved.specs().iter();
+        specs.extend(
+            unshown
+                .filter(|spec| spec.kind == TriggerKind::Cron)
+                .skip(1)
+                .filter(|spec| CronSchedule::parse(&spec.cron).is_err())
+                .cloned(),
+        );
         Ok(ScriptTriggers::new(specs))
     }
 
@@ -554,13 +570,18 @@ impl ScheduleDraft {
     /// Why the rows cannot be saved; also of rows nobody changed, so a saved trigger that never
     /// runs is explained.
     pub fn error(&self) -> Option<String> {
-        self.triggers().err()
+        let triggers = match self.described() {
+            Ok(triggers) => triggers,
+            Err(reason) => return Some(reason),
+        };
+        let refused = triggers.validate().err();
+        refused.map(|err| strings::schedule_error(err).to_owned())
     }
 
     /// Whether the rows hold back a save: they were changed and cannot be saved. Unchanged rows
     /// are not written, so the script's other choices can be saved next to them.
     pub fn blocks_save(&self) -> bool {
-        self.is_dirty() && self.error().is_some()
+        self.is_dirty() && self.triggers().is_err()
     }
 
     /// Whether the rows differ from the triggers they started from; rows that cannot be read
@@ -1070,6 +1091,9 @@ mod schedule_draft {
 
 #[cfg(test)]
 mod schedule_draft_cron_and_network {
+    use transitus_core::model::{ScriptEntry, ScriptIdentity};
+
+    use super::super::draft::SettingsDraft;
     use super::*;
 
     #[test]
@@ -1147,5 +1171,66 @@ mod schedule_draft_cron_and_network {
         draft.apply(ScheduleEdit::CronOn(false));
         let off = draft.triggers().expect("valid");
         assert!(!off.specs()[0].enabled && off.specs()[0].cron == "0 3 * * 1");
+    }
+
+    fn unreadable(expression: &str) -> TriggerSpec {
+        TriggerSpec {
+            cron: expression.to_owned(),
+            ..TriggerSpec::new(TriggerKind::Cron)
+        }
+    }
+
+    #[test]
+    fn unticking_a_cron_row_that_cannot_be_read_saves_the_text_as_it_is() {
+        let saved = ScriptTriggers::new(vec![unreadable(" 0 0 5, * *")]);
+        let mut draft = ScheduleDraft::of(&saved);
+        draft.apply(ScheduleEdit::CronOn(false));
+
+        assert!(draft.is_dirty() && !draft.blocks_save());
+        let written = draft.triggers().expect("a pure switch");
+        assert_eq!(written.specs()[0].cron, " 0 0 5, * *");
+        assert!(!written.specs()[0].enabled);
+        assert!(draft.error().is_some(), "it is still explained");
+    }
+
+    #[test]
+    fn the_window_saves_an_unticked_cron_trigger_that_cannot_be_read() {
+        let cron = unreadable("0 0 5, * *");
+        let loaded = ScriptEntry {
+            triggers: ScriptTriggers::new(vec![cron.clone()]),
+            ..ScriptEntry::default()
+        };
+        let identity = ScriptIdentity::parse("a.lua").expect("identity");
+        let mut draft = SettingsDraft::new(identity, loaded, Vec::new());
+        draft.edit_schedule(ScheduleEdit::CronOn(false));
+
+        assert!(draft.is_valid());
+        let saved = draft.to_entry().expect("saved");
+        assert_eq!(
+            saved.triggers.specs(),
+            [TriggerSpec {
+                enabled: false,
+                ..cron
+            }]
+        );
+    }
+
+    #[test]
+    fn a_second_cron_trigger_that_cannot_be_read_survives_a_switched_row() {
+        let second = unreadable("0 0 6, * *");
+        let saved = ScriptTriggers::new(vec![
+            unreadable("0 0 5, * *"),
+            second.clone(),
+            TriggerSpec::new(TriggerKind::AppStart),
+        ]);
+        let mut draft = ScheduleDraft::of(&saved);
+        draft.apply(ScheduleEdit::Fixed(FixedKind::AppStart, false));
+
+        let written = draft.triggers().expect("a pure switch");
+        assert_eq!(written.specs().len(), 3);
+        assert!(written.specs().contains(&second), "{written:?}");
+
+        draft.apply(ScheduleEdit::AcPowerOnly(true));
+        assert!(draft.blocks_save(), "more than a switch");
     }
 }

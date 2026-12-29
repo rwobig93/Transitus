@@ -167,7 +167,7 @@ pub fn import_settings_line(label: &str, names: &[&str]) -> String {
 }
 
 /// One script of an imported script settings section; a script that is not installed here keeps
-/// nothing, and triggers over the limits leave the ones here as they are.
+/// nothing, and triggers that cannot be used leave the ones here as they are.
 pub fn import_script_change(change: &transitus_import::ScriptChange) -> String {
     use transitus_import::ScriptState;
     let id = change.id.as_str();
@@ -187,13 +187,14 @@ pub fn import_script_change(change: &transitus_import::ScriptChange) -> String {
                 .join(", ")
         ),
     };
+    const KEPT: &str =
+        "the triggers here stay because the ones of the file or the ones here cannot be used";
     match change.state {
         ScriptState::Changed if change.triggers_dropped => {
-            format!(
-                "{id}: choices change{scoped}; the file's triggers break the limits, so the triggers stay"
-            )
+            format!("{id}: choices change{scoped}; {KEPT}")
         }
         ScriptState::Changed => format!("{id}: choices change{scoped}"),
+        ScriptState::Same if change.triggers_dropped => format!("{id}: same as here; {KEPT}"),
         ScriptState::Same => format!("{id}: same as here"),
         ScriptState::Missing => format!("{id}: not installed here, skipped"),
     }

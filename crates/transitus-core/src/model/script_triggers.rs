@@ -548,6 +548,27 @@ impl ScriptTriggers {
         }
         Ok(())
     }
+
+    /// [`Self::validate`] for a change of `stored`: switching triggers on or off and removing them
+    /// is allowed even when what remains breaks a limit, so such a trigger can still be stopped.
+    pub fn validate_change(&self, stored: &Self) -> Result<(), TriggersError> {
+        let mut unused: Vec<&TriggerSpec> = stored.0.iter().collect();
+        let only_switched = self.0.iter().all(|spec| {
+            let found = unused.iter().position(|other| {
+                let enabled = spec.enabled;
+                TriggerSpec {
+                    enabled,
+                    ..(*other).clone()
+                } == *spec
+            });
+            found.map(|at| unused.swap_remove(at)).is_some()
+        });
+        if only_switched {
+            Ok(())
+        } else {
+            self.validate()
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for ScriptTriggers {

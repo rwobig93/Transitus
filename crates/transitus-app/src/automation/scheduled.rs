@@ -313,6 +313,27 @@ mod tests {
     }
 
     #[test]
+    fn a_cron_trigger_that_cannot_be_read_can_be_switched_off_and_removed() {
+        let lab = Lab::new();
+        std::fs::write(
+            lab.settings().file(),
+            "version = 1\n[[script]]\nid = \"a.lua\"\n\
+             [[script.trigger]]\nkind = \"cron\"\ncron = \"0 0 5, * *\"\n",
+        )
+        .expect("write");
+        let listed = lab.triggers().read().expect("read");
+
+        lab.triggers().set_enabled(&listed[0], false).expect("off");
+        let specs = lab.specs("a.lua");
+        assert!(!specs[0].enabled);
+        assert_eq!(specs[0].cron, "0 0 5, * *");
+
+        let listed = lab.triggers().read().expect("read");
+        lab.triggers().remove(&listed[0]).expect("remove");
+        assert!(lab.specs("a.lua").is_empty());
+    }
+
+    #[test]
     fn a_change_to_a_trigger_edited_since_it_was_listed_is_dropped() {
         let lab = Lab::new();
         lab.save("a.lua", &[daily(8)]);

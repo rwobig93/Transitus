@@ -640,6 +640,37 @@ fn the_cli_apply_settings_still_applies_triggers() {
 }
 
 #[test]
+fn an_import_preview_names_scripts_whose_triggers_stay() {
+    let source = Lab::new();
+    plant(&source.data());
+    install_script(&source);
+    choose_ask(&source, AskSetting::Always);
+    let file = source.file("kept.txexport");
+    export_scripts(&source, &file, &[]);
+    let target = Lab::new();
+    plant_settings_default(&target.config());
+    install_script(&target);
+    choose_ask(&target, AskSetting::Always);
+    let settings = ScriptSettings::in_config_dir(&target.config());
+    let mut stored = std::fs::read_to_string(settings.file()).expect("read");
+    stored.push_str("[[script.trigger]]\nkind = \"cron\"\ncron = \"0 0 5, * *\"\n");
+    std::fs::write(settings.file(), stored).expect("write");
+
+    let preview = text(&target.import_file(&file, &[]).expect("preview"));
+
+    assert!(
+        preview.contains(
+            "script triggers here stay, the ones of the file or here cannot be used: net/backup.lua"
+        ),
+        "{preview}"
+    );
+    assert!(
+        !preview.contains("script settings: the same as here"),
+        "{preview}"
+    );
+}
+
+#[test]
 fn export_refuses_an_existing_file_unless_forced_and_a_failed_export_keeps_it() {
     let source = Lab::new();
     plant(&source.data());

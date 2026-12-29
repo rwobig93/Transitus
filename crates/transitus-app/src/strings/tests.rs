@@ -49,6 +49,23 @@ fn an_imported_script_says_how_many_sessions_and_profiles_get_defaults() {
         "backup.lua: choices change; the vault entry is not found here for `server`, \
          `user`, which use their next default"
     );
+    let kept = |state| ScriptChange {
+        state,
+        triggers_dropped: true,
+        ..change(0)
+    };
+    for (state, start) in [
+        (ScriptState::Changed, "backup.lua: choices change; "),
+        (ScriptState::Same, "backup.lua: same as here; "),
+    ] {
+        assert_eq!(
+            import_script_change(&kept(state)),
+            format!(
+                "{start}the triggers here stay because the ones of the file or the ones here \
+                 cannot be used"
+            )
+        );
+    }
 }
 
 #[test]

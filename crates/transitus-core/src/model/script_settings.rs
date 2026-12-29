@@ -657,8 +657,9 @@ impl ScriptSettings {
     /// Changes the entry of `identity` under the lock: reads the file again, applies `change`,
     /// drops the entry when it chose nothing and writes the file atomically (removing it when no
     /// entry is left). An invalid file or an entry breaking a limit is refused with nothing
-    /// written; triggers `change` leaves alone are written back as they are, valid or not. Blocks
-    /// while another writer holds the lock, so call it from a blocking thread.
+    /// written; triggers `change` only switches or removes are written back as they are, valid or
+    /// not ([`ScriptTriggers::validate_change`]). Blocks while another writer holds the lock, so
+    /// call it from a blocking thread.
     pub fn update(
         &self,
         identity: &ScriptIdentity,
@@ -704,12 +705,10 @@ impl ScriptSettings {
             entry
                 .check()
                 .map_err(|problem| invalid(format!("{identity}: {problem}")))?;
-            if entry.triggers != stored_triggers {
-                entry
-                    .triggers
-                    .validate()
-                    .map_err(|err| invalid(format!("{identity}: {err}")))?;
-            }
+            entry
+                .triggers
+                .validate_change(&stored_triggers)
+                .map_err(|err| invalid(format!("{identity}: {err}")))?;
             if !entry.is_empty() {
                 entries.insert(identity.clone(), entry);
             }
@@ -1450,7 +1449,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cron_schedule_that_cannot_be_read_survives_saves_and_is_refused_only_when_changed() {
+    fn a_cron_schedule_that_cannot_be_read_can_be_switched_and_removed_but_not_changed() {
         const UNREADABLE: &str = "cron = \"0 0 5, * *\"";
         let lab = Lab::new();
         lab.write(&format!(
@@ -1470,16 +1469,54 @@ mod tests {
             assert_eq!(lab.settings().load().triggers(&script), stored);
         }
 
+        let set = |specs: Vec<TriggerSpec>| {
+            lab.settings()
+                .set_triggers(&script, ScriptTriggers::new(specs))
+        };
+        let switched = |enabled: bool| -> Vec<TriggerSpec> {
+            let specs = stored.specs().iter().cloned();
+            specs.map(|spec| TriggerSpec { enabled, ..spec }).collect()
+        };
+        for enabled in [false, true] {
+            set(switched(enabled)).expect("switch");
+            assert!(lab.text().contains(UNREADABLE), "{}", lab.text());
+            assert_eq!(
+                lab.settings().load().triggers(&script).specs(),
+                switched(enabled)
+            );
+        }
+        set(stored.specs()[..1].to_vec()).expect("remove the other trigger");
+        assert!(lab.text().contains(UNREADABLE), "{}", lab.text());
+        assert!(!lab.text().contains("every_unlock"), "{}", lab.text());
+
         let before = lab.text();
-        let off = stored.specs().iter().map(|spec| TriggerSpec {
-            enabled: false,
-            ..spec.clone()
-        });
-        let result = lab
-            .settings()
-            .set_triggers(&script, ScriptTriggers::new(off.collect()));
-        assert!(matches!(result, Err(ScriptSettingsError::Invalid { .. })));
-        assert_eq!(lab.text(), before);
+        let cron = stored.specs()[0].clone();
+        for refused in [
+            vec![TriggerSpec {
+                cron: "0 0 6, * *".to_owned(),
+                ..cron.clone()
+            }],
+            vec![cron.clone(), TriggerSpec::new(TriggerKind::AppStart)],
+            vec![cron.clone(), cron.clone()],
+            vec![TriggerSpec {
+                after_secs: cron.after_secs + 1,
+                ..cron.clone()
+            }],
+            vec![TriggerSpec {
+                jitter_secs: 5,
+                ..cron.clone()
+            }],
+        ] {
+            let result = set(refused.clone());
+            assert!(
+                matches!(result, Err(ScriptSettingsError::Invalid { .. })),
+                "{refused:?}"
+            );
+            assert_eq!(lab.text(), before);
+        }
+
+        set(Vec::new()).expect("remove");
+        assert!(lab.settings().load().triggers(&script).is_empty());
     }
 
     #[test]

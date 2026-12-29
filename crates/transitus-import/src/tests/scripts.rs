@@ -1,5 +1,7 @@
 //! Export and import of the script choices and triggers.
 
+use std::collections::BTreeMap;
+
 use transitus_core::model::{
     AskSetting, DefaultValue, ScriptEntry, ScriptIdentity, ScriptResultWindow, ScriptSecretName,
     ScriptSettings, ScriptTriggers, SessionScope, TriggerKind, TriggerSpec,
@@ -7,7 +9,7 @@ use transitus_core::model::{
 use transitus_core::settings::{Weekday, Weekdays};
 
 use super::*;
-use crate::scripts::{ScriptCatalog, ScriptConfigFolder, ScriptState};
+use crate::scripts::{ScriptCatalog, ScriptConfigAccess, ScriptConfigFolder, ScriptState};
 
 const SECRET_NAME: &str = "netbox-token";
 const LIBRARY: &str = "network/backup.lua";
@@ -500,6 +502,109 @@ fn a_cron_trigger_that_cannot_be_read_is_not_imported_and_one_stored_here_stays(
     assert!(changes[0].triggers_dropped);
     assert_eq!(
         std::fs::read_to_string(settings.file()).expect("read"),
+        stored
+    );
+}
+
+/// Refuses to write the script `fails`.
+struct FailingScripts<'a> {
+    inner: &'a ScriptConfigFolder<'a>,
+    fails: ScriptIdentity,
+}
+
+impl ScriptConfigAccess for FailingScripts<'_> {
+    fn exists(&self, id: &ScriptIdentity) -> bool {
+        self.inner.exists(id)
+    }
+
+    fn current(&self) -> Result<BTreeMap<ScriptIdentity, ScriptEntry>> {
+        self.inner.current()
+    }
+
+    fn update(&self, id: &ScriptIdentity, change: &mut dyn FnMut(&mut ScriptEntry)) -> Result<()> {
+        if *id == self.fails {
+            return Err(ImportError::SettingsUnavailable);
+        }
+        self.inner.update(id, change)
+    }
+}
+
+/// An install whose script has a cron trigger that cannot be read, written by hand.
+fn with_unreadable_cron() -> (Install, String) {
+    let here = Install::new();
+    let stored = format!(
+        "version = 1\n\n[[script]]\nid = \"{LIBRARY}\"\n\n\
+         [[script.trigger]]\nkind = \"cron\"\ncron = \"0 0 5, * *\"\n"
+    );
+    std::fs::create_dir_all(here.config()).expect("config folder");
+    std::fs::write(here.scripts().file(), &stored).expect("write");
+    (here, stored)
+}
+
+#[test]
+fn readable_or_no_triggers_of_a_file_do_not_delete_a_cron_trigger_that_cannot_be_read() {
+    for triggers in [r#",{"kind":"cron","cron":"0 3 * * *"}"#, ""] {
+        let list = triggers.trim_start_matches(',');
+        let file: PortableScripts = serde_json::from_str(&format!(
+            r#"{{"scripts":[{{"id":"{LIBRARY}","ask":"always","triggers":[{list}]}}]}}"#
+        ))
+        .expect("scripts");
+        let (here, _) = with_unreadable_cron();
+        let before = here.entry(LIBRARY).triggers;
+        let folder = ScriptConfigFolder::new(&here.config(), &ALL);
+        let mut written = Vec::new();
+        let changes = file
+            .apply(
+                &folder,
+                &crate::scripts::VaultLabels::default(),
+                &mut written,
+            )
+            .expect("apply");
+        assert!(changes[0].triggers_dropped, "{list}");
+        let entry = here.entry(LIBRARY);
+        assert_eq!(entry.ask, Some(AskSetting::Always));
+        assert_eq!(entry.triggers, before, "{list}");
+    }
+}
+
+#[test]
+fn a_failed_import_over_a_cron_trigger_that_cannot_be_read_rolls_back_completely() {
+    let source = Install::new();
+    source.choose(GONE, |entry| entry.ask = Some(AskSetting::Never));
+    source.choose(LIBRARY, |entry| entry.ask = Some(AskSetting::Always));
+    let file = source.export_scripts(&ALL);
+
+    let (here, _) = with_unreadable_cron();
+    let before = here.entry(LIBRARY);
+    let folder = ScriptConfigFolder::new(&here.config(), &ALL);
+    // Scripts are written in identity order, so the library one is written before this fails.
+    let access = FailingScripts {
+        inner: &folder,
+        fails: id(GONE),
+    };
+    let bundle = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&file)
+        .expect("parse");
+    let mut target = ImportTarget::new(&here.stores, &NoScriptEngine).with_script_settings(&access);
+    let mut preview = ImportPreview::new(bundle, &target).expect("preview");
+    preview.apply_imported_scripts(true);
+    let result = preview.apply(&Resolutions::new(), &mut target);
+
+    assert!(matches!(result, Err(ImportError::Aborted(_))), "{result:?}");
+    assert_eq!(here.entry(LIBRARY), before);
+}
+
+#[test]
+fn an_own_export_with_a_cron_trigger_that_cannot_be_read_imports_as_the_same() {
+    let (mut here, stored) = with_unreadable_cron();
+    let file = here.export_scripts(&ALL);
+
+    let Outcome { changes, .. } = here.import_scripts(&file, &ALL, true).expect("import");
+
+    assert_eq!(changes[0].state, ScriptState::Same);
+    assert!(!changes[0].triggers_dropped);
+    assert_eq!(
+        std::fs::read_to_string(here.scripts().file()).expect("read"),
         stored
     );
 }

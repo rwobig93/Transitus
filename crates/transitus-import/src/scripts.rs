@@ -340,9 +340,9 @@ impl PortableScript {
     /// defaults, vault fields and triggers, and the defaults of each scope the file holds. A
     /// vault field reads the entry `labels` finds by its label; one it does not find is left
     /// out. Secret bindings and the scopes the file does not hold stay. A cron trigger that cannot
-    /// be read is not taken. Triggers that break the limits are not taken (the second value is then
-    /// `true`) and the current ones stay; so do they when the file and `current` both have a cron
-    /// trigger that cannot be read, which nothing but the user removes.
+    /// be read is not taken. The current triggers stay (the second value is then `true`) when the
+    /// ones of the file break the limits, or when the current ones do and the file's differ: only
+    /// the user removes them, and undo could not write them back.
     fn over(&self, current: &ScriptEntry, labels: &VaultLabels) -> (ScriptEntry, bool) {
         let mut entry = current.clone();
         entry.ask = self.ask;
@@ -362,9 +362,12 @@ impl PortableScript {
             *entry.scope_mut(scope.target) = scope.as_scope(labels);
         }
         entry.scopes.retain(|scope| !scope.is_empty());
+        if self.triggers == current.triggers {
+            return (entry, false);
+        }
         let triggers = self.triggers.readable();
         let dropped = triggers.validate().is_err()
-            || (triggers != self.triggers && current.triggers != current.triggers.readable());
+            || (triggers != current.triggers && current.triggers.validate().is_err());
         if !dropped {
             entry.triggers = triggers;
         }
@@ -388,7 +391,7 @@ pub enum ScriptState {
 pub struct ScriptChange {
     pub id: ScriptIdentity,
     pub state: ScriptState,
-    /// The triggers of the file break the trigger limits, so the ones here stay.
+    /// The triggers of the file or the ones here break the trigger limits, so the ones here stay.
     pub triggers_dropped: bool,
     /// How many sessions and protocol profiles get scoped defaults they do not have here.
     pub scopes_added: usize,

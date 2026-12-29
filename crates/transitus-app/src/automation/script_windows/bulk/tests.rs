@@ -303,6 +303,37 @@ fn pausing_reaches_every_trigger_of_the_ticked_scripts_and_resuming_undoes_it() 
 }
 
 #[test]
+fn pausing_writes_every_script_also_one_whose_cron_trigger_cannot_be_read() {
+    let dir = tempfile::tempdir().expect("dir");
+    let settings = ScriptSettings::in_config_dir(dir.path());
+    std::fs::write(
+        settings.file(),
+        "version = 1\n[[script]]\nid = \"a.lua\"\n\
+         [[script.trigger]]\nkind = \"cron\"\ncron = \"0 0 5, * *\"\n\
+         [[script]]\nid = \"b.lua\"\n[[script.trigger]]\nkind = \"every_unlock\"\n",
+    )
+    .expect("write");
+    let changes = ChangeSet {
+        triggers: TriggerAction::Pause,
+        scripts: ["a.lua", "b.lua"]
+            .map(|name| (identity(name), Vec::new()))
+            .into(),
+        ..ChangeSet::default()
+    };
+
+    BulkStore::apply(&settings, &changes).expect("apply");
+
+    let loaded = settings.load();
+    for name in ["a.lua", "b.lua"] {
+        let triggers = loaded.triggers(&identity(name));
+        assert_eq!(triggers.specs().len(), 1, "{name}");
+        assert!(!triggers.has_enabled(), "{name}");
+    }
+    let cron = loaded.triggers(&identity("a.lua"));
+    assert_eq!(cron.specs()[0].cron, "0 0 5, * *");
+}
+
+#[test]
 fn the_parameters_block_lists_each_name_with_the_scripts_that_declare_it() {
     let store = Arc::new(RecordingStore::default());
     let mut window = window_over(

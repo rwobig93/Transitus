@@ -297,8 +297,18 @@ impl<'a> ImportCommand<'a> {
                 .collect::<Vec<_>>()
         };
         let (changed, missing) = (names(ScriptState::Changed), names(ScriptState::Missing));
+        let kept: Vec<_> = preview
+            .script_changes()
+            .iter()
+            .filter(|change| change.triggers_dropped)
+            .map(|change| plain(change.id.as_str()))
+            .collect();
         let mut lines = Vec::new();
-        if preview.has_script_settings() && changed.is_empty() && missing.is_empty() {
+        if preview.has_script_settings()
+            && changed.is_empty()
+            && missing.is_empty()
+            && kept.is_empty()
+        {
             lines.push("script settings: the same as here".to_owned());
         }
         if !changed.is_empty() {
@@ -311,6 +321,12 @@ impl<'a> ImportCommand<'a> {
             lines.push(format!(
                 "script settings skipped, not installed here: {}",
                 missing.join(", ")
+            ));
+        }
+        if !kept.is_empty() {
+            lines.push(format!(
+                "script triggers here stay, the ones of the file or here cannot be used: {}",
+                kept.join(", ")
             ));
         }
         lines

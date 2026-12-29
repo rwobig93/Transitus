@@ -33,7 +33,7 @@
 //! readable source is still accepted, although a `@revoked` line in the unreadable source
 //! would then be missed; such an acceptance is reported as [`SshWarning::KnownHostsUnreadable`].
 //! Likewise a `@revoked` line that cannot be parsed revokes nothing: an accepted host it names (any
-//! host when its host field is unreadable too) is reported as
+//! host when its marker or host name is damaged so that the host cannot be told) is reported as
 //! [`SshWarning::RevocationUnreadable`].
 //!
 //! Treating a different key *type* as a change is stricter than OpenSSH, which prompts; it

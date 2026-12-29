@@ -639,6 +639,72 @@ fn unreadable_revocations_are_reported_for_the_hosts_they_may_name() {
     }
     assert!(unread("host ssh-ed25519 not-base64", "host").is_empty());
     assert!(unread("@cert-authority host ssh-ed25519 not-base64", "host").is_empty());
+
+    // What is reported for `host` and `other`, and whether first use of each is blocked.
+    let report = |text: &[u8]| {
+        let file = parse_known_hosts(text);
+        ["host", "other"].map(|host| {
+            let host = name(host, 22);
+            let unread = !file.unread_revocations_for(&host).is_empty();
+            (unread, !file.malformed_lines_for(&host).is_empty())
+        })
+    };
+    let named = [(true, true), (false, false)];
+    let everywhere = [(true, false), (true, false)];
+    let silent = [(false, false), (false, false)];
+
+    let entry = line("host", &key());
+    let comment = "c".repeat(MAX_LINE_BYTES);
+    let long = |start: &str| format!("{start} {comment}").into_bytes();
+    assert_eq!(report(&long(&format!("@revoked {entry}"))), named);
+    assert_eq!(report(&long(&format!("\u{a0} @revoked {entry}"))), named);
+    assert_eq!(report(&long(&format!("@revoked\u{a0}{entry}"))), everywhere);
+    let long_host = format!("@revoked {comment} {}", line("", &key()));
+    assert_eq!(report(long_host.as_bytes()), everywhere);
+    assert_eq!(report(&long(&entry)), silent);
+
+    for text in [
+        &b"@revoked\xa0host junk"[..],
+        "@revoked\u{a0}host junk".as_bytes(),
+        b"@revoked ho\xe9st junk",
+        b"@revoked \xa0 host junk",
+    ] {
+        let shown = String::from_utf8_lossy(text);
+        let file = parse_known_hosts(text);
+        for host in ["host", "other"] {
+            assert_eq!(file.unread_revocations_for(&name(host, 22)), [1], "{shown}");
+        }
+        assert!(
+            file.malformed_lines_for(&name("other", 22)).is_empty(),
+            "{shown}"
+        );
+    }
+
+    for marker in [
+        &b"\xef\xbb\xbf@revoked host"[..],
+        b"\xa0@revoked host",
+        b"\xa0 @revoked host",
+        b"\xffrevoked host",
+    ] {
+        let shown = String::from_utf8_lossy(marker);
+        let good = raw_line(marker, &key());
+        assert_eq!(report(&good), named, "{shown}");
+        assert!(parse_known_hosts(&good).entries().is_empty(), "{shown}");
+        assert_eq!(report(&[marker, b" junk"].concat()), named, "{shown}");
+    }
+
+    for field in [&b"\xff"[..], b"\xffed"] {
+        assert_eq!(
+            report(&raw_line(field, &key())).map(|(unread, _)| unread),
+            [false, false]
+        );
+    }
+
+    let listed = parse_known_hosts("@revoked good,bad\u{e9} junk".as_bytes());
+    assert_eq!(listed.malformed_lines_for(&name("good", 22)), [1]);
+    // A damaged exclusion behind junk still keeps first use of its host open.
+    let excluded = parse_known_hosts(b"\xa0@revoked *,!host\xe9 junk");
+    assert!(excluded.malformed_lines_for(&name("host", 22)).is_empty());
 }
 
 #[test]

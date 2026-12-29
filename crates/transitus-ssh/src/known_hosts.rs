@@ -226,6 +226,11 @@ impl HostSpec {
         Ok(())
     }
 
+    /// Whether a pattern holds a non-ASCII character, so the name it stands for may be damaged.
+    fn may_be_damaged(&self) -> bool {
+        matches!(self, HostSpec::Patterns(patterns) if patterns.iter().any(|p| !p.pattern.is_ascii()))
+    }
+
     /// Whether this field names exactly `name` - a hashed match or a literal (wildcard-free,
     /// non-negated) pattern equal to its lookup name - as opposed to matching it through a
     /// wildcard that also covers other hosts.
@@ -392,12 +397,13 @@ impl KnownHostsFile {
     }
 
     /// Line numbers of unreadable `@revoked` lines that name `name`, or whose host field
-    /// could not be read either and so may name it.
+    /// could not be read either, or may be damaged, and so may name it.
     pub fn unread_revocations_for(&self, name: &HostName) -> Vec<usize> {
         self.issues
             .iter()
             .filter(|issue| {
-                issue.revocation && issue.hosts.as_ref().is_none_or(|h| h.matches(name))
+                let may_name = |h: &HostSpec| h.matches(name) || h.may_be_damaged();
+                issue.revocation && issue.hosts.as_ref().is_none_or(may_name)
             })
             .map(|issue| issue.line)
             .collect()
@@ -516,7 +522,12 @@ fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, Pars
     };
     let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
     if raw.len() > MAX_LINE_BYTES {
-        return Err(issue(ParseIssueKind::LineTooLong, None));
+        let start = String::from_utf8_lossy(&raw[..MAX_LINE_BYTES]);
+        let revocation = revocation_start(&start);
+        return Err(ParseIssue {
+            revocation: revocation.is_some(),
+            ..issue(ParseIssueKind::LineTooLong, revocation.and_then(|(_, h)| h))
+        });
     }
     // A stray byte, normally in a comment, must not drop the line and a revocation with it. In
     // the key fields it fails as an invalid key; a host pattern with one never trusts a host.
@@ -536,6 +547,15 @@ fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, Pars
             key,
             line: line_no,
         }));
+    }
+    // Junk in or before the marker: without this it reads as an unknown marker or a host list.
+    if let Some((first, hosts)) = revocation_start(text)
+        && !(first.starts_with('@') && is_revoked_marker(first))
+    {
+        return Err(ParseIssue {
+            revocation: true,
+            ..issue(ParseIssueKind::UnknownMarker(printable(first, 64)), hosts)
+        });
     }
     let mut fields = text.split(is_field_space).filter(|f| !f.is_empty());
     let mut first = fields.next().unwrap_or_default();
@@ -597,6 +617,43 @@ fn is_revoked_marker(field: &str) -> bool {
                 field.replace(char::REPLACEMENT_CHARACTER, "*").as_bytes(),
                 revoked.as_bytes(),
             ))
+}
+
+/// Whether `field` is meant as the `@revoked` marker, even with non-ASCII junk before it, a
+/// stray byte in place of the `@`, or text joined to it.
+fn names_revocation(field: &str) -> bool {
+    let bare = field.trim_start_matches(|c: char| !c.is_ascii());
+    bare.starts_with(Marker::Revoked.as_str())
+        || (bare.starts_with('@') && is_revoked_marker(bare))
+        || (bare == "revoked" && bare != field)
+}
+
+/// For a line starting a `@revoked` line, damaged or not: its first field, and its hosts when
+/// they can be told.
+fn revocation_start(text: &str) -> Option<(&str, Option<HostSpec>)> {
+    let mut fields = text.split(is_field_space).filter(|f| !f.is_empty());
+    let first = fields.next()?;
+    let marker = if first.chars().any(|c| c.is_ascii()) {
+        first
+    } else {
+        fields.next()?
+    };
+    if !names_revocation(marker) {
+        return None;
+    }
+    // Text joined to the marker is or holds the host name, so no later field is the host field.
+    let joined = marker
+        .trim_start_matches(|c: char| !c.is_ascii())
+        .strip_prefix(Marker::Revoked.as_str())
+        .is_some_and(|rest| rest.chars().any(|c| c != char::REPLACEMENT_CHARACTER));
+    let field = if joined { None } else { fields.next() };
+    // A host field with nothing after it may have been cut off.
+    let hosts = field.filter(|_| fields.next().is_some()).and_then(|field| {
+        let mut hosts = parse_host_field(field).ok()?;
+        hosts.exclude_damaged().ok()?;
+        Some(hosts)
+    });
+    Some((first, hosts))
 }
 
 /// The key of the `@revoked` line `text` when a stray byte is in its host field, or next to it in

@@ -66,9 +66,9 @@ pub enum Command {
 
     /// Give a script the consent it needs to run unattended
     ///
-    /// A script whose manifest asks for risky grants (programs, files outside its folder, the
-    /// network, vault entries, tab or secret scopes) runs only with your consent to that exact
-    /// manifest. Approve it here before the first run from cron or Task Scheduler.
+    /// A script whose manifest asks for risky grants (programs, its whole folder or files outside
+    /// it, the network, vault entries, tab or secret scopes) runs only with your consent to that
+    /// exact manifest. Approve it here before the first run from cron or Task Scheduler.
     Script(ScriptArgs),
 }
 

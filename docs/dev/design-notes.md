@@ -49,28 +49,28 @@ Decision: no-go. Smart card NLA (PKINIT through sspi-rs inside IronRDP's CredSSP
 Why
 
 - RDP always sends Client Cluster Data (`REDIRECTION_SUPPORTED`, version 6): without it an RD Connection Broker refuses a client it cannot redirect. A redirected connect adds the redirected session id, the routing token as `load_balance_info` and the password cookie of the redirect PDU (`redirect.rs`). The cookie replaces the password in the Client Info PDU only; CredSSP still uses the saved password. A cookie encrypted for RDSTLS (`PASSWORD_IS_PK_ENCRYPTED`) is dropped, so a farm that needs it falls back to the sign-in screen or CredSSP
-- `ironrdp-connector` 0.12.0 could not pass a real card to sspi: it parsed `Credentials::SmartCard` config with `PrivateKey::from_pkcs1` and always built `SmartCardType::Emulated`, and a PIV card never exports its private key. 0.13.0 adds `SmartCardKey::Device`, which hands an sspi `SmartCardType` backend to CredSSP; Transitus does not use it, so the decision above stands until it is revisited
-- sspi 0.22.1 has `SmartCardType::SystemProvided { pkcs11_module_path }` and `WindowsNative`, with limits:
+- `ironrdp-connector` 0.12.0 could not pass a real card to sspi: it parsed `Credentials::SmartCard` config with `PrivateKey::from_pkcs1` and always built `SmartCardType::Emulated`, and a PIV card never exports its private key. The locked 0.14.0 has `SmartCardKey::Device`, which hands an sspi `SmartCardType` backend to CredSSP; Transitus does not use it
+- sspi 0.24.0 has `SmartCardType::SystemProvided { pkcs11_module_path }` and `WindowsNative`, with limits:
   - smart card Negotiate forces Kerberos and needs a KDC for the certificate's realm; NTLM refuses smart cards
-  - the PKCS#11 signer picks the slot by exact reader name and signs with the first RSA private key that `C_Sign` accepts, not the key matching the certificate, so a PIV card with several RSA keys (9a, 9c, 9d, 9e) may sign with the wrong one
-  - RSA only (SHA-1 `DigestInfo`); ECC P-256 and P-384 PIV certificates are unsupported. Whether a hardened AD KDC accepts SHA-1 PKINIT signatures is unverified
+  - the PKCS#11 signer picks the slot by exact reader name and signs with the private key that has the certificate's `CKA_ID`, and tries every key of the type only when the token links none. sspi marks this path as untested
+  - it signs RSA (SHA-1 `DigestInfo`) and ECDSA P-256 (SHA-256); P-384 is not a signing scheme. Whether a hardened AD KDC accepts SHA-1 PKINIT signatures is unverified
   - it creates its own `cryptoki::Pkcs11` and calls `C_Initialize` itself. A module may be initialized once per process, so with an SSH smart card session on the same module sspi fails with `CKR_CRYPTOKI_ALREADY_INITIALIZED`, and there is no way to inject Transitus's module, signer or `PinPrompt` without patching sspi
   - CredSSP delegates `TSSmartCardCreds` (PIN, reader, card, container and CSP names), so the server finishes the Windows logon through the redirected card. That depends on redirection and on container names matching what the server's minidriver sees; deriving the container name from a PC/SC-redirected PIV card on Linux is unknown
+- Open sspi defects on the PKINIT path: DH integers are encoded as negative ([sspi-rs #859](https://github.com/Devolutions/sspi-rs/issues/859)) and SHA-2 signed KDC replies are refused ([sspi-rs #860](https://github.com/Devolutions/sspi-rs/pull/860)), both open on 2026-12-28
 - The FreeRDP-proven path does not carry over. sspi-rs PR #492 (macOS system-provided smart card) was tested with FreeRDP only. Issue #508 first failed with "the requested key container does not exist on the smart card" and was closed as fixed on macOS only. That setup uses sspi-rs as both the SSPI and the WinSCard module with the container name and certificate supplied by hand, while Transitus replays the server's calls on the native PC/SC service
 - Not testable at the time: an end-to-end PKINIT CredSSP logon (no AD CS, domain-joined Windows Server or real card), sspi's AS exchange against any KDC, and whether the Windows sign-in screen works fully over the redirection (`SCardControl`, `GetAttrib`, `SetAttrib`, `LocateCards` and reader groups answer `SCARD_E_UNSUPPORTED_FEATURE`). xrdp cannot show a smart card sign-in at all
 
 Revisit when all of these hold
 
-- an IronRDP release lets `Credentials::SmartCard` use a real card (`SystemProvided` or `WindowsNative`)
-- sspi's PKCS#11 signer binds the key to the certificate and ideally accepts an injected signer or an already initialized module
+- an IronRDP release lets `Credentials::SmartCard` use a real card (`SystemProvided` or `WindowsNative`): met by 0.14.0
+- sspi's PKCS#11 signer accepts an injected signer or an already initialized module
 - a Windows Server with AD CS and a YubiKey PIV test target is available to demonstrate an end-to-end logon
 
-First step of a future attempt: a SoftHSM2 plus MIT KDC harness (`pkinit_*` in `kdc.conf`) driving sspi's Kerberos client with `SystemProvided`, then a connector patch adding a real-card credentials variant, then the Windows run. Cap the `sspi` log target first (already done in `transitus_core::logging`, because sspi logs the encoded password or PIN at DEBUG)
+First step of a future attempt: a SoftHSM2 plus MIT KDC harness (`pkinit_*` in `kdc.conf`) driving sspi's Kerberos client with `SystemProvided`, then passing that backend as `SmartCardKey::Device`, then the Windows run. Cap the `sspi` log target first (already done in `transitus_core::logging`, because sspi logs the encoded password or PIN at DEBUG)
 
 Upstream asks
 
-- IronRDP: `Credentials::SmartCard` for `SystemProvided` and `WindowsNative`
-- sspi: a PKCS#11 signer that selects the key by the certificate's `CKA_ID` and supports ECC, accepts an already initialized module or an injected signer, and does not log credentials at DEBUG
+- sspi: a PKCS#11 signer that accepts an already initialized module or an injected signer, and does not log credentials at DEBUG
 
 How the fallback behaves
 

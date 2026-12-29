@@ -86,10 +86,20 @@ flatpak override --user --filesystem=~/.ssh:ro tech.wobig.Transitus
 
 ## Host your own repository
 
-Administrators can publish `target/flatpak/repo`, which the [build from source](#build-the-flatpak) makes, on a web server. Users add it once and install by name. Only a copy installed this way gets new versions of Transitus through `flatpak update`
+Administrators can publish `target/flatpak/repo`, which the [build from source](#build-the-flatpak) makes, on a web server. Only a copy installed this way gets new versions of Transitus through `flatpak update`
+
+Flatpak refuses a repository without a signature by default, and the build does not sign. Sign it with your own GPG key after every build, before you publish it, and give users the public key:
 
 ```bash
-flatpak remote-add --user --if-not-exists transitus <repository-url>
+flatpak build-sign target/flatpak/repo --gpg-sign=<key-id>
+flatpak build-update-repo target/flatpak/repo --gpg-sign=<key-id>
+gpg --export <key-id> > transitus-repo.gpg
+```
+
+Users add the repository once and install by name:
+
+```bash
+flatpak remote-add --user --if-not-exists --gpg-import=transitus-repo.gpg transitus <repository-url>
 flatpak install --user transitus tech.wobig.Transitus
 ```
 

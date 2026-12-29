@@ -356,6 +356,12 @@ case_update() {
 
     # "Restart": a new process of the same install runs the new version.
     assert_eq "$(version_of)" "${NEW_VERSION}" "installed version after the restart"
+    if [ "${kind}" = tarball ]; then
+        # Also covers the file modes the updater writes.
+        "${INSTALL_DIR}/python-runtime/bin/python3" -V >/dev/null || fail "the updated python3 does not start"
+        "${INSTALL_DIR}/python-runtime/bin/pip" --version >/dev/null || fail "the updated pip does not start"
+        assert_eq "$(find "${INSTALL_DIR}/python-runtime" -type l)" "" "links in the updated Python runtime"
+    fi
     if [ "${kind}" = appimage ]; then
         rollback="${EXE}.previous"
         assert_file "${rollback}" "AppImage rollback copy"

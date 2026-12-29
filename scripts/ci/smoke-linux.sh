@@ -8,7 +8,8 @@
 #   appimage   extract it (no FUSE needed), run usr/bin/transitus-cli from the extracted tree,
 #              and run the AppImage itself with --appimage-extract-and-run --version, which
 #              reaches the GUI binary through AppRun
-#   tarball    extract it and run the transitus-cli inside
+#   tarball    extract it, run the transitus-cli inside, import native modules with the bundled
+#              python3 and start it through its python and pip names
 # The expected version defaults to CI_COMMIT_TAG without its v, else 0.0.0-dev (the stamp the
 # package build used). `transitus-cli --version` must print exactly `transitus <version>`.
 #
@@ -69,6 +70,10 @@ tarball)
     cli="$(find "$work" -type f -name transitus-cli | head -n 1)"
     [ -n "$cli" ] || fail "the tarball holds no transitus-cli"
     check_version "$cli"
+    bin="$(dirname "$cli")/python-runtime/bin"
+    "$bin/python3" -I -c 'import ssl, sqlite3, ctypes' || fail "the bundled python3 does not work"
+    "$bin/python" -V || fail "the bundled python does not start"
+    "$bin/pip" --version || fail "the bundled pip does not start"
     ;;
 *) fail "unknown mode '$mode'" 2 ;;
 esac

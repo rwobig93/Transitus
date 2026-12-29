@@ -19,6 +19,7 @@ mod builtin_scripts;
 mod deb;
 mod hooks_guard;
 mod layout;
+mod link_free;
 mod msi;
 pub(super) mod naming;
 mod python_client;

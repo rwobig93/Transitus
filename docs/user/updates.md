@@ -160,6 +160,8 @@ For a copy Transitus cannot update itself, or when updates are turned off
 | AppImage | `transitus-<version>-linux-x86_64.AppImage` | Replacing the old file |
 | Linux portable tarball | `transitus-<version>-linux-x86_64.tar.gz` | Extracting it over the old folder, keeping the `data` folder |
 
+A Linux tarball install of version 1.9.1 or older rejects every update up to 1.9.1 with **Update failed** and the text `The download was rejected because it could not be verified`. Nothing is wrong with your install. The first release after 1.9.1 installs from the app, so choose **Check now** once it is out
+
 ## What Transitus checks and sends
 
 - A check asks the project's GitHub releases over https for the latest stable release, and the GitLab release server when GitHub has no release to offer, is rate limiting, failing or unreachable, and sends nothing but a `User-Agent` of `Transitus/<version>` (the GitHub request adds the standard `Accept` and `X-GitHub-Api-Version` headers). Pre-releases are ignored. The default interval is 24 hours

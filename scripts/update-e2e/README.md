@@ -95,6 +95,8 @@ scripts/update-e2e/run.sh --kinds tarball --old 1.7.0 --new 1.8.0 --old-dist tem
 
 This is a local release check, not a CI job: run it on each platform you ship (Linux, Windows with `-Msi`) before cutting a release and after a change to `transitus-update`, the installers or the packaging. Keep the command log of a run if you need to show the result
 
+The tarball run is required after a change to `packaging/python-runtime/manifest.toml` or `xtask/src/commands/package/`; a zip run does not cover it
+
 ## Notes
 
 - The Windows portable flow runs the Linux script through Git Bash, so there is one implementation of the cases. `run.ps1` adds the MSI case, which needs Windows Installer

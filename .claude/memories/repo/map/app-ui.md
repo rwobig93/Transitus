@@ -8,7 +8,7 @@
 - crates/transitus-app/src/strings/ui.rs - text of the shared widgets and UI layer; a string that takes a feature type does not belong here
 - crates/transitus-app/src/theme_store.rs - atomic save and delete of user theme files
 - crates/transitus-app/src/widgets - custom widgets; an empty slot must be Length::Shrink, a Fixed(0) child is dropped and shifts later widget state
-- crates/transitus-app/src/widgets/context_menu.rs - context menu overlay; tall content clamps to the window top, so wrap rows or use open_anchored (menu_key.rs for Menu/Shift+F10)
+- crates/transitus-app/src/widgets/context_menu.rs - context menu overlay; tall content clamps to the window top, so wrap rows or use open_anchored (menu_key.rs for Menu/Shift+F10); while open, the view under it gets no pointer and the content's overlays are hidden
 - crates/transitus-app/src/widgets/gpu_probe.rs - per-window device generation and frame counters; dev-only gpu-fault-injection feature
 - crates/transitus-app/src/widgets/hide_console.rs - start child processes without a console window
 - crates/transitus-app/src/widgets/markdown - restricted Markdown parser and view for untrusted release notes

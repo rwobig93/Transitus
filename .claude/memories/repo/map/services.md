@@ -18,7 +18,7 @@
 - crates/transitus-update/src/relaunch - launch spec and per-OS spawn
 - crates/transitus-update/src/{e2e,check_report}.rs - test hooks (feature e2e-test-hooks only) and --check-for-updates exit codes
 - crates/transitus-update/src/{health,relaunch,rollback_prompt}.rs - failed-start rollback and unelevated relaunch
-- crates/transitus-update/src/{install,verify.rs,rollback.rs} - two-key minisign + SHA-256, per install kind; apply lock and interrupted portable swap undo; install/durable.rs flushes a portable update to disk; Flatpak never self-updates
+- crates/transitus-update/src/{install,verify.rs,rollback.rs} - two-key minisign + SHA-256, per install kind; apply lock and interrupted portable update or rollback undo (install/swap_recovery.rs); install/durable.rs flushes a portable update to disk; Flatpak never self-updates
 - crates/transitus-update/src/{manifest,proxy,schedule,socks4}.rs - manifest mirrors xtask release_manifest; system proxy; one check per launch, window past midnight counts to its start day
 - crates/transitus-update/src/{service.rs,service,state.rs} - service commands and persisted state
 - crates/transitus-vault - vault: DEK/KEK slots, Argon2id, XChaCha20-Poly1305, keyring and password KEKs, headless provider, external source trait and link entries

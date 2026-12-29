@@ -1292,6 +1292,35 @@ fn an_added_entry_is_removed_by_recovery() {
 }
 
 #[test]
+fn an_entry_made_after_an_interrupted_update_is_set_aside_and_outlives_a_later_update() {
+    let fixture = portable_fixture();
+    // The old license is saved and the new one is still staged.
+    interrupt_swap(&fixture.app, 1);
+    let mine = b"made after the crash";
+    fs::write(fixture.app.join("LICENSE"), mine).unwrap();
+    fs::create_dir(fixture.app.join("added")).unwrap();
+    fs::write(fixture.app.join("added/new.txt"), mine).unwrap();
+
+    SwapRecovery::run(&fixture.app, &v(RUNNING)).expect("recovered");
+
+    assert_eq!(
+        fs::read(fixture.app.join("LICENSE")).unwrap(),
+        b"old license"
+    );
+    assert!(!fixture.app.join("added").exists());
+    Shared::portable(&fixture)
+        .install()
+        .expect("a later update installs");
+    assert_eq!(
+        fs::read(fixture.app.join("LICENSE")).unwrap(),
+        b"new license"
+    );
+    for kept in ["LICENSE.set-aside", "added.set-aside/new.txt"] {
+        assert_eq!(fs::read(fixture.app.join(kept)).unwrap(), mine, "{kept}");
+    }
+}
+
+#[test]
 fn a_record_naming_a_path_outside_the_install_moves_nothing() {
     let disguised = format!("TRANSITUS{}", std::env::consts::EXE_SUFFIX);
     let names = [

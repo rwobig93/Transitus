@@ -778,7 +778,7 @@ fn put_back_stopped_exe(live: &Path, previous: &Path, keep_as: &Path) -> io::Res
 }
 
 /// Compares two files byte for byte.
-fn same_contents(left: &Path, right: &Path) -> io::Result<bool> {
+pub(super) fn same_contents(left: &Path, right: &Path) -> io::Result<bool> {
     let (mut left, mut right) = (File::open(left)?, File::open(right)?);
     if left.metadata()?.len() != right.metadata()?.len() {
         return Ok(false);

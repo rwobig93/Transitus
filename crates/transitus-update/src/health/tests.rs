@@ -470,13 +470,38 @@ fn a_rollback_cut_off_after_any_rename_is_undone() {
 }
 
 #[test]
-fn undoing_a_rollback_never_overwrites_the_rollback_copy() {
+fn undoing_a_rollback_sets_files_made_after_the_crash_aside_for_good() {
     let install = install_missing_an_old_entry();
+    fs::write(install.app.join("lib.txt.set-aside"), b"not ours").expect("a used name");
     let before = install.snapshot();
     interrupt_rollback(&install, 1);
     for name in ["lib.txt", "removed.txt"] {
         fs::write(install.app.join(name), b"made after the crash").expect("stray file");
     }
+
+    SwapRecovery::run(&install.app, &v(TO)).expect("recovered");
+
+    let kept = ["lib.txt.set-aside-2", "removed.txt.set-aside"];
+    let mut after = install.snapshot();
+    after.retain(|(path, _)| !kept.iter().any(|name| path.ends_with(name)));
+    assert_eq!(after, before, "with a complete rollback copy");
+
+    restore(&install).expect("the second rollback");
+    assert_eq!(prune_failed_copies(&install.app), 1);
+    assert_eq!(install.read("lib.txt"), b"old lib");
+    assert_eq!(install.read("removed.txt"), b"only in the old");
+    assert_eq!(install.read("lib.txt.set-aside"), b"not ours");
+    for name in kept {
+        assert_eq!(install.read(name), b"made after the crash", "{name}");
+    }
+}
+
+#[test]
+fn a_file_made_after_the_crash_with_the_content_put_back_leaves_no_copy() {
+    let install = install_missing_an_old_entry();
+    let before = install.snapshot();
+    interrupt_rollback(&install, 1);
+    fs::write(install.app.join("lib.txt"), b"new lib").expect("the same file again");
 
     SwapRecovery::run(&install.app, &v(TO)).expect("recovered");
 

@@ -13,6 +13,9 @@
 //! | update | the previous version | `rollback-{from}` | `staging-{to}`, then deleted |
 //! | restore | the failed version | `failed-{from}` | `rollback-{to}`, kept for a retry |
 //!
+//! An entry somebody put in the place of a moved one after the crash belongs to neither version.
+//! It stays next to it as `{name}.set-aside`, a name no update, rollback or cleanup touches.
+//!
 //! One gap remains: a crash inside the replacement of the executable itself can leave no
 //! program to start. The files of `from` are then still in their folder for a restore by hand.
 
@@ -29,7 +32,7 @@ use transitus_core::storage::AtomicWriter;
 use super::apply_guard::read_bounded;
 use super::zip_appimage::{
     PORTABLE_MARKER, RestoreError, UPDATE_DIR_NAME, executable_name, remove_path,
-    safe_relative_path,
+    safe_relative_path, same_contents,
 };
 use super::{Durability, remove_file_if_present};
 
@@ -272,15 +275,13 @@ impl SwapRecovery {
             let restored = (|| {
                 // The saved marker replaces the live one in one rename, see `save_marker`.
                 if is_live && !is_marker {
-                    let is_discarded = fs::symlink_metadata(&discarded).is_ok();
-                    if is_discarded && record.restore {
-                        // Still in the rollback copy, so the live one appeared after the crash.
+                    if fs::symlink_metadata(&discarded).is_err() {
+                        fs::rename(&live, &discarded)?;
+                    } else if is_saved && is_same_entry(&live, &saved).unwrap_or(false) {
                         remove_path(&live)?;
                     } else {
-                        if is_discarded {
-                            remove_path(&discarded)?;
-                        }
-                        fs::rename(&live, &discarded)?;
+                        // The entry of `to` never got here, so this one appeared after the crash.
+                        Self::set_aside(record, install_dir, name)?;
                     }
                 }
                 if is_saved {
@@ -294,6 +295,45 @@ impl SwapRecovery {
         }
         Ok(failures)
     }
+
+    /// Renames the live entry `name` to a name that nothing in the folder or the package has.
+    fn set_aside(record: &SwapRecord, install_dir: &Path, name: &str) -> io::Result<()> {
+        let mut kept = format!("{name}.set-aside");
+        let mut number = 2;
+        while fs::symlink_metadata(install_dir.join(&kept)).is_ok()
+            || record
+                .entries
+                .iter()
+                .any(|entry| entry.name.eq_ignore_ascii_case(&kept))
+        {
+            kept = format!("{name}.set-aside-{number}");
+            number += 1;
+        }
+        fs::rename(install_dir.join(name), install_dir.join(&kept))?;
+        tracing::warn!(name, kept, "kept a file made after the interrupted swap");
+        Ok(())
+    }
+}
+
+/// Whether two files, or two folders with all they hold, have the same content; links never do.
+fn is_same_entry(left: &Path, right: &Path) -> io::Result<bool> {
+    let kind = fs::symlink_metadata(left)?.file_type();
+    if kind != fs::symlink_metadata(right)?.file_type() {
+        return Ok(false);
+    }
+    if !kind.is_dir() {
+        return Ok(kind.is_file() && same_contents(left, right)?);
+    }
+    let names = names_in(left)?;
+    if names != names_in(right)? {
+        return Ok(false);
+    }
+    for name in names {
+        if !is_same_entry(&left.join(&name), &right.join(&name))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The entry names in `dir`; none when it does not exist.

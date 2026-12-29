@@ -96,7 +96,7 @@ An update installs in the scope of the installed MSI, and no setting or policy c
 
 With several Transitus windows open, only one of them installs a portable or AppImage update at a time. The others report that a restart is needed once it is installed
 
-If an install fails part way, Transitus undoes the change. If it cannot fully undo it, the message names the folder that holds the previous files. A portable update that is cut off, for example by a power loss, is undone at the next start. So is a rollback to the previous version, and Transitus then offers it again
+If an install fails part way, Transitus undoes the change. If it cannot fully undo it, the message names the folder that holds the previous files. A portable update that is cut off, for example by a power loss, is undone at the next start. So is a rollback to the previous version, and Transitus then offers it again. A file you put in the place of a moved one before that start is kept next to it, with `.set-aside` added to its name
 
 ## Notify or automatic
 

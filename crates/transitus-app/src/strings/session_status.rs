@@ -521,6 +521,10 @@ fn ssh_warning(warning: &SshWarning) -> String {
             "Warning: known_hosts could not be read completely ({reason}); a revoked key listed \
              there would not be noticed"
         ),
+        SshWarning::RevocationUnreadable(location) => format!(
+            "Warning: a @revoked line in known_hosts could not be read ({location}); the key it \
+             revokes is not refused"
+        ),
     }
 }
 

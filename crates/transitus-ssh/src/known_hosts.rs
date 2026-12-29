@@ -340,6 +340,8 @@ pub struct ParseIssue {
     /// The line's host field when it parsed even though the rest did not - used to refuse
     /// TOFU for a host whose own entry is damaged.
     pub hosts: Option<HostSpec>,
+    /// The line is a `@revoked` line, so the key it was meant to revoke is not refused.
+    pub revocation: bool,
 }
 
 impl fmt::Display for ParseIssue {
@@ -385,6 +387,18 @@ impl KnownHostsFile {
         self.issues
             .iter()
             .filter(|issue| issue.hosts.as_ref().is_some_and(|h| h.matches(name)))
+            .map(|issue| issue.line)
+            .collect()
+    }
+
+    /// Line numbers of unreadable `@revoked` lines that name `name`, or whose host field
+    /// could not be read either and so may name it.
+    pub fn unread_revocations_for(&self, name: &HostName) -> Vec<usize> {
+        self.issues
+            .iter()
+            .filter(|issue| {
+                issue.revocation && issue.hosts.as_ref().is_none_or(|h| h.matches(name))
+            })
             .map(|issue| issue.line)
             .collect()
     }
@@ -456,6 +470,7 @@ pub fn parse_known_hosts(input: &[u8]) -> KnownHostsFile {
                 line: line_no,
                 kind: ParseIssueKind::LimitExceeded,
                 hosts: None,
+                revocation: false,
             });
             break;
         }
@@ -497,6 +512,7 @@ fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, Pars
         line: line_no,
         kind,
         hosts,
+        revocation: false,
     };
     let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
     if raw.len() > MAX_LINE_BYTES {
@@ -536,6 +552,11 @@ fn parse_line(line_no: usize, raw: &[u8]) -> Result<Option<KnownHostEntry>, Pars
         Some(marker)
     } else {
         None
+    };
+    let revocation = marker == Some(Marker::Revoked);
+    let issue = |kind, hosts| ParseIssue {
+        revocation,
+        ..issue(kind, hosts)
     };
     if first.is_empty() {
         return Err(issue(ParseIssueKind::MissingFields, None));
@@ -625,6 +646,7 @@ fn damaged_hosts(line_no: usize, raw: &[u8]) -> Option<ParseIssue> {
         line: line_no,
         kind: ParseIssueKind::InvalidHostPattern("bytes that are not UTF-8".into()),
         hosts: Some(hosts),
+        revocation: false,
     })
 }
 

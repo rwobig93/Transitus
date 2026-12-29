@@ -621,6 +621,27 @@ fn a_damaged_name_next_to_intact_ones_changes_nothing_for_them() {
 }
 
 #[test]
+fn unreadable_revocations_are_reported_for_the_hosts_they_may_name() {
+    let unread = |text: &str, host: &str| {
+        parse_known_hosts(text.as_bytes()).unread_revocations_for(&name(host, 22))
+    };
+    for text in ["@revoked host ssh-ed25519 not-base64", "@revoked host"] {
+        assert_eq!(unread(text, "host"), [1], "{text}");
+        assert!(unread(text, "other").is_empty(), "{text}");
+    }
+    for text in [
+        "@revoked * junk",
+        "@revoked |1|bad ssh-ed25519 AAAA",
+        "@revoked",
+    ] {
+        assert_eq!(unread(text, "host"), [1], "{text}");
+        assert_eq!(unread(text, "other"), [1], "{text}");
+    }
+    assert!(unread("host ssh-ed25519 not-base64", "host").is_empty());
+    assert!(unread("@cert-authority host ssh-ed25519 not-base64", "host").is_empty());
+}
+
+#[test]
 fn a_damaged_revocation_revokes_its_key_for_every_host() {
     let hashed = b"@revoked |1|F1E1KeoE/eEWhi10WpGv4\xe9OdiO6Y=|3988QV0VE8wmZL7suNrYQLITLCg=";
     let fields: [&[u8]; 7] = [

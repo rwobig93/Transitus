@@ -668,6 +668,41 @@ async fn a_malformed_or_unreadable_global_file_blocks_tofu() {
     assert!(reason.contains("could not be read completely"), "{reason}");
 }
 
+#[tokio::test]
+async fn an_unreadable_revocation_warns_for_a_trusted_host_and_still_blocks_tofu() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+    let key = new_host_key();
+    store
+        .add_host_key(&HostName::new("h", 22).unwrap(), key_data(&key))
+        .unwrap();
+    let openssh = openssh_in(dir.path());
+    let global = openssh.global.clone().unwrap();
+    std::fs::write(&global, "# hosts\n@revoked * ssh-ed25519 not-base64\n").unwrap();
+    let verifier = KnownHostsVerifier::new(store, accept_and_store());
+    verifier.set_read_only(openssh.sources(&[]));
+
+    let (decision, warnings) = verifier.verify_noted(&context(), &key).await;
+
+    assert_eq!(decision, HostKeyDecision::Accept);
+    match warnings.as_slice() {
+        [SshWarning::RevocationUnreadable(location)] => {
+            assert_safe_reason(location);
+            assert!(location.ends_with("ssh_known_hosts:2"), "{location}");
+        }
+        other => panic!("expected one RevocationUnreadable, got {other:?}"),
+    }
+
+    let unknown = HostKeyContext {
+        host: "unknown".into(),
+        port: 22,
+    };
+    let (decision, warnings) = verifier.verify_noted(&unknown, &new_host_key()).await;
+    let reason = rejection(decision);
+    assert!(reason.contains("malformed"), "{reason}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
 /// Accepts every TOFU prompt once and keeps the requests.
 #[derive(Default)]
 struct Recorded(Mutex<Vec<HostKeyPromptRequest>>);

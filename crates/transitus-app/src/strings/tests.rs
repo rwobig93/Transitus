@@ -319,6 +319,10 @@ fn host_key_store_warnings_name_the_reason_on_one_line() {
             SshWarning::KnownHostsUnreadable(reason.into()),
             "a revoked key listed there would not be noticed",
         ),
+        (
+            SshWarning::RevocationUnreadable(reason.into()),
+            "the key it revokes is not refused",
+        ),
     ] {
         let text = session_warning(&SessionWarning::Ssh(warning));
         assert!(text.starts_with("Warning: "), "{text}");

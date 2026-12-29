@@ -32,6 +32,9 @@
 //! A source that cannot be read only blocks TOFU (step 6): a key positively listed in a
 //! readable source is still accepted, although a `@revoked` line in the unreadable source
 //! would then be missed; such an acceptance is reported as [`SshWarning::KnownHostsUnreadable`].
+//! Likewise a `@revoked` line that cannot be parsed revokes nothing: an accepted host it names (any
+//! host when its host field is unreadable too) is reported as
+//! [`SshWarning::RevocationUnreadable`].
 //!
 //! Treating a different key *type* as a change is stricter than OpenSSH, which prompts; it
 //! stops an attacker from downgrading a known host to a TOFU prompt by offering another key
@@ -45,6 +48,7 @@
 //! [`SshWarning::StrictKexNotNegotiated`]: crate::events::SshWarning::StrictKexNotNegotiated
 //! [`SshWarning::HostKeyNotStored`]: crate::events::SshWarning::HostKeyNotStored
 //! [`SshWarning::KnownHostsUnreadable`]: crate::events::SshWarning::KnownHostsUnreadable
+//! [`SshWarning::RevocationUnreadable`]: crate::events::SshWarning::RevocationUnreadable
 
 use std::collections::HashMap;
 use std::fmt;
@@ -586,10 +590,19 @@ impl Snapshot {
     }
 
     fn malformed_for(&self, name: &HostName) -> Vec<String> {
+        self.locations(|file| file.malformed_lines_for(name))
+    }
+
+    fn unread_revocations(&self, name: &HostName) -> Vec<String> {
+        self.locations(|file| file.unread_revocations_for(name))
+    }
+
+    /// `path:line` of the lines `lines` picks in each source.
+    fn locations(&self, lines: impl Fn(&KnownHostsFile) -> Vec<usize>) -> Vec<String> {
         self.sources
             .iter()
             .flat_map(|(path, file)| {
-                file.malformed_lines_for(name)
+                lines(file)
                     .into_iter()
                     .map(move |line| format!("{}:{line}", path.display()))
             })
@@ -851,6 +864,7 @@ impl KnownHostsVerifier {
         };
         let snapshot = self.snapshot().await;
         let unreadable = (!snapshot.problems.is_empty()).then(|| snapshot.problems.join("; "));
+        let unread_revocations = snapshot.unread_revocations(&name);
         let mut warnings = Vec::new();
         let decision = match key {
             PublicKeyOrCertificate::Certificate(certificate) => {
@@ -868,6 +882,11 @@ impl KnownHostsVerifier {
         if let Some(problems) = unreadable {
             tracing::warn!(host = %name.host(), port = name.port(), %problems, "host key accepted although known_hosts could not be read completely; a revocation listed there would be missed");
             warnings.push(SshWarning::KnownHostsUnreadable(warning_reason(&problems)));
+        }
+        if !unread_revocations.is_empty() {
+            let locations = unread_revocations.join("; ");
+            tracing::warn!(host = %name.host(), port = name.port(), %locations, "host key accepted although a @revoked line in known_hosts could not be read; the key it revokes is not refused");
+            warnings.push(SshWarning::RevocationUnreadable(warning_reason(&locations)));
         }
         (decision, warnings)
     }

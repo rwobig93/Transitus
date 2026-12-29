@@ -73,6 +73,9 @@ pub enum SshWarning {
     /// The host key was accepted while a known_hosts source could not be read completely, so a
     /// `@revoked` line in it would have been missed. The text is the reason, safe to show.
     KnownHostsUnreadable(String),
+    /// The host key was accepted while a `@revoked` line that may name this host could not be
+    /// read, so the key it revokes is not refused. The text is `path:line`, safe to show.
+    RevocationUnreadable(String),
 }
 
 /// SSH session events delivered to subscribers.

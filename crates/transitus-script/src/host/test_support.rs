@@ -973,7 +973,7 @@ impl Lang {
         assert_eq!(fixture.sent_text(), ["x", "\r", "y"]);
     }
 
-    /// The folder grant no consent covers does not reach script files: not the script itself,
+    /// A grant of the script's whole folder does not reach script files: not the script itself,
     /// not a neighbour, not a module, while a data file beside them is written.
     pub fn assert_a_script_cannot_write_scripts(&self) {
         let fixture = Fixture::new();

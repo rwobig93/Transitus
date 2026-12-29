@@ -17,13 +17,13 @@ use crate::api::{ApiError, CallOrigin, CancelToken, ConfirmRequest, ErrorKind, R
 use crate::api::{MAX_MESSAGE, MAX_TITLE};
 use crate::rpc::Scope;
 
-/// The grants of a manifest that reach beyond the script's own folder and the tab it runs on:
-/// programs, files outside its folder, network endpoints, vault entries and the API scopes that
-/// run commands, reach every tab or a local shell, open port forwards, assign vault entries,
-/// read or write script secrets or apply an import. A manifest is the script's own text, so it says what the script asks for, not what
-/// the user allowed: these grants hold only with the user's consent ([`ScriptConsents`]);
-/// everything else in a manifest is least privilege against mistakes, not a boundary. A script
-/// cannot write script files in its own folder or the library
+/// The grants of a manifest that need the user's consent: programs, the script's whole folder and
+/// files outside it, network endpoints, vault entries and the API scopes that run commands, reach
+/// every tab or a local shell, open port forwards, assign vault entries, read or write script
+/// secrets or apply an import. A manifest is the script's own text, so it says what the script
+/// asks for, not what the user allowed: these grants hold only with that consent
+/// ([`ScriptConsents`]); everything else in a manifest is least privilege against mistakes, not a
+/// boundary. A script cannot write script files in its own folder or the library
 /// ([`Capabilities::writable_path`]), so it cannot borrow the consent another script holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RiskyGrants {
@@ -50,8 +50,9 @@ impl RiskyGrants {
     const LISTED: usize = 8;
 
     /// The risky part of `manifest`, granted as `capabilities` to a script in `folder`. A
-    /// filesystem entry is risky when its canonical path is not inside the script's canonical
-    /// folder (every entry is when the folder cannot be resolved).
+    /// filesystem entry is risky unless its canonical path is strictly inside the script's
+    /// canonical folder (every entry is when the folder cannot be resolved): the whole folder
+    /// also holds the files other scripts run or read.
     pub fn of(manifest: &Manifest, capabilities: &Capabilities, folder: &Path) -> Self {
         let folder = fs::canonicalize(folder).ok();
         Self {
@@ -68,7 +69,7 @@ impl RiskyGrants {
                 .filter(|path| {
                     !folder
                         .as_ref()
-                        .is_some_and(|folder| path.starts_with(folder))
+                        .is_some_and(|folder| *path != folder && path.starts_with(folder))
                 })
                 .cloned()
                 .collect(),
@@ -111,7 +112,7 @@ impl RiskyGrants {
         };
         push("runs these programs with your rights", self.exec.clone());
         push(
-            "reads and writes files outside its folder",
+            "reads and writes its whole folder or files outside it",
             self.filesystem
                 .iter()
                 .map(|path| path.display().to_string())
@@ -661,12 +662,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let library = dir.path().join("library");
         fs::create_dir_all(library.join("reports")).expect("reports");
+        fs::write(library.join("hosts.csv"), "").expect("hosts.csv");
         fs::create_dir_all(dir.path().join("outside")).expect("outside");
 
         for safe in [
             "-- api = [\"sessions:read\", \"sessions:write\", \"tabs:read\", \"tabs:write\", \
              \"ui:prompt\", \"vault:list\", \"export:write\"]",
-            "-- filesystem = [\".\", \"reports\"]",
+            "-- filesystem = [\"reports\", \"hosts.csv\"]",
             "-- secrets = [\"netbox\"]",
         ] {
             assert!(risky(&library, safe).is_empty(), "{safe}");
@@ -674,6 +676,9 @@ mod tests {
         for (source, kind) in [
             ("-- exec = [\"powershell\"]", "exec"),
             ("-- filesystem = [\"../outside\"]", "filesystem"),
+            ("-- filesystem = [\".\"]", "filesystem"),
+            ("-- filesystem = [\"./\"]", "filesystem"),
+            ("-- filesystem = [\"reports/..\"]", "filesystem"),
             ("-- network = [\"example.com:443\"]", "network"),
             (
                 "-- vault = [\"6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10\"]",

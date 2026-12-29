@@ -698,11 +698,17 @@ fn a_refused_consent_denies_the_run_and_is_not_remembered() {
 fn only_a_manifest_with_risky_grants_needs_consent() {
     let fixture = Fixture::new();
     let backend = Consenting::new(false);
+    std::fs::create_dir(fixture.dir.path().join("reports")).expect("reports");
     let safe = write_script(
         fixture.dir.path(),
         "safe.lua",
-        "-- transitus:capabilities\n-- api = [\"sessions:read\"]\n-- filesystem = [\".\"]\n\
-             print('ran')",
+        "-- transitus:capabilities\n-- api = [\"sessions:read\"]\n\
+             -- filesystem = [\"reports\"]\nprint('ran')",
+    );
+    let whole = write_script(
+        &library_folder(fixture.dir.path(), "whole"),
+        "fs.lua",
+        "-- transitus:capabilities\n-- filesystem = [\".\"]\nprint('ran')",
     );
     let outside = write_script(
         &library_folder(fixture.dir.path(), "outside"),
@@ -711,14 +717,21 @@ fn only_a_manifest_with_risky_grants_needs_consent() {
     );
 
     let (result, log) = consented_run(&fixture, backend.clone(), &safe, RunOrigin::unattended());
-    let (refused, _) = consented_run(&fixture, backend.clone(), &outside, RunOrigin::unattended());
-
     result.expect("nothing to consent to");
     assert!(ran(&log));
-    assert_eq!(
-        refused.expect_err("outside its folder").kind,
-        ErrorKind::PermissionDenied
-    );
+    for (script, why) in [
+        (&whole, "its whole folder"),
+        (&outside, "outside its folder"),
+    ] {
+        let (refused, log) =
+            consented_run(&fixture, backend.clone(), script, RunOrigin::unattended());
+        assert_eq!(
+            refused.expect_err(why).kind,
+            ErrorKind::PermissionDenied,
+            "{why}"
+        );
+        assert!(!ran(&log), "{why}");
+    }
     assert_eq!(backend.asked(), 0);
 }
 

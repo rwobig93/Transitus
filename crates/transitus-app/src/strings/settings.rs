@@ -686,7 +686,8 @@ pub fn scheduled_failed(reason: &str) -> String {
 
 // Allowed scripts: the Automation card that lists and revokes script consents
 pub const SECTION_ALLOWED_SCRIPTS: &str = "Allowed scripts";
-pub const ALLOWED_SCRIPTS_INTRO: &str = "Scripts you allowed to use grants that reach beyond their own folder. Revoke asks again on the next run";
+pub const ALLOWED_SCRIPTS_INTRO: &str =
+    "Scripts you allowed to use grants that need your consent. Revoke asks again on the next run";
 pub const NO_ALLOWED_SCRIPTS: &str = "No scripts are allowed to run without asking";
 pub const BUTTON_REVOKE_SCRIPT: &str = "Revoke";
 pub const ALLOWED_SCRIPT_NOT_FOUND: &str = "The script file was not found";

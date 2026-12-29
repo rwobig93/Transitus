@@ -1244,7 +1244,7 @@ fn a_vault_that_cannot_be_opened_is_not_offered_to_be_created() {
     );
 
     assert_eq!(toolbar_icons(&lock), [Icon::TriangleAlert]);
-    let ManagerOpening::Unopened(notice) = lock.open_manager() else {
+    let ManagerOpening::Notice(notice) = lock.open_manager() else {
         panic!("the manager offers no new vault");
     };
     assert_eq!(notice, strings::vault_open_failed("the file is damaged"));
@@ -1912,6 +1912,64 @@ fn a_lock_during_a_rotation_locks_when_the_rotation_ends() {
     vault.unlock(&kek).expect("unlock");
     assert!(!vault.rotation_pending().expect("header"));
     assert!(vault.get_entry(entry.id).is_ok());
+}
+
+/// Marks `lock` as rotating; the task that would run the rotation is dropped.
+fn start_rotation(lock: &mut SessionLock) -> Arc<Mutex<Vault>> {
+    let vault = lock.vault().expect("vault");
+    let rotation = vault_manager::Rotation::through_the_keyring();
+    let _ = lock.rotate_key(rotation, vault.clone());
+    vault
+}
+
+#[test]
+fn credentials_are_listed_without_waiting_for_a_rotation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = without_a_vault(dir.path());
+    create_through_the_dialog(&mut lock, PASSWORD);
+    let _ = lock.open_manager();
+    add_through_the_manager(&mut lock, "prod bastion", "hunter2");
+    let vault = start_rotation(&mut lock);
+    let held = vault.lock().expect("hold the vault");
+
+    // This thread holds the vault: a listing that waited for it would never return.
+    let names = lock.credential_names();
+    assert_eq!(names.len(), 1, "listed before the rotation started");
+    assert_eq!(names[0].display(), strings::credential_label(names[0].id));
+    assert!(!lock.take_unlisted(), "still rotating");
+    drop(held);
+    assert!(
+        !lock.take_unlisted(),
+        "free, but the rotation has not ended"
+    );
+
+    let _ = lock.manager_update(vault_manager::Message::Rotated(Ok(())));
+    assert!(lock.take_unlisted(), "the names can be read again");
+    assert!(!lock.take_unlisted(), "once");
+    assert_eq!(lock.credential_names()[0].display(), "prod bastion");
+}
+
+#[test]
+fn a_closed_manager_opens_again_only_when_the_rotation_ended() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = without_a_vault(dir.path());
+    create_through_the_dialog(&mut lock, PASSWORD);
+    let vault = start_rotation(&mut lock);
+    let held = vault.lock().expect("hold the vault");
+
+    let ManagerOpening::Notice(notice) = lock.open_manager() else {
+        panic!("the manager would wait for the vault");
+    };
+    assert_eq!(notice, strings::VAULT_MANAGER_ROTATING);
+    assert!(!lock.is_manager_open());
+    drop(held);
+
+    let failed = Err(vault_manager::KeyFailure::Interrupted);
+    let _ = lock.manager_update(vault_manager::Message::Rotated(failed));
+    assert!(matches!(lock.open_manager(), ManagerOpening::Manager(_)));
+    // A manager that is open is still brought forward.
+    start_rotation(&mut lock);
+    assert!(matches!(lock.open_manager(), ManagerOpening::Manager(_)));
 }
 
 #[test]

@@ -71,6 +71,11 @@
 //! the vault again. What the change came to is a notice when the credential manager is closed by
 //! then ([`SessionLock::take_notice`]).
 //!
+//! A rotation also keeps the UI thread off the vault where nobody asked for a secret: until it
+//! ends, [`SessionLock::credential_names`] answers with the ids listed before it and a closed
+//! credential manager does not open again. Reads the user asks for (an RDP or VNC connect, a
+//! button with a vault value, a script's Properties window) still wait for it.
+//!
 //! # What locking clears
 //!
 //! [`Vault::lock`] drops (and zeroizes) the data key and locks every external credential
@@ -419,8 +424,9 @@ pub enum ManagerOpening {
     Unlock(Task<vault_unlock::Message>),
     /// There is no vault: the dialog that creates one.
     Setup(Task<vault_setup::Message>),
-    /// The vault could not be opened: the notice that says why.
-    Unopened(String),
+    /// Only a notice, no window: why the vault could not be opened, or that its data key is
+    /// being rotated.
+    Notice(String),
 }
 
 /// Where the vault lives and where the places that can use its entries are stored.
@@ -737,6 +743,8 @@ pub struct SessionLock {
     attempt_mark: LockMark,
     /// Time the machine was suspended that is not counted as idle time yet.
     suspended: Duration,
+    /// A data key rotation holds the vault until its `Rotated` message arrives.
+    rotating: bool,
     /// The ids and tags of the last listing, for a listing while the vault is busy.
     listed: RefCell<Vec<CredentialName>>,
     /// A listing came from `listed`; see [`SessionLock::take_unlisted`].
@@ -819,6 +827,7 @@ impl SessionLock {
             attempt_mark: lock_request.mark(),
             lock_request,
             suspended: Duration::ZERO,
+            rotating: false,
             listed: RefCell::default(),
             unlisted: Cell::new(false),
             notice: None,
@@ -1019,16 +1028,19 @@ impl SessionLock {
 
     /// Opens the credential manager: at once while the vault is unlocked, after the unlock
     /// dialog while it is locked, and the "Create vault" dialog without a vault. A vault that
-    /// could not be opened only says why.
+    /// could not be opened only says why. A closed manager does not open during a rotation.
     pub fn open_manager(&mut self) -> ManagerOpening {
         match self.state {
+            VaultState::Unlocked if self.rotating && !self.manager.is_open() => {
+                ManagerOpening::Notice(strings::VAULT_MANAGER_ROTATING.to_owned())
+            }
             VaultState::Unlocked => ManagerOpening::Manager(self.open_manager_now()),
             VaultState::Locked => {
                 self.manager_pending = true;
                 ManagerOpening::Unlock(self.dialog.open(self.method, Opened::ByUser))
             }
             VaultState::Missing => match self.unopened_notice() {
-                Some(notice) => ManagerOpening::Unopened(notice),
+                Some(notice) => ManagerOpening::Notice(notice),
                 None => ManagerOpening::Setup(self.open_setup()),
             },
         }
@@ -1082,6 +1094,9 @@ impl SessionLock {
         &mut self,
         message: vault_manager::Message,
     ) -> Task<vault_manager::Message> {
+        if matches!(message, vault_manager::Message::Rotated(_)) {
+            self.rotating = false;
+        }
         let Some(vault) = self.vault.get() else {
             message.wipe();
             return Task::none();
@@ -1170,10 +1185,13 @@ impl SessionLock {
     /// Runs a data key rotation on a blocking thread (it re-encrypts everything and holds the
     /// vault lock until it is done).
     fn rotate_key(
-        &self,
+        &mut self,
         rotation: vault_manager::Rotation,
         vault: Arc<Mutex<Vault>>,
     ) -> Task<vault_manager::Message> {
+        // The vault is still free: listings during the rotation answer from this one.
+        self.credential_names();
+        self.rotating = true;
         let keks = self.keks.clone();
         Task::perform(
             async move {
@@ -1859,11 +1877,16 @@ impl SessionLock {
 
     /// The credentials in the vault, for pickers: with their labels while the vault is
     /// unlocked (only the labels are decrypted), ids alone while it is locked. Empty without a
-    /// vault. While a lock waits for work that holds the vault, these are the ids listed last.
+    /// vault. During a rotation, and while a lock waits for work that holds the vault, these are
+    /// the ids listed last.
     pub fn credential_names(&self) -> Vec<CredentialName> {
-        if self.lock_request.pending()
-            && let Some(vault) = self.vault.get()
-            && try_guard(&vault).is_none()
+        // A rotation is not probed with a try lock: it could take the vault right after.
+        if self.rotating
+            || (self.lock_request.pending()
+                && self
+                    .vault
+                    .get()
+                    .is_some_and(|vault| try_guard(&vault).is_none()))
         {
             self.unlisted.set(true);
             return self.listed.borrow().clone();
@@ -1880,7 +1903,10 @@ impl SessionLock {
     /// Whether [`Self::credential_names`] could not read a busy vault that can be read now, so
     /// whoever shows the names should ask again.
     pub fn take_unlisted(&self) -> bool {
-        self.unlisted.get() && !self.lock_request.pending() && self.unlisted.replace(false)
+        !self.rotating
+            && self.unlisted.get()
+            && !self.lock_request.pending()
+            && self.unlisted.replace(false)
     }
 
     /// Reads what [`Self::credential_names`] answers on whichever thread asks, so a window

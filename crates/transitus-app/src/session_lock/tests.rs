@@ -1230,6 +1230,30 @@ fn toolbar_icons(lock: &SessionLock) -> Vec<Icon> {
 }
 
 #[test]
+fn a_vault_that_cannot_be_opened_is_not_offered_to_be_created() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = SessionLock::at_start(VaultAtStart {
+        vault: None,
+        problem: Some("the file is damaged".to_owned()),
+    });
+    lock.set_dirs(
+        dir.path(),
+        dir.path(),
+        dir.path().join("scripts"),
+        dir.path().join("vault"),
+    );
+
+    assert_eq!(toolbar_icons(&lock), [Icon::TriangleAlert]);
+    let ManagerOpening::Unopened(notice) = lock.open_manager() else {
+        panic!("the manager offers no new vault");
+    };
+    assert_eq!(notice, strings::vault_open_failed("the file is damaged"));
+    let _ = lock.open_setup();
+    assert!(!lock.setup.is_open());
+    assert!(lock.credential_reader().is_unopened());
+}
+
+#[test]
 fn a_vault_created_with_a_master_password_is_used_at_once_and_locks_and_unlocks_again() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut lock = without_a_vault(dir.path());

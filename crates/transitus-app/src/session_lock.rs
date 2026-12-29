@@ -202,6 +202,8 @@ pub enum Message {
     Requested,
     /// The toolbar's "Create vault" button.
     Create,
+    /// The toolbar's "Vault: cannot be opened" button.
+    Unopened,
     /// The toolbar's "Credentials" button.
     Manage,
     /// The OS reported a screen lock or a suspend.
@@ -417,6 +419,8 @@ pub enum ManagerOpening {
     Unlock(Task<vault_unlock::Message>),
     /// There is no vault: the dialog that creates one.
     Setup(Task<vault_setup::Message>),
+    /// The vault could not be opened: the notice that says why.
+    Unopened(String),
 }
 
 /// Where the vault lives and where the places that can use its entries are stored.
@@ -667,20 +671,28 @@ fn user_input(event: iced::Event, _status: event::Status, _window: window::Id) -
 /// The vault's credentials for a picker, read when asked (see
 /// [`SessionLock::credential_reader`]).
 #[derive(Clone)]
-pub struct CredentialReader(Option<Arc<Mutex<Vault>>>);
+pub struct CredentialReader {
+    vault: Option<Arc<Mutex<Vault>>>,
+    unopened: bool,
+}
 
 impl CredentialReader {
     /// The credentials as [`CredentialName::list`] sorts them; empty without a vault. Listing
     /// an unlocked vault decrypts every entry's label, and an unlock attempt holding the vault
     /// makes this wait for it.
     pub fn read(&self) -> Vec<CredentialName> {
-        let Some(vault) = &self.0 else {
+        let Some(vault) = &self.vault else {
             return Vec::new();
         };
         CredentialName::list(&vault.lock_recover()).unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the vault's credentials could not be listed");
             Vec::new()
         })
+    }
+
+    /// Whether there is nothing to read because the vault could not be opened.
+    pub fn is_unopened(&self) -> bool {
+        self.unopened
     }
 }
 
@@ -732,6 +744,8 @@ pub struct SessionLock {
     /// What a password change or a rotation came to that the credential manager was not open for;
     /// taken by [`SessionLock::take_notice`].
     notice: Option<String>,
+    /// Why the vault found at start could not be opened.
+    unopened_problem: Option<String>,
     detector: ResumeDetector,
     /// A tick saw a resume that nobody asked about yet.
     resumed: bool,
@@ -776,10 +790,11 @@ impl SessionLock {
     /// The lock over what was found at start. A vault that could not be opened is not taken for
     /// no vault ([`VaultSlot::is_unopened`]).
     pub fn at_start(found: VaultAtStart) -> Self {
-        let lock = Self::new(found.vault);
+        let mut lock = Self::new(found.vault);
         if found.problem.is_some() {
             lock.vault.mark_unopened();
         }
+        lock.unopened_problem = found.problem;
         lock
     }
 
@@ -807,6 +822,7 @@ impl SessionLock {
             listed: RefCell::default(),
             unlisted: Cell::new(false),
             notice: None,
+            unopened_problem: None,
             detector: ResumeDetector::new(Instant::now(), SystemTime::now()),
             resumed: false,
             idle: None,
@@ -922,10 +938,18 @@ impl SessionLock {
         });
     }
 
+    /// Why the vault could not be opened, for the user; `None` unless that is so.
+    pub fn unopened_notice(&self) -> Option<String> {
+        let problem = self.unopened_problem.as_deref()?;
+        self.vault
+            .is_unopened()
+            .then(|| strings::vault_open_failed(problem))
+    }
+
     /// Opens the "Create vault" dialog while there is no vault.
     pub fn open_setup(&mut self) -> Task<vault_setup::Message> {
         match &self.dirs {
-            Some(dirs) if self.state == VaultState::Missing => {
+            Some(dirs) if self.state == VaultState::Missing && !self.vault.is_unopened() => {
                 self.setup.open(vault_setup::holds_a_vault(&dirs.vault))
             }
             _ => Task::none(),
@@ -994,7 +1018,8 @@ impl SessionLock {
     }
 
     /// Opens the credential manager: at once while the vault is unlocked, after the unlock
-    /// dialog while it is locked, and the "Create vault" dialog without a vault.
+    /// dialog while it is locked, and the "Create vault" dialog without a vault. A vault that
+    /// could not be opened only says why.
     pub fn open_manager(&mut self) -> ManagerOpening {
         match self.state {
             VaultState::Unlocked => ManagerOpening::Manager(self.open_manager_now()),
@@ -1002,7 +1027,10 @@ impl SessionLock {
                 self.manager_pending = true;
                 ManagerOpening::Unlock(self.dialog.open(self.method, Opened::ByUser))
             }
-            VaultState::Missing => ManagerOpening::Setup(self.open_setup()),
+            VaultState::Missing => match self.unopened_notice() {
+                Some(notice) => ManagerOpening::Unopened(notice),
+                None => ManagerOpening::Setup(self.open_setup()),
+            },
         }
     }
 
@@ -1330,7 +1358,9 @@ impl SessionLock {
             }
             // The app opens these through `open_setup`, `open_manager` and `source_requested`:
             // their dialogs answer with their own message types.
-            Message::Create | Message::Manage | Message::SourceRequested(_) => {}
+            // The app shows the notice of `Unopened` itself.
+            Message::Create | Message::Manage | Message::Unopened | Message::SourceRequested(_) => {
+            }
         }
         Task::none()
     }
@@ -1856,7 +1886,10 @@ impl SessionLock {
     /// Reads what [`Self::credential_names`] answers on whichever thread asks, so a window
     /// can list the credentials off the UI thread.
     pub fn credential_reader(&self) -> CredentialReader {
-        CredentialReader(self.vault.get())
+        CredentialReader {
+            vault: self.vault.get(),
+            unopened: self.vault.is_unopened(),
+        }
     }
 
     /// The periodic tick, the OS screen lock and suspend events and, while an unlocked vault
@@ -1872,8 +1905,9 @@ impl SessionLock {
     }
 
     /// The toolbar's vault buttons, icons named by their tooltips: "Create vault" (a shield with
-    /// a plus) without a vault (once the app knows where it goes), "Vault: locked" (a closed
-    /// lock) to unlock, and "Credentials" (a key) and "Lock vault" (an open lock) while
+    /// a plus) without a vault (once the app knows where it goes), "Vault: cannot be opened" (a
+    /// warning triangle) for one that could not be opened, "Vault: locked" (a closed lock) to
+    /// unlock, and "Credentials" (a key) and "Lock vault" (an open lock) while
     /// unlocked. The shape of the icon carries the state, not a color.
     pub fn toolbar(&self) -> Option<Element<'_, Message>> {
         let buttons = self.toolbar_buttons()?;
@@ -1895,6 +1929,11 @@ impl SessionLock {
     /// What [`Self::toolbar`] draws for the vault's state: an icon, its name and its message.
     fn toolbar_buttons(&self) -> Option<&'static [(Icon, &'static str, Message)]> {
         Some(match self.state {
+            VaultState::Missing if self.vault.is_unopened() => &[(
+                Icon::TriangleAlert,
+                strings::VAULT_UNOPENED_BUTTON,
+                Message::Unopened,
+            )],
             VaultState::Missing if self.dirs.is_some() => &[(
                 Icon::ShieldPlus,
                 strings::VAULT_CREATE_BUTTON,

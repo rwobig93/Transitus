@@ -37,7 +37,7 @@ fn general_view<'a>(form: &SessionForm, context: &EditorContext) -> Element<'a, 
     )
 }
 
-fn texts(form: &SessionForm, context: &EditorContext) -> Vec<String> {
+pub(super) fn texts(form: &SessionForm, context: &EditorContext) -> Vec<String> {
     let mut texts = Texts(Vec::new());
     Probe::new(general_view(form, context)).operate(&mut texts);
     texts.0

@@ -2,10 +2,13 @@
 
 use std::path::Path;
 
+use transitus_core::model::CredentialRef;
+
 use crate::dialogs::vault_manager::{EntryChoice, KeyFailure, Uses};
 use crate::dialogs::vault_setup::{MIN_PASSWORD_CHARS, PasswordProblem, SetupFailure};
 
 use super::chrome::APP_NAME;
+use super::credential_label;
 
 // Vault unlock
 pub const VAULT_LOCKED_BUTTON: &str = "Vault: locked";
@@ -264,6 +267,14 @@ pub fn sources_delete_question(name: &str, linked: usize) -> String {
 
 pub fn vault_open_failed(reason: &str) -> String {
     format!("The credential vault could not be opened, so Transitus runs without it: {reason}")
+}
+
+pub const VAULT_UNOPENED_BUTTON: &str = "Vault: cannot be opened";
+pub const EDITOR_VAULT_UNOPENED: &str =
+    "The vault could not be opened, so its credentials cannot be picked";
+
+pub fn credential_unopened_label(id: CredentialRef) -> String {
+    format!("{} (vault cannot be opened, kept)", credential_label(id))
 }
 
 /// Why a tagged session without a credential of its own is not connected while the vault cannot be

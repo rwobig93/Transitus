@@ -306,13 +306,20 @@ impl App {
     }
 
     /// The vault's lock: Create and Manage open their windows, a source request its unlock
-    /// dialog; the rest goes to the lock itself.
+    /// dialog and a vault that could not be opened its notice; the rest goes to the lock
+    /// itself.
     fn route_session_lock(&mut self, message: session_lock::Message) -> Task<Message> {
         match message {
             session_lock::Message::Create => {
                 self.session_lock.open_setup().map(Message::VaultSetup)
             }
             session_lock::Message::Manage => self.open_vault_manager(),
+            session_lock::Message::Unopened => {
+                if let Some(notice) = self.session_lock.unopened_notice() {
+                    self.sessions.notify(notice);
+                }
+                Task::none()
+            }
             session_lock::Message::SourceRequested(source) => self
                 .session_lock
                 .source_requested(source)

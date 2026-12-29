@@ -720,6 +720,30 @@ fn the_credential_picker_shows_labels_or_ids_and_keeps_an_unlisted_current_one()
 }
 
 #[test]
+fn a_vault_that_cannot_be_opened_is_named_and_the_current_credential_kept() {
+    let current = CredentialRef::random();
+    let ctx = EditorContext {
+        vault_unopened: true,
+        ..context(&[], Vec::new())
+    };
+
+    let options = credential_options(&ctx, Some(current));
+
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[1].value, Some(current));
+    assert_eq!(
+        options[1].label,
+        strings::credential_unopened_label(current)
+    );
+
+    let form = SessionForm::new_session(None, FieldPolicy::default());
+    let shown = super::inherit_tests::texts(&form, &ctx);
+    let has = |value: &str| shown.iter().any(|text| text == value);
+    assert!(has(strings::EDITOR_VAULT_UNOPENED), "{shown:?}");
+    assert!(!has(strings::EDITOR_NO_CREDENTIALS), "{shown:?}");
+}
+
+#[test]
 fn a_label_that_could_reorder_or_break_the_picker_is_drawn_without_those_characters() {
     let id = CredentialRef::random();
     let ctx = context(

@@ -440,6 +440,7 @@ fn read(
         .and_then(|store| store.load_bulk(ids, index))?;
     if let Some(reader) = credentials {
         data.context.set_credentials(reader.read());
+        data.context.vault_unopened = reader.is_unopened();
     }
     Ok(data)
 }

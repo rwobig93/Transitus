@@ -710,6 +710,10 @@ impl App {
             }
             ManagerOpening::Unlock(task) => self.on_main_window(task.map(Message::VaultUnlock)),
             ManagerOpening::Setup(task) => self.on_main_window(task.map(Message::VaultSetup)),
+            ManagerOpening::Unopened(notice) => {
+                self.sessions.notify(notice);
+                self.on_main_window(Task::none())
+            }
         }
     }
 

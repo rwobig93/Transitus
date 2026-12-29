@@ -398,6 +398,7 @@ impl EditorLoad {
         times.lap("monitors");
         if let Some(reader) = &self.credentials {
             data.context.set_credentials(reader.read());
+            data.context.vault_unopened = reader.is_unopened();
             times.lap("vault credentials");
         }
         tracing::debug!(phases = %times, "session properties local data read");

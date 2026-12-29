@@ -242,6 +242,8 @@ pub struct EditorContext {
     /// The vault's credentials (with their labels while the vault is unlocked), set by the
     /// caller; the vault is not read from here.
     pub credentials: Vec<CredentialName>,
+    /// `credentials` is empty because the vault could not be opened, set by the caller too.
+    pub vault_unopened: bool,
     /// The tags of the sessions, the protocol profiles and the credentials, each once, in the
     /// order tags are listed; what the tag inputs suggest.
     pub known_tags: Vec<String>,
@@ -564,6 +566,7 @@ impl EditorStore {
             keepalive_profiles,
             key_mapping_profiles,
             credentials: Vec::new(),
+            vault_unopened: false,
             known_tags: Vec::new(),
             stored_tags: Vec::new(),
             smartcard_readers: Vec::new(),

@@ -60,8 +60,8 @@
 //! typed. The change also removes the unattended key slot, and the manager then deletes this
 //! account's keyring entry for it, even when the window was closed meanwhile. Closing the window
 //! while the change runs asks first; the change finishes either way. What it came to is then a
-//! notice of the main window or, in a window opened again since, a line that leaves the open
-//! form alone.
+//! notice of the main window or, in a window opened again since, a line above the tabs that
+//! leaves the open form alone.
 //!
 //! # Data key rotation
 //!
@@ -72,7 +72,8 @@
 //! exists the popup only offers to turn it off, since the rotation cannot cover a key in another
 //! account's keyring. A rotation that stopped leaves `Vault::rotation_pending` set: the list then
 //! shows **Finish rotation** instead, which asks the same question and resumes it. Closing the
-//! window while it runs asks first and the rotation finishes either way.
+//! window while it runs asks first and the rotation finishes either way; what it came to is
+//! then a notice of the main window.
 //!
 //! # Keyboard
 //!
@@ -1075,6 +1076,9 @@ struct Open {
     error: Option<String>,
     /// What the last change did, when it is worth saying.
     notice: Option<&'static str>,
+    /// How a password change ended that the open view did not start, and whether it failed;
+    /// shown on every tab.
+    key_result: Option<(bool, String)>,
     tab: Tab,
     /// The tab to show once the discard question is answered with Discard.
     leaving: Option<Tab>,
@@ -1118,6 +1122,7 @@ impl Open {
             closing: false,
             error: None,
             notice: None,
+            key_result: None,
             tab: Tab::Credentials,
             leaving: None,
             secrets,
@@ -1580,6 +1585,9 @@ impl Open {
         };
         self.error = None;
         self.notice = None;
+        if matches!(view, View::ChangePassword(_) | View::Rotate(_)) {
+            self.key_result = None;
+        }
         self.view = view;
         first
     }
@@ -1636,24 +1644,27 @@ impl Open {
         match result {
             Ok(changed) => {
                 self.refresh(&guard(vault));
-                let task = if own {
-                    let task = self.back_to_list();
-                    self.error = None;
-                    task
-                } else {
-                    Task::none()
-                };
+                if !own {
+                    self.key_result = Some((false, changed.notice().to_owned()));
+                    return Task::none();
+                }
+                let task = self.back_to_list();
+                self.error = None;
                 self.notice = Some(changed.notice());
                 task
             }
             Err(failure) => {
-                self.error = Some(strings::vault_key_failed(&failure));
+                let reason = strings::vault_key_failed(&failure);
                 match &mut self.view {
                     View::ChangePassword(form) if own => {
+                        self.error = Some(reason);
                         form.failed();
                         focus(master_password::CURRENT_ID)
                     }
-                    _ => Task::none(),
+                    _ => {
+                        self.key_result = Some((true, reason));
+                        Task::none()
+                    }
                 }
             }
         }
@@ -1928,10 +1939,11 @@ impl VaultManager {
     }
 
     /// Takes a message that no open dialog can take, because the vault locked or, for the end of
-    /// a password change, the window was closed; closes the dialog. A password change or a
-    /// rotation that ran meanwhile still ended: what it came to is returned, for a notice. Any
-    /// other message is wiped; it can carry typed text or a paste.
-    pub fn locked(&mut self, message: Message) -> Option<String> {
+    /// a password change or a rotation, the window was closed; closes the dialog. A password
+    /// change or a rotation that ran meanwhile still ended: what it came to is returned, for a
+    /// notice, which for a failed rotation depends on `rotation_pending`. Any other message is
+    /// wiped; it can carry typed text or a paste.
+    pub fn locked(&mut self, message: Message, rotation_pending: bool) -> Option<String> {
         self.discard();
         match message {
             Message::PasswordChanged(_, result) => {
@@ -1942,7 +1954,11 @@ impl VaultManager {
                 })
             }
             Message::Rotated(Ok(())) => Some(strings::VAULT_MANAGER_ROTATED.to_owned()),
-            Message::Rotated(Err(failure)) => Some(strings::vault_key_failed_locked(&failure)),
+            Message::Rotated(Err(failure)) => Some(if rotation_pending {
+                strings::vault_rotation_unfinished(&failure)
+            } else {
+                strings::vault_key_failed_locked(&failure)
+            }),
             message => {
                 message.wipe();
                 None
@@ -1977,8 +1993,18 @@ impl VaultManager {
             Message::Tab,
         )
         .selected_id(TAB_ID);
+        // Inside the header's column, so the pane keeps its place and widget state.
+        let mut header = column![WindowHeader::new(title)].spacing(10);
+        if let Some((failed, result)) = &open.key_result {
+            let line = text(result.as_str());
+            header = header.push(if *failed {
+                line.style(text::danger)
+            } else {
+                line
+            });
+        }
         let window: Element<'_, Message> =
-            container(column![WindowHeader::new(title), tab_pane(strip, content)].spacing(10))
+            container(column![header, tab_pane(strip, content)].spacing(10))
                 .padding(PADDING)
                 .width(Length::Fill)
                 .height(Length::Fill)

@@ -417,6 +417,14 @@ pub fn vault_key_failed_locked(failure: &KeyFailure) -> String {
     )
 }
 
+/// The notice for a data key rotation that stopped half-way while no window showed it.
+pub fn vault_rotation_unfinished(failure: &KeyFailure) -> String {
+    format!(
+        "The data key rotation did not finish. {}. {VAULT_MANAGER_ROTATE_RESUME}",
+        vault_key_failed(failure)
+    )
+}
+
 /// Why a master password change or a data key rotation failed.
 pub fn vault_key_failed(failure: &KeyFailure) -> String {
     match failure {

@@ -1102,11 +1102,15 @@ impl SessionLock {
             return Task::none();
         };
         // The window was closed while the change ran: nobody would learn that it ended.
-        let ended_unseen = matches!(message, vault_manager::Message::PasswordChanged(..))
-            && !self.manager.is_open();
+        let ended_unseen = matches!(
+            message,
+            vault_manager::Message::PasswordChanged(..) | vault_manager::Message::Rotated(_)
+        ) && !self.manager.is_open();
         if self.state != VaultState::Unlocked || ended_unseen {
             self.settle_lock();
-            if let Some(notice) = self.manager.locked(message) {
+            let pending = matches!(message, vault_manager::Message::Rotated(Err(_)))
+                && vault.lock_recover().rotation_pending().unwrap_or(false);
+            if let Some(notice) = self.manager.locked(message, pending) {
                 self.notice = Some(notice);
             }
             return Task::none();
@@ -1136,9 +1140,8 @@ impl SessionLock {
         }
     }
 
-    /// How a password change or a rotation ended that the vault was locked during, or a password
-    /// change that the credential manager was closed during, for the user. Ask after every manager
-    /// message.
+    /// How a password change or a rotation ended that the vault was locked or the credential
+    /// manager was closed during, for the user. Ask after every manager message.
     pub fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
     }

@@ -1,5 +1,6 @@
 use transitus_vault::KeyringKek;
 
+use super::script_secrets::texts;
 use super::unattended::{MemoryKeyring, enrolled, manager_over, retired, slots};
 use super::*;
 use crate::dialogs::vault_manager::master_password as fields;
@@ -295,22 +296,55 @@ fn the_end_of_an_earlier_change_leaves_a_second_form_as_it_is() {
 
     finish(&mut manager, &vault, failing);
     assert!(untouched(&manager));
-    assert_eq!(
-        open(&manager).error.as_deref(),
-        Some("The current password is not right")
-    );
+    let wrong = "The current password is not right".to_owned();
+    assert_eq!(open(&manager).key_result, Some((true, wrong)));
 
     finish(&mut manager, &vault, changing);
     assert!(untouched(&manager));
-    assert_eq!(
-        open(&manager).notice,
-        Some(strings::VAULT_MANAGER_PASSWORD_CHANGED)
-    );
+    let changed = strings::VAULT_MANAGER_PASSWORD_CHANGED.to_owned();
+    assert_eq!(open(&manager).key_result, Some((false, changed)));
 
     finish(&mut manager, &vault, last);
     assert!(matches!(open(&manager).view, View::List));
     assert!(!open(&manager).asking_discard);
     assert!(opens_with(&dir, OLD), "the last change set it back");
+}
+
+#[test]
+fn the_result_of_a_change_from_before_is_shown_on_every_tab() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    let change = ask_change(&mut manager, &vault, [OLD, NEW, NEW]).expect("asked");
+    send_all(&mut manager, &vault, vec![Message::Close, Message::Discard]);
+    let _ = manager.open(&vault);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Name("half typed".to_owned()),
+            Message::Close,
+        ],
+    );
+
+    finish(&mut manager, &vault, change);
+    let told = strings::VAULT_MANAGER_PASSWORD_CHANGED.to_owned();
+    assert!(form(&manager).is_dirty());
+    assert!(open(&manager).asking_discard && open(&manager).closing);
+    assert!(texts(&manager).contains(&told));
+
+    send(&mut manager, &vault, Message::KeepEditing);
+    for tab in [Tab::Sources, Tab::ScriptSecrets, Tab::Credentials] {
+        send(&mut manager, &vault, Message::Tab(tab));
+        if open(&manager).asking_discard {
+            send(&mut manager, &vault, Message::Discard);
+        }
+        assert!(open(&manager).tab == tab);
+        assert!(texts(&manager).contains(&told));
+    }
+
+    send(&mut manager, &vault, Message::ChangePassword);
+    assert!(!texts(&manager).contains(&told), "a new change starts");
 }
 
 #[test]

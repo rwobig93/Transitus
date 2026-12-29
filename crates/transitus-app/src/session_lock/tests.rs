@@ -1914,6 +1914,47 @@ fn a_lock_during_a_rotation_locks_when_the_rotation_ends() {
     assert!(vault.get_entry(entry.id).is_ok());
 }
 
+#[test]
+fn a_rotation_that_ends_with_the_manager_closed_and_the_vault_open_is_a_notice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let keyring = MemoryKeyring::default();
+    let vault = keyring_vault(dir.path(), &keyring);
+    let mut lock = SessionLock::new(Some(vault));
+    let vault = lock.vault().expect("vault");
+    let keks = Keks::for_tests(move |id| KeyringKek::with_store(Box::new(keyring.clone()), id));
+    let rotate = || vault_manager::Rotation::through_the_keyring().run(&vault, &keks);
+    let mut told = |result| {
+        let _ = lock.manager_update(vault_manager::Message::Rotated(result));
+        assert_eq!(lock.state(), VaultState::Unlocked);
+        lock.take_notice()
+    };
+
+    let interrupted = vault_manager::KeyFailure::Interrupted;
+    assert_eq!(
+        told(Err(interrupted.clone())),
+        Some(strings::vault_key_failed_locked(&interrupted))
+    );
+
+    // A file that is no entry stops the rotation half-way.
+    let bad = dir
+        .path()
+        .join("entries")
+        .join(format!("{}.toml", Uuid::new_v4()));
+    std::fs::create_dir_all(dir.path().join("entries")).expect("entries");
+    std::fs::write(&bad, b"not an entry").expect("write");
+    let failure = rotate().expect_err("the bad file stops it");
+    assert_eq!(
+        told(Err(failure.clone())),
+        Some(strings::vault_rotation_unfinished(&failure))
+    );
+
+    std::fs::remove_file(bad).expect("remove");
+    assert_eq!(
+        told(rotate()),
+        Some(strings::VAULT_MANAGER_ROTATED.to_owned())
+    );
+}
+
 /// Marks `lock` as rotating; the task that would run the rotation is dropped.
 fn start_rotation(lock: &mut SessionLock) -> Arc<Mutex<Vault>> {
     let vault = lock.vault().expect("vault");

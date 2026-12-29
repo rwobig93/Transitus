@@ -223,6 +223,43 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ENV TRANSITUS_REQUIRE_SOFTHSM=1
 
+# --- Flatpak bundle: flatpak and appstream-compose pack the .flatpak bundle from a finished
+# build (no flatpak-builder: it needs user namespaces, which the runners refuse). The
+# org.freedesktop.Platform runtime has no libpcsclite, so the bundle carries the client library,
+# built here from the pinned upstream release: Ubuntu's 2.0.3 speaks a protocol that pcscd
+# accepts from an old client only since 2.4.1, while a newer client talks to old and new daemons.
+# The pin follows the `pcsc-lite` module of packaging/flatpak/tech.wobig.Transitus.yml. Only the
+# two libraries (libpcsclite.so.1 loads libpcsclite_real.so.1) and the licence are kept, under
+# /opt/pcsc-lite, so the Rust build keeps linking Ubuntu's libpcsclite-dev. meson, ninja and flex
+# build it, xz-utils unpacks it.
+ARG PCSC_LITE_VERSION=2.5.5
+ARG PCSC_LITE_SHA256=388142b5908763afacbe8fff25f50f025c30a45697e1314e0a113f2e7e6eee4d
+
+RUN set -eux; \
+    apt-get update && apt-get install -y --no-install-recommends \
+        flatpak \
+        appstream-compose \
+        meson \
+        ninja-build \
+        flex \
+        xz-utils; \
+    rm -rf /var/lib/apt/lists/*; \
+    curl -fL -o /tmp/pcsc-lite.tar.xz \
+        "https://pcsclite.apdu.fr/files/pcsc-lite-${PCSC_LITE_VERSION}.tar.xz"; \
+    echo "${PCSC_LITE_SHA256}  /tmp/pcsc-lite.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/pcsc-lite.tar.xz -C /tmp; \
+    cd "/tmp/pcsc-lite-${PCSC_LITE_VERSION}"; \
+    meson setup b --prefix=/opt/pcsc-lite --libdir=lib --buildtype=release \
+        -Dlibsystemd=false -Dlibudev=false -Dpolkit=false -Dusb=false -Dserial=false; \
+    DESTDIR=/tmp/pcsc-lite-root ninja -C b install; \
+    mkdir -p /opt/pcsc-lite/lib; \
+    cp -P /tmp/pcsc-lite-root/opt/pcsc-lite/lib/libpcsclite.so.1* \
+        /tmp/pcsc-lite-root/opt/pcsc-lite/lib/libpcsclite_real.so.1* \
+        /opt/pcsc-lite/lib/; \
+    cp COPYING /opt/pcsc-lite/COPYING; \
+    cd /; \
+    rm -rf /tmp/pcsc-lite.tar.xz "/tmp/pcsc-lite-${PCSC_LITE_VERSION}" /tmp/pcsc-lite-root
+
 # The logind test of transitus-app (os_session/linux.rs) starts a private dbus-daemon; with this
 # set a missing daemon fails the test instead of printing SKIPPED.
 ENV TRANSITUS_REQUIRE_DBUS=1

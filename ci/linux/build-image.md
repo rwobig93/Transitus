@@ -66,6 +66,9 @@ docker run --rm transitus-ci-linux:local /opt/python/bin/python3 --version
 docker run --rm transitus-ci-linux:local sh -c 'echo "$TRANSITUS_PYTHON $TRANSITUS_REQUIRE_PYTHON"'
 docker run --rm transitus-ci-linux:local minisign -v
 docker run --rm transitus-ci-linux:local glab --version
+docker run --rm transitus-ci-linux:local flatpak --version
+docker run --rm transitus-ci-linux:local appstreamcli compose --help
+docker run --rm transitus-ci-linux:local ls /opt/pcsc-lite/lib
 ```
 
 `rustc --version` output must contain the channel pinned in `/rust-toolchain.toml`
@@ -90,6 +93,8 @@ docker run --rm transitus-ci-linux:local glab --version
 | Python | CPython 3.12.16 from python-build-standalone release `20261026` (`install_only_stripped` Linux asset), pinned by asset sha256, installed to `/opt/python`; `TRANSITUS_PYTHON` and `TRANSITUS_REQUIRE_PYTHON=1` are set | [python-build-standalone releases](https://github.com/astral-sh/python-build-standalone/releases/tag/20261026) |
 | minisign | 0.12 | [jedisct1/minisign releases](https://github.com/jedisct1/minisign/releases/tag/0.12) |
 | glab | 1.128.0 | [gitlab-org/cli releases](https://gitlab.com/gitlab-org/cli/-/releases/v1.128.0) |
+| flatpak, appstream-compose, meson, ninja-build, flex, xz-utils | apt packages, no separate version pin | Ubuntu 24.04 packages (they pack the Flatpak bundle and build pcsc-lite) |
+| pcsc-lite | 2.5.5, built from the release archive, pinned by sha256, client libraries in `/opt/pcsc-lite` | [pcsclite.apdu.fr](https://pcsclite.apdu.fr/files/), hash computed from the downloaded archive |
 
 All checksums are recorded as `ARG …_SHA256`/`…_SHA512` values in `ci/linux/Dockerfile` next to the version they verify
 They were computed by downloading each asset and comparing against the publisher's own checksum file where one exists (nextest, cargo-deny, cargo-about: `.sha256`; glab: `checksums.txt`)
@@ -114,6 +119,15 @@ The three `PYTHON_STANDALONE_*` build args in `ci/linux/Dockerfile` must stay in
 When bumping, take the asset checksum from the release's `SHA256SUMS` on the release page, update the manifest and the Dockerfile together, and rebuild the image
 `TRANSITUS_REQUIRE_PYTHON=1` makes `test:linux` fail instead of skipping when the interpreter is missing or older than 3.11
 `TRANSITUS_REQUIRE_DBUS=1` makes the transitus-app logind test fail instead of printing `SKIPPED: no dbus-daemon` when the `dbus-daemon` package is missing from the image
+
+### Re-pinning pcsc-lite
+
+The image builds the PC/SC client library that the Flatpak bundle carries. The two `PCSC_LITE_*` build args in `ci/linux/Dockerfile` must stay in step with the `pcsc-lite` module of `packaging/flatpak/tech.wobig.Transitus.yml`
+To bump it:
+
+1. Download `https://pcsclite.apdu.fr/files/pcsc-lite-<version>.tar.xz` and compute its `sha256sum`
+2. Update the module's URL and hash, both build args and the table row above together
+3. Rebuild the image, check that `ls /opt/pcsc-lite/lib` lists `libpcsclite.so.1` and `libpcsclite_real.so.1`, then bump the digest in `CI_LINUX_IMAGE` as described above
 
 ### iced system dependencies
 

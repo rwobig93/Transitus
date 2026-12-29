@@ -64,8 +64,8 @@ modules:
       - -Dserial=false
     sources:
       - type: archive
-        url: https://pcsclite.apdu.fr/files/pcsc-lite-2.5.3.tar.xz
-        sha256: fe2bb733ecf95e52768907eb00da9f9f3daf180960283e514a05dcc090afa3bd
+        url: https://pcsclite.apdu.fr/files/pcsc-lite-2.5.5.tar.xz
+        sha256: 388142b5908763afacbe8fff25f50f025c30a45697e1314e0a113f2e7e6eee4d
 
   # python-build-standalone, the same interpreter and checksum as
   # packaging/python-runtime/manifest.toml (keep both in step when the release is bumped). The

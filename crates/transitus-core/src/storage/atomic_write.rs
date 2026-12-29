@@ -94,18 +94,46 @@ fn temp_prefix(target: &Path) -> String {
 }
 
 /// Flushes the entries of `dir` (files created, renamed or removed in it) to disk, so that they
-/// survive a power loss. Does nothing on Windows, which has no portable call for it.
+/// survive a power loss. Does nothing on Windows, which has no portable call for
+/// it, or on a filesystem that cannot flush a folder, such as some network and FUSE mounts.
 #[cfg_attr(not(unix), allow(unused_variables))]
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    File::open(dir)?.sync_all()?;
+    if let Err(err) = File::open(dir)?.sync_all()
+        && !cannot_flush_folders(&err)
+    {
+        return Err(err);
+    }
     Ok(())
+}
+
+/// `true` for the answers of a filesystem without folder flushes (`EINVAL`, `ENOSYS`,
+/// `EOPNOTSUPP`), `false` for a failed flush.
+#[cfg(unix)]
+fn cannot_flush_folders(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_filesystem_without_folder_flushes_is_excused() {
+        use rustix::io::Errno;
+
+        for errno in [Errno::INVAL, Errno::NOSYS, Errno::OPNOTSUPP] {
+            assert!(cannot_flush_folders(&errno.into()), "{errno:?}");
+        }
+        for errno in [Errno::IO, Errno::NOSPC, Errno::ACCESS] {
+            assert!(!cannot_flush_folders(&errno.into()), "{errno:?}");
+        }
+    }
 
     #[test]
     fn write_replaces_target_contents() {

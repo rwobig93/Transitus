@@ -10,6 +10,7 @@
 
 mod atomic_write;
 mod backup;
+mod file_stamp;
 mod lock;
 mod migration;
 mod pins;
@@ -21,6 +22,7 @@ pub mod windows_acl;
 
 pub use atomic_write::{AtomicWriteError, AtomicWriter, sync_dir};
 pub use backup::BackupRotator;
+pub use file_stamp::{FileStamp, Volume};
 pub use lock::{FileLock, LockError};
 pub use migration::{MigrationError, Migrator};
 pub use pins::{

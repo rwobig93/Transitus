@@ -7,6 +7,8 @@ use crate::profiles::protocol::resolve::tests::blank;
 
 use ProfileProtocol::{Rdp, Ssh};
 
+mod snapshot_cache;
+
 struct Data {
     _dir: TempDir,
     sessions: TypedStore<Session>,

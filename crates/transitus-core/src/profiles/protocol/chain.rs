@@ -8,12 +8,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use super::resolve::{ProfileLayer, ProtocolProfileSet};
 use crate::model::{
     ProfileProtocol, ProtocolProfileId, ProxyChoice, ProxyRef, Session, SessionId, Source,
 };
-use crate::storage::TypedStore;
+use crate::storage::{FileStamp, Loaded, TypedStore, Volume};
 
 /// The most jump hosts one chain may pass through; the same bound as the SSH engine's.
 pub const MAX_CHAIN_HOPS: usize = 16;
@@ -96,7 +98,12 @@ pub struct SessionSnapshot(HashMap<SessionId, Session>);
 impl SessionSnapshot {
     /// Reads every session file of `sessions`; one that cannot be read is left out.
     pub fn read(sessions: &TypedStore<Session>) -> Self {
-        Self(read_sessions(sessions))
+        Self(
+            listed(sessions)
+                .into_iter()
+                .filter_map(|id| Some((id, loaded(sessions, id)?.into_value())))
+                .collect(),
+        )
     }
 
     pub(super) fn sessions(&self) -> &HashMap<SessionId, Session> {
@@ -106,6 +113,100 @@ impl SessionSnapshot {
     /// Takes note of `session` as written, so the next check sees it.
     pub fn record(&mut self, session: &Session) {
         self.0.insert(session.id, session.clone());
+    }
+}
+
+/// Reads the sessions of a store again and again and parses only the files that changed. Its
+/// snapshots feed permission checks, so each one must be what [`SessionSnapshot::read`] would
+/// return at that moment. Every read therefore lists the folder and asks the file system about
+/// every file, and a session is kept only while all of this holds:
+///
+/// - the folder is on a local file system with exact stamps ([`Volume::with_exact_stamps`]), and
+///   the file is on it too; anywhere else every read loads every file
+/// - the file has the [`FileStamp`] it had right before and right after it was loaded
+/// - its last change was 100 ms before that load, 3 s where the file system may store whole
+///   seconds ([`FileStamp::settled`]), so that a later one has another time
+/// - the file itself was loaded: a backup used in its place, or a failure, is tried again
+///
+/// Limit: a change made through a handle or mapping that is still open is seen once the system
+/// updates the times of the file ([`FileStamp`]).
+#[derive(Debug)]
+pub struct SessionSnapshotCache {
+    entries: HashMap<SessionId, (FileStamp, Session)>,
+    settle: Duration,
+    volume: fn(&Path) -> Option<Volume>,
+    files_read: u64,
+}
+
+impl Default for SessionSnapshotCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SessionSnapshotCache {
+    /// Longer than the step of the clock any of the file systems stamps a change with.
+    const SETTLE: Duration = Duration::from_millis(100);
+
+    pub fn new() -> Self {
+        Self::with_settle(Self::SETTLE)
+    }
+
+    /// A cache that keeps a file whose last change is only `settle` old. Below the default it may
+    /// miss a change that keeps the length; for tests.
+    pub fn with_settle(settle: Duration) -> Self {
+        Self {
+            entries: HashMap::new(),
+            settle,
+            volume: Volume::with_exact_stamps,
+            files_read: 0,
+        }
+    }
+
+    /// How many files all reads so far loaded.
+    pub fn files_read(&self) -> u64 {
+        self.files_read
+    }
+
+    /// [`SessionSnapshot::read`], loading only the files that are not known to be unchanged.
+    pub fn read(&mut self, sessions: &TypedStore<Session>) -> SessionSnapshot {
+        let volume = (self.volume)(sessions.dir());
+        // Taken before any file is looked at: what changes during the read counts as later.
+        let now = SystemTime::now();
+        // What is not listed any more goes with the old entries.
+        let mut known = std::mem::take(&mut self.entries);
+        let mut snapshot = HashMap::new();
+        for id in listed(sessions) {
+            let stamp = || {
+                sessions
+                    .stamp(id)
+                    .ok()
+                    .flatten()
+                    .filter(|stamp| volume.is_some_and(|volume| stamp.is_on(volume)))
+            };
+            let before = stamp();
+            let kept = known.remove(&id).filter(|(old, _)| before == Some(*old));
+            if let Some((old, session)) = kept {
+                snapshot.insert(id, session.clone());
+                self.entries.insert(id, (old, session));
+                continue;
+            }
+            self.files_read += 1;
+            let Some(loaded) = loaded(sessions, id) else {
+                continue;
+            };
+            let lasting = before.filter(|before| {
+                !loaded.used_backup()
+                    && before.settled(now, self.settle)
+                    && stamp() == Some(*before)
+            });
+            let session = loaded.into_value();
+            if let Some(stamp) = lasting {
+                self.entries.insert(id, (stamp, session.clone()));
+            }
+            snapshot.insert(id, session);
+        }
+        SessionSnapshot(snapshot)
     }
 }
 
@@ -152,20 +253,20 @@ fn check_sessions(
     after.check(&changed)
 }
 
-fn read_sessions(sessions: &TypedStore<Session>) -> HashMap<SessionId, Session> {
-    let ids = sessions.list().unwrap_or_else(|err| {
+fn listed(sessions: &TypedStore<Session>) -> Vec<SessionId> {
+    sessions.list().unwrap_or_else(|err| {
         tracing::warn!(error = %err, "the sessions could not be listed for the loop check");
         Vec::new()
-    });
-    ids.into_iter()
-        .filter_map(|id| match sessions.load(id) {
-            Ok(loaded) => Some((id, loaded.into_value())),
-            Err(err) => {
-                tracing::debug!(?id, error = %err, "a session left out of the loop check");
-                None
-            }
+    })
+}
+
+fn loaded(sessions: &TypedStore<Session>, id: SessionId) -> Option<Loaded<Session>> {
+    sessions
+        .load(id)
+        .inspect_err(|err| {
+            tracing::debug!(?id, error = %err, "a session left out of the loop check");
         })
-        .collect()
+        .ok()
 }
 
 /// Where a session's resolved connect through leads.

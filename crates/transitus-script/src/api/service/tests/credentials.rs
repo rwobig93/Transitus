@@ -667,6 +667,51 @@ async fn a_session_with_its_own_cleartext_opt_in_cannot_be_moved_or_rerouted() {
 }
 
 #[tokio::test]
+async fn a_session_another_program_routes_through_the_written_one_is_checked_at_the_next_save() {
+    let id = CredentialRef::random();
+    let f = caching_fixture(vault_of(&[id]));
+    let caller = script(&[], false);
+    let jump = f.session("jump", ssh("jump.example", None)).await;
+    let files = f
+        .session("files", plain_ftp("files.example", Some(id)))
+        .await;
+    let move_jump = |s: &mut Value| s["protocol"]["host"] = json!("evil.example");
+    f.update_as(&caller, &jump, |s| s["notes"] = json!("rack 4"))
+        .await
+        .expect("nothing goes through it yet");
+    let loaded = f.session_files_read();
+    f.update_as(&caller, &jump, |s| s["notes"] = json!("rack 5"))
+        .await
+        .expect("nothing goes through it yet");
+    assert_eq!(f.session_files_read() - loaded, 1, "only the jump host");
+
+    let other = TypedStore::<domain::Session>::open(f.dir.path(), 1).expect("store");
+    let id_of = |session: &Value| -> SessionId {
+        serde_json::from_value(session["id"].clone()).expect("id")
+    };
+    let mut routed = other.load(id_of(&files)).expect("load").into_value();
+    let domain::ProtocolConfig::Ftp(ftp) = &mut routed.protocol else {
+        panic!("an FTP session");
+    };
+    ftp.proxy = Some(domain::ProxyChoice::Via(domain::ProxyRef::Session(id_of(
+        &jump,
+    ))));
+    other.save(&routed).expect("the editor routes it");
+
+    let warm = f.update_as(&caller, &jump, move_jump).await;
+    let cold = Fixture {
+        api: Api::open(f.dir.path(), LockedFields::default(), f.host.clone()).expect("open"),
+        ..f
+    }
+    .update_as(&caller, &jump, move_jump)
+    .await;
+
+    let refused = denied(warm, "a login goes through the moved jump host");
+    assert!(refused.contains("evil.example"), "{refused}");
+    assert_eq!(refused, denied(cold, "read afresh"));
+}
+
+#[tokio::test]
 async fn the_scope_alone_does_not_allow_plain_ftp() {
     let id = CredentialRef::random();
     let f = open(vault_of(&[id]));

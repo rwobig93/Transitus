@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use transitus_core::model::{
     self as domain, ButtonBar, CredentialRef, FolderId, ProfileProtocol, ProtocolConfig, SessionId,
     Tags, TerminalSettings,
 };
-use transitus_core::profiles::protocol::chain::{SessionSnapshot, check_connect_through_in};
+use transitus_core::profiles::protocol::chain::{
+    SessionSnapshot, SessionSnapshotCache, check_connect_through_in,
+};
 use transitus_core::profiles::protocol::credential_reach::{Added, CredentialReach, ReachChange};
 use transitus_core::profiles::protocol::{TagCredentials, TaggedCredential};
 use transitus_core::profiles::{ConnectChange, PolicyBaseline, ProfileLayer, ProtocolProfileSet};
@@ -98,12 +100,14 @@ impl PendingWrite for SessionWrite {
 }
 
 /// The storage-backed half of the API: reads and writes the same stores the GUI's session
-/// tree uses (one file per entity, atomic writes, backups, cross-process lock), so there is no
-/// state of its own and the GUI's store watcher picks every change up. Each write publishes an
-/// [`Event`].
+/// tree uses (one file per entity, atomic writes, backups, cross-process lock), so it has no
+/// state of its own but parsed copies of unchanged session files, and the GUI's store watcher
+/// picks every change up. Each write publishes an [`Event`].
 pub struct ApiStore {
     root: PathBuf,
     sessions: TypedStore<domain::Session>,
+    /// What the checks of a write read `sessions` through.
+    pub(super) snapshots: Mutex<SessionSnapshotCache>,
     folders: TypedStore<domain::Folder>,
     policy: SessionPolicy,
     validators: ProfileValidators,
@@ -122,6 +126,7 @@ impl ApiStore {
         Ok(Self {
             root: data_root.to_owned(),
             sessions: TypedStore::open(data_root, MAX_BACKUPS)?,
+            snapshots: Mutex::default(),
             folders: TypedStore::open(data_root, MAX_BACKUPS)?,
             policy,
             validators: ProfileValidators::default(),
@@ -490,7 +495,11 @@ impl ApiStore {
                 &PolicyBaseline::default(),
                 &self.provided,
             ),
-            sessions: SessionSnapshot::read(&self.sessions),
+            sessions: self
+                .snapshots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .read(&self.sessions),
         }
     }
 

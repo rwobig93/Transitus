@@ -34,8 +34,8 @@ use std::io;
 use std::path::Path;
 
 pub use chain::{
-    ChainStep, ConnectChange, ConnectLoop, MAX_CHAIN_HOPS, SessionSnapshot, check_connect_through,
-    check_connect_through_in,
+    ChainStep, ConnectChange, ConnectLoop, MAX_CHAIN_HOPS, SessionSnapshot, SessionSnapshotCache,
+    check_connect_through, check_connect_through_in,
 };
 pub use credential_reach::{
     Added, CredentialHolder, CredentialReach, CredentialUse, Destination, Protection, ReachChange,

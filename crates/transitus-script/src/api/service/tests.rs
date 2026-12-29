@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::json;
 use transitus_core::broadcast::SendTarget;
 use transitus_core::model::{self as domain, ButtonBarId, FolderId, SessionId};
+use transitus_core::profiles::protocol::chain::SessionSnapshotCache;
 use transitus_core::storage::TypedStore;
 
 use super::*;
@@ -524,6 +525,20 @@ fn fixture_with(locked: LockedFields, host: FakeHost) -> Fixture {
     Fixture { dir, host, api }
 }
 
+/// A fixture whose store keeps parsed sessions however new their files are, on a file system it
+/// does that on: a container has the usual temporary folder on an overlay.
+fn caching_fixture(host: FakeHost) -> Fixture {
+    let dir = if cfg!(target_os = "linux") {
+        tempfile::tempdir_in("/dev/shm").expect("tempdir")
+    } else {
+        tempfile::tempdir().expect("tempdir")
+    };
+    let host = Arc::new(host);
+    let api = Api::open(dir.path(), LockedFields::default(), host.clone()).expect("open");
+    *api.store.snapshots.lock().expect("lock") = SessionSnapshotCache::with_settle(Duration::ZERO);
+    Fixture { dir, host, api }
+}
+
 fn fixture() -> Fixture {
     fixture_with(LockedFields::default(), FakeHost::default())
 }
@@ -532,6 +547,11 @@ impl Fixture {
     async fn call(&self, method: &str, params: Value) -> Result<Value, ApiError> {
         let request = Request::from_json(method, params)?;
         self.api.call(request, &CancelToken::new()).await
+    }
+
+    /// How many session files the checks of all writes so far loaded.
+    fn session_files_read(&self) -> u64 {
+        self.api.store.snapshots.lock().expect("lock").files_read()
     }
 
     async fn folder(&self, name: &str, parent: Option<Value>) -> Value {
@@ -578,6 +598,26 @@ async fn a_session_created_through_the_api_is_exactly_what_the_gui_store_reads_b
         serde_json::from_value::<Session>(read).expect("session"),
         created
     );
+}
+
+#[tokio::test]
+async fn updates_in_a_row_load_only_the_sessions_that_changed() {
+    let f = caching_fixture(FakeHost::default());
+    let mut sessions = Vec::new();
+    for i in 0..50 {
+        let params = json!({ "name": format!("s{i}"), "protocol": ssh_protocol() });
+        sessions.push(f.call("sessions.create", params).await.expect("create"));
+    }
+
+    for (i, session) in sessions.iter_mut().take(20).enumerate() {
+        session["notes"] = json!(format!("rack {i}"));
+        let before = f.session_files_read();
+        f.call("sessions.update", json!({ "session": session }))
+            .await
+            .expect("update");
+        let loaded = f.session_files_read() - before;
+        assert!(loaded <= 2, "update {i} loaded {loaded} files");
+    }
 }
 
 #[tokio::test]

@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::atomic_write::{AtomicWriteError, AtomicWriter};
 use super::backup::BackupRotator;
+use super::file_stamp::FileStamp;
 use super::lock::{FileLock, LockError};
 use super::migration::{MigrationError, Migrator};
 use super::toml_problem::TomlProblem;
@@ -355,6 +356,12 @@ impl<T: StoredEntity> TypedStore<T> {
             &self.migrator,
             &Self::file_stem(id),
         )
+    }
+
+    /// The stamp of the entity's own file, which says nothing about its backups; `None` when it
+    /// cannot tell a later version ([`FileStamp::read`]).
+    pub fn stamp(&self, id: T::Id) -> io::Result<Option<FileStamp>> {
+        FileStamp::read(&self.entity_path(id))
     }
 
     pub fn save(&self, value: &T) -> Result<(), StoreError> {

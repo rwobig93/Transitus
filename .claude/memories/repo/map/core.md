@@ -32,6 +32,7 @@
 - crates/transitus-core/src/settings/{merge.rs,policy} - resolve and clamp; policy from TOML and registry; a new key also needs docs/admin/templates and policy-reference.md (templates_in_step tests)
 - crates/transitus-core/src/settings/{provided_profiles,site_allowlist,tightening}.rs - admin-provided protocol profiles, WebAuthn site list, which gates a policy reload made stricter
 - crates/transitus-core/src/storage - atomic writes, backups, lock, polling watcher; ensure_private_dir and writable_by_others (windows_acl.rs, reused by transitus-script)
+- crates/transitus-core/src/storage/file_stamp.rs - FileStamp and Volume: whether a file is still the one read before; behind SessionSnapshotCache (profiles/protocol/chain.rs), which feeds script permission checks, so any doubt means load again
 - crates/transitus-core/src/storage/pins.rs - shared certificate pin files; rdp, ftp and app VNC pin stores are adapters
 - crates/transitus-core/src/storage/store.rs - TypedStore migrations per type; files of a newer schema are refused unless built with replacing_newer()
 - crates/transitus-core/src/storage/toml_problem.rs - place and reason of a TOML error without file content

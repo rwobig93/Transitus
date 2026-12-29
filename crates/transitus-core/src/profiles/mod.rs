@@ -34,7 +34,7 @@ pub use defaults::{BarDefaults, DefaultFor, DefaultsError, InProtocolProfiles};
 pub use kind::{AppendReport, ProfileKind};
 pub use protocol::{
     ConnectChange, ConnectLoop, Effective, PolicyBaseline, ProfileLayer, ProtocolProfileSet,
-    SessionSnapshot, check_connect_through, check_connect_through_in,
+    SessionSnapshot, SessionSnapshotCache, check_connect_through, check_connect_through_in,
 };
 pub use store::{
     AcceptAll, DefaultChange, DeleteError, DeleteOutcome, MAX_NAME_CHARS, NameProblem,

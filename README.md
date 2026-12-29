@@ -21,7 +21,7 @@ See the [screenshots](docs/user/screenshots.md) for the app running
 
 ## Install
 
-Download a package for your system from the [releases page](https://github.com/rwobig93/Transitus/releases). Packages are for x86_64 Windows and x86_64 Linux (a distribution with glibc 2.39 or newer, such as Ubuntu 24.04)
+Download a package for your system from the [releases page](https://github.com/rwobig93/Transitus/releases). Packages are for x86_64 Windows and x86_64 Linux. The Linux packages need a distribution with glibc 2.39 or newer, such as Ubuntu 24.04, except the Flatpak, which brings its own runtime
 
 | System | Package | Install |
 | --- | --- | --- |
@@ -29,12 +29,13 @@ Download a package for your system from the [releases page](https://github.com/r
 | Windows, no installer | `transitus-<version>-windows-x86_64.zip` | Extract it anywhere writable and run `transitus.exe` |
 | Debian and Ubuntu | `transitus-<version>-linux-x86_64.deb` | `sudo apt install ./transitus-<version>-linux-x86_64.deb` |
 | Other Linux | `transitus-<version>-linux-x86_64.AppImage` | `chmod +x` the file and run it |
+| Other Linux, sandboxed | `transitus-<version>-linux-x86_64.flatpak` | `flatpak install --user ./transitus-<version>-linux-x86_64.flatpak`, see [Flatpak](docs/admin/flatpak.md) for its limits |
 | Other Linux, no installer | `transitus-<version>-linux-x86_64.tar.gz` | Extract it and run `transitus` |
 
 - The Windows programs are not signed with a code-signing certificate, so Windows SmartScreen may warn on first run. See [SmartScreen and signing](docs/admin/smartscreen-and-signing.md)
 - The AppImage and the tarball need an XDG desktop portal (for example `xdg-desktop-portal-gtk`) or `zenity` for the open and save dialogs. The deb pulls one in
 - `transitus-cli`, the command-line client, is installed next to `transitus`
-- A Flatpak is not published as a release asset; you can build one yourself, see [Install Transitus as a Flatpak](docs/admin/flatpak.md)
+- The Flatpak does not read administrator policy and runs local shells inside its sandbox
 - Updates, install types and how to go back a version: [Updates](docs/user/updates.md). Silent and managed installs: [Deploy Transitus](docs/admin/deployment.md)
 
 ## Get started

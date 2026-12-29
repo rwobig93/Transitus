@@ -370,7 +370,7 @@ fn the_install_steps_follow_the_install_type() {
         "It takes effect when you restart Transitus",
         "The previous version is kept so it can be restored",
     ];
-    let cases: [(InstallKind, &[&str]); 7] = [
+    let cases: [(InstallKind, &[&str]); 8] = [
         (
             msi(MsiScope::PerUser),
             &[
@@ -401,6 +401,14 @@ fn the_install_steps_follow_the_install_type() {
                 "Transitus downloads and verifies the package",
                 "You install it with administrator rights using the command shown afterwards",
                 "Transitus closes once the install finishes, which ends open sessions",
+            ],
+        ),
+        (
+            InstallKind::Flatpak,
+            &[
+                "Transitus cannot update itself in a Flatpak",
+                "Installed from a downloaded file: get the new .flatpak file from the release page and install it the same way",
+                "Installed from a Flatpak repository: run flatpak update, or use your software center",
             ],
         ),
         (

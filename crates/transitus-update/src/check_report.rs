@@ -136,7 +136,7 @@ impl CheckReport {
     }
 
     /// The stable word of an install type: `msi_per_user`, `msi_per_machine`, `portable` (zip
-    /// and tarball), `appimage`, `deb` or `unknown`.
+    /// and tarball), `appimage`, `deb`, `flatpak` or `unknown`.
     pub fn kind_word(kind: &InstallKind) -> &'static str {
         match kind {
             InstallKind::Msi {

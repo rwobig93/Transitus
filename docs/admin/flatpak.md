@@ -2,36 +2,51 @@
 
 Audience: users, administrators
 
-Linux users: [Quickstart](#quickstart), [What the sandbox allows](#what-the-sandbox-allows) and [Troubleshooting](#troubleshooting). Administrators and maintainers: [Differences from the other packages](#differences-from-the-other-packages) and [Build the Flatpak](#build-the-flatpak)
+Linux users: [Quickstart](#quickstart), [Update](#update), [What the sandbox allows](#what-the-sandbox-allows) and [Troubleshooting](#troubleshooting). Administrators and maintainers: [Host your own repository](#host-your-own-repository), [Differences from the other packages](#differences-from-the-other-packages) and [Build the Flatpak](#build-the-flatpak)
 
-Transitus can run as a Flatpak (`tech.wobig.Transitus`). The Flatpak is built from this repository and installed from a repository you host or from a single bundle file. It is not on Flathub
+Transitus can run as a Flatpak (`tech.wobig.Transitus`). The bundle `transitus-<version>-linux-x86_64.flatpak` is on the page of every release from the first one that has it. It is not on Flathub
 
 ## Quickstart
 
-Prerequisites: Linux with a Flatpak release that knows `--socket=pcsc` and the Flathub remote (the app needs the `org.freedesktop.Platform` 26.08 runtime from it)
+Prerequisites: Linux on x86_64 with a Flatpak release that knows `--socket=pcsc`. The first install must reach Flathub for the `org.freedesktop.Platform` 26.08 runtime. You do not have to add Flathub yourself: the bundle names it and Flatpak adds it (answer yes if it asks)
 
-1. Get the bundle `transitus.flatpak`. Build it yourself with [the build steps](#build-the-flatpak) below
+1. Download `transitus-<version>-linux-x86_64.flatpak` and `SHA256SUMS` from the [releases page](https://github.com/rwobig93/Transitus/releases)
 
-2. Install it for your user
+2. Check the file in the download folder. The line it prints ends in `OK`
 
    ```bash
-   flatpak install --user ./transitus.flatpak
+   sha256sum --check --ignore-missing SHA256SUMS
    ```
 
-3. Start it
+   The [release process](../dev/release-process.md#verify-a-release) also shows how to verify the release signature
+
+3. Install it for your user
+
+   ```bash
+   flatpak install --user ./transitus-<version>-linux-x86_64.flatpak
+   ```
+
+4. Start it
 
    ```bash
    flatpak run tech.wobig.Transitus
    ```
 
-4. Check that it runs inside the sandbox: Settings shows the install type **Flatpak** under **Updates**
+5. Check that it runs inside the sandbox: Settings shows the install type **Flatpak** under **Updates**
 
-From a repository you host, add it once and install by name instead:
+## Update
+
+Transitus does not update itself in a Flatpak. The update window announces a new release and links to its release page
+
+For a copy installed from a downloaded file, download the new file, check it as above and install it over the old one
 
 ```bash
-flatpak remote-add --user --if-not-exists transitus <repository-url>
-flatpak install --user transitus tech.wobig.Transitus
+flatpak install --user ./transitus-<version>-linux-x86_64.flatpak
 ```
+
+Use the same scope as the first time: `--user`, or `--system` for an install for all users. The other scope makes a second copy. Sessions and settings stay in `~/.var/app/tech.wobig.Transitus/`. To go back, install the older file the same way
+
+`flatpak update` still updates the runtime, but not a copy of Transitus installed from a file. For a copy from a repository, see [Host your own repository](#host-your-own-repository)
 
 ## What the sandbox allows
 
@@ -59,7 +74,7 @@ flatpak override --user --filesystem=~/.ssh:ro tech.wobig.Transitus
 
 | Area | In the Flatpak |
 | --- | --- |
-| Updates | Transitus never installs itself. Update with `flatpak update`. The update window only announces a new release |
+| Updates | Transitus never installs itself. Install the next file over the old one, or run `flatpak update` for a copy from a repository, see [Update](#update). The update window only announces a new release |
 | Local shell sessions | They start inside the sandbox. They see the Flatpak runtime and the app's own folders, not your host programs or home folder. There is no host access to leave the sandbox |
 | Administrator policy | The sandbox cannot read `/etc/transitus/policy.d/`, so a policy there is not applied. Use the MSI, deb or AppImage where policy must be enforced |
 | Local automation API | The socket is inside the sandbox. A script or `transitus-cli` on the host needs `flatpak override --user --filesystem=xdg-run/transitus tech.wobig.Transitus` |
@@ -69,9 +84,20 @@ flatpak override --user --filesystem=~/.ssh:ro tech.wobig.Transitus
 
 `transitus-cli` is available as `flatpak run --command=transitus-cli tech.wobig.Transitus`
 
+## Host your own repository
+
+Administrators can publish `target/flatpak/repo`, which the [build from source](#build-the-flatpak) makes, on a web server. Users add it once and install by name. Only a copy installed this way gets new versions of Transitus through `flatpak update`
+
+```bash
+flatpak remote-add --user --if-not-exists transitus <repository-url>
+flatpak install --user transitus tech.wobig.Transitus
+```
+
 ## Build the Flatpak
 
-Prerequisites: `flatpak-builder`, `git`, `curl`, `python3` with `venv`, and the `org.freedesktop.Sdk` and `org.freedesktop.Sdk.Extension.rust-stable` 26.08 refs (the script installs them from Flathub)
+The release file comes from `cargo xtask package flatpak`, run in the Linux CI image (`ci/linux/Dockerfile`). It packs the release build of the other Linux packages and writes `target/package/dist/transitus-<version>-linux-x86_64.flatpak`
+
+`scripts/flatpak/build.sh` builds from source with `flatpak-builder` and is not run in CI. Prerequisites: `flatpak-builder`, `git`, `curl`, `python3` with `venv`, and the `org.freedesktop.Sdk` and `org.freedesktop.Sdk.Extension.rust-stable` 26.08 refs (the script installs them from Flathub)
 
 1. Build into `target/flatpak/repo`
 
@@ -79,7 +105,7 @@ Prerequisites: `flatpak-builder`, `git`, `curl`, `python3` with `venv`, and the 
    scripts/flatpak/build.sh --bundle
    ```
 
-2. Take the single-file bundle from `target/flatpak/transitus.flatpak`, or publish `target/flatpak/repo` on a web server and add it as a remote
+2. Take the single-file bundle from `target/flatpak/transitus.flatpak`, or publish `target/flatpak/repo` as above
 
 The build is offline: `scripts/flatpak/build.sh --sources-only` writes `target/flatpak/cargo-sources.json` (one checksummed source per crate in `Cargo.lock`) without building. The manifest is [`packaging/flatpak/tech.wobig.Transitus.yml`](../../packaging/flatpak/tech.wobig.Transitus.yml); the Python runtime source and its SHA-256 repeat `packaging/python-runtime/manifest.toml`, so change both together when the runtime is bumped
 

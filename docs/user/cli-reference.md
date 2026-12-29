@@ -58,7 +58,7 @@ transitus-cli run-script show-version.lua --tab "core-sw1"
 
 ## Built-in scripts
 
-Transitus installs a set of read-only scripts in a `builtin-scripts` folder: next to the program in the Windows installer, the portable zip and the tarball, in `../lib/transitus` relative to the program for the deb package and the AppImage. Name one with the `builtin:` prefix instead of a file path:
+Transitus installs a set of read-only scripts in a `builtin-scripts` folder: next to the program in the Windows installer, the portable zip and the tarball, in `../lib/transitus` relative to the program for the deb package, the AppImage and the Flatpak. Name one with the `builtin:` prefix instead of a file path:
 
 ```bash
 transitus-cli run-script builtin:linux/01-lvm-expand.py --tab "web01" --arg target=/var

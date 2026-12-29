@@ -89,7 +89,7 @@ Settings shows your install type under **Updates** ([Settings](settings.md#updat
 | Windows portable zip, Linux tarball | The update is installed at once and takes effect when you restart. The previous version stays in `.transitus-update/rollback-<version>` next to the program, and your `data` folder is not touched | The same, inside the install window |
 | AppImage | The `.AppImage` file is replaced and takes effect when you restart. The previous file stays next to it as `<file>.previous` | The same, inside the install window |
 | Debian package | Transitus downloads and verifies the package, then shows the command to install it with root rights: `sudo apt install <file>.deb`. It never runs `sudo` itself | Never installs on its own |
-| Flatpak | Not possible: update with `flatpak update`. The update window only announces the release | Notify only |
+| Flatpak | Not possible. The update window announces the release and offers the release page: install the new `.flatpak` file, or run `flatpak update` for a copy from a Flatpak repository ([Flatpak](../admin/flatpak.md#update)) | Notify only |
 | Anything else (a development build, a moved program) | Not possible. The update window offers the release page | Notify only |
 
 An update installs in the scope of the installed MSI, and no setting or policy changes that scope
@@ -126,6 +126,7 @@ Your sessions and settings stay where they are
 - Windows MSI: uninstall the newer version first, then run the older MSI. Windows Installer refuses to install an older version over a newer one
 - Windows portable zip, Linux tarball: close Transitus, move the contents of `.transitus-update/rollback-<version>` back into the install folder and keep `data`. The replaced files of the newer version are in `.transitus-update/failed-<version>`
 - AppImage: close Transitus and rename `<file>.previous` to `<file>`
+- Flatpak: install the older `.flatpak` file over the newer one, with the same scope (`--user` or `--system`)
 - Other cases: download the older release from the [releases page](https://github.com/rwobig93/Transitus/releases) and install it as for a first install
 
 ## Check from the command line
@@ -159,6 +160,7 @@ For a copy Transitus cannot update itself, or when updates are turned off
 | Debian or Ubuntu package | `transitus-<version>-linux-x86_64.deb` | `sudo apt install ./transitus-<version>-linux-x86_64.deb` |
 | AppImage | `transitus-<version>-linux-x86_64.AppImage` | Replacing the old file |
 | Linux portable tarball | `transitus-<version>-linux-x86_64.tar.gz` | Extracting it over the old folder, keeping the `data` folder |
+| Flatpak, from a downloaded file | `transitus-<version>-linux-x86_64.flatpak` | `flatpak install --user ./transitus-<version>-linux-x86_64.flatpak`, or `--system` if you installed it for all users |
 
 A Linux tarball install of version 1.9.1 or older rejects every update up to 1.9.1 with **Update failed** and the text `The download was rejected because it could not be verified`. Nothing is wrong with your install. The first release after 1.9.1 installs from the app, so choose **Check now** once it is out
 

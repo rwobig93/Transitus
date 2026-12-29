@@ -8,7 +8,7 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 
 | Page | Read it to |
 | --- | --- |
-| [deployment.md](deployment.md) | Install the MSI, deb, AppImage or portable builds silently, apply policy, confirm it took effect, configure the proxy |
+| [deployment.md](deployment.md) | Install the MSI, deb, AppImage, Flatpak or portable builds silently, apply policy, confirm it took effect, configure the proxy |
 | [policy-reference.md](policy-reference.md) | Look up every registry value and TOML key, its allowed values, default and effect, and which controls have no policy key |
 | [templates/transitus.admx](templates/transitus.admx), [templates/en-US/transitus.adml](templates/en-US/transitus.adml) | Manage the Windows settings from Group Policy |
 | [smartscreen-and-signing.md](smartscreen-and-signing.md) | Understand what Windows shows for the unsigned binaries and how to deploy around it |
@@ -42,7 +42,7 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 | --- | --- |
 | [kerberos.md](kerberos.md) | Understand and test Kerberos single sign-on for SSH |
 | [smartcard-linux.md](smartcard-linux.md) | Give a Linux user or service account access to smart cards (`pcscd`, polkit) |
-| [flatpak.md](flatpak.md) | Install the Flatpak package, its permissions and what differs inside the sandbox |
+| [flatpak.md](flatpak.md) | Install and update the Flatpak package, its permissions and its limits |
 
 ## Where policy lives
 

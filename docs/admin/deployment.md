@@ -2,7 +2,7 @@
 
 Audience: administrators
 
-Transitus ships as an MSI and a portable zip for Windows, and as a `.deb`, an AppImage and a portable tarball for Linux. Every release is published at <https://github.com/rwobig93/Transitus/releases>. Policy is independent of the install type: the same registry key or policy directory applies to all of them ([policy-reference.md](policy-reference.md))
+Transitus ships as an MSI and a portable zip for Windows, and as a `.deb`, an AppImage, a Flatpak and a portable tarball for Linux. Every release is published at <https://github.com/rwobig93/Transitus/releases>. Policy is independent of the install type: the same registry key or policy directory applies to all of them ([policy-reference.md](policy-reference.md)), except the Flatpak, which reads no policy
 
 ## Choose and verify a package
 
@@ -13,7 +13,7 @@ Transitus ships as an MSI and a portable zip for Windows, and as a `.deb`, an Ap
 | Windows, no installer | `transitus-<version>-windows-x86_64.zip` | portable |
 | Debian and Ubuntu | `transitus-<version>-linux-x86_64.deb` | deb |
 | Other Linux | `transitus-<version>-linux-x86_64.AppImage` or `.tar.gz` | AppImage, portable |
-| Other Linux, sandboxed | a self-built `transitus.flatpak` ([flatpak.md](flatpak.md)) | Flatpak |
+| Other Linux, sandboxed | `transitus-<version>-linux-x86_64.flatpak` | Flatpak |
 
 None of the Windows binaries is Authenticode-signed, see [smartscreen-and-signing.md](smartscreen-and-signing.md). Integrity comes from the release `SHA256SUMS` and the minisign signature on `release-manifest.json`. Verify both before you stage a package (the [release process](../dev/release-process.md) shows the commands)
 
@@ -114,11 +114,21 @@ chmod +x transitus-<version>-linux-x86_64.AppImage
 ./transitus-<version>-linux-x86_64.AppImage
 ```
 
-The tarball is extracted and run in place, with the same `portable` marker as the Windows zip. Both read policy from `/etc/transitus/policy.d/` like every other Linux install. An AppImage that updates itself replaces the `.AppImage` file and keeps the old one next to it as `<file>.previous`
+The tarball is extracted and run in place, with the same `portable` marker as the Windows zip. Both read policy from `/etc/transitus/policy.d/`, as the deb does. An AppImage that updates itself replaces the `.AppImage` file and keeps the old one next to it as `<file>.previous`
 
 An AppImage cannot declare dependencies and the tarball is not installed by a package manager, so neither pulls in a file-chooser provider. The host needs an XDG desktop portal for file choosers (for example `xdg-desktop-portal-gtk`) or `zenity`, otherwise the open and save dialogs do not appear
 
 Both also need the host's ALSA library (`libasound.so.2`, package `libasound2` or `libasound2t64`), which every desktop install has: Transitus links it for RDP audio output and does not start without it. AppImages never bundle it, so it matches the host's sound setup (PipeWire and PulseAudio play through its plugins)
+
+## Flatpak
+
+Install for all users of a computer
+
+```sh
+sudo flatpak install --system ./transitus-<version>-linux-x86_64.flatpak
+```
+
+The sandbox does not read `/etc/transitus/policy.d/`, so no policy applies: do not deploy the Flatpak where policy must hold. It never updates itself: install the next file the same way. The runtime, permissions and limits are in [Flatpak](flatpak.md)
 
 ## Built-in scripts
 
@@ -130,6 +140,7 @@ Every package carries a read-only `builtin-scripts` folder with the scripts the 
 | Windows zip, Linux tarball | next to the executable in the extracted folder |
 | Debian package | `/usr/lib/transitus/builtin-scripts` |
 | AppImage | `usr/lib/transitus/builtin-scripts` inside the image |
+| Flatpak | `/app/lib/transitus/builtin-scripts` inside the sandbox |
 
 The tests and fixtures of the scripts are not shipped. The folder is replaced with the application on every upgrade and the updater does not copy it anywhere. There is no policy for it: deleting the folder removes the built-in scripts from the panel and nothing else changes, and a per-machine install keeps it read-only for standard users
 

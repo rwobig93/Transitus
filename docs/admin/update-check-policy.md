@@ -104,7 +104,7 @@ transitus 0.90.0: check failed (network)
 | 2 | Usage error: an unknown or repeated argument |
 | 1 | Internal error: the data folder or the settings could not be read |
 
-These are not the exit codes of `transitus-cli`. In the text line the word in brackets for an available update is the install type: `msi_per_user`, `msi_per_machine`, `portable`, `appimage`, `deb` or `unknown`. The class after a failure is one of `network`, `proxy`, `rate_limited`, `server`, `invalid_release`, `untrusted` or `storage`
+These are not the exit codes of `transitus-cli`. In the text line the word in brackets for an available update is the install type: `msi_per_user`, `msi_per_machine`, `portable`, `appimage`, `deb`, `flatpak` or `unknown`. The class after a failure is one of `network`, `proxy`, `rate_limited`, `server`, `invalid_release`, `untrusted` or `storage`
 
 `--json` prints one JSON object on one line, with `latest_version` and `error_class` as `null` when they do not apply
 

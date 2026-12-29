@@ -240,7 +240,7 @@ default = "/srv/web"
 - Moving or renaming a script changes its identity, so its saved choices no longer apply to it
 ## Built-in scripts
 
-The installed package carries a read-only `builtin-scripts` folder of ready-made scripts. It sits next to the `transitus` program (Windows installer, portable zip, tarball) or in `../lib/transitus` beside it (deb, AppImage). Without that folder, for example in a build run from the source tree, there are no built-in scripts and nothing is shown or reported
+The installed package carries a read-only `builtin-scripts` folder of ready-made scripts. It sits next to the `transitus` program (Windows installer, portable zip, tarball) or in `../lib/transitus` beside it (deb, AppImage, Flatpak). Without that folder, for example in a build run from the source tree, there are no built-in scripts and nothing is shown or reported
 
 - The Scripts panel lists them in a **Built-in** group below your own scripts. **Run (Defaults)**, **Run (Prompt All)** and **Properties** work as for your scripts: the parameter form, the tab the run is bound to and the permissions shown in Properties are the same, and your choices in Properties apply to the built-in script under its `builtin:` identity
 - A button hook names one as `builtin:` followed by its path inside the folder, for example `builtin:linux/<script>.py`. The script picker of the button bar editor offers these names after your own. A name without the prefix never reaches into the built-in folder

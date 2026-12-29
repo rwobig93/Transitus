@@ -252,8 +252,9 @@ pub const UPDATE_STEPS_DEB: &[&str] = &[
     "Transitus closes once the install finishes, which ends open sessions",
 ];
 pub const UPDATE_STEPS_FLATPAK: &[&str] = &[
-    "Flatpak installs updates for this copy of Transitus, not Transitus itself",
-    "Run flatpak update, or use your software center",
+    "Transitus cannot update itself in a Flatpak",
+    "Installed from a downloaded file: get the new .flatpak file from the release page and install it the same way",
+    "Installed from a Flatpak repository: run flatpak update, or use your software center",
 ];
 pub const UPDATE_STEPS_UNKNOWN: &[&str] = &[
     "This copy of Transitus cannot update itself",

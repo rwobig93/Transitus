@@ -6,7 +6,7 @@ Run a Transitus script without opening the window, once from a terminal or on a 
 
 ## Quickstart
 
-Prerequisites: Transitus installed. `transitus-cli` sits next to the `transitus` program: `/usr/bin` for the deb, the install folder on Windows (per-user installs: `%LOCALAPPDATA%\Programs\Transitus`, per-machine: `C:\Program Files\Transitus`), the archive root for the portable zip and tarball
+Prerequisites: Transitus installed. `transitus-cli` sits next to the `transitus` program: `/usr/bin` for the deb, the install folder on Windows (per-user installs: `%LOCALAPPDATA%\Programs\Transitus`, per-machine: `C:\Program Files\Transitus`), the archive root for the portable zip and tarball. In the Flatpak, run `flatpak run --command=transitus-cli tech.wobig.Transitus`; it reads only the files its [sandbox](../admin/flatpak.md#what-the-sandbox-allows) can see
 
 1. Save this script as `hello.lua`
 

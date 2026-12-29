@@ -1745,15 +1745,17 @@ fn version_change(
         stopped.expect("the worker").recv_timeout(WAIT),
         Err(mpsc::RecvTimeoutError::Timeout)
     );
-    let changes: Vec<_> = events
-        .0
-        .try_iter()
-        .filter_map(|event| match event {
-            UpdateEvent::VersionChanged { from, to } => Some((from, to)),
-            _ => None,
-        })
-        .collect();
+    // Events arrive on their own thread, which disconnects only after delivering all of them.
     service.shutdown();
+    let mut changes = Vec::new();
+    loop {
+        match events.0.recv_timeout(WAIT) {
+            Ok(UpdateEvent::VersionChanged { from, to }) => changes.push((from, to)),
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("the update events never ended"),
+        }
+    }
     assert!(changes.len() <= 1, "{changes:?}");
     changes.into_iter().next()
 }

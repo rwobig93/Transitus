@@ -57,13 +57,19 @@
 //!
 //! # Locking while the vault is busy
 //!
-//! An unlock, a rotation and a password change hold the vault for seconds, and the UI thread
-//! never waits for that. Every lock therefore first asks through a
+//! An unlock and a rotation hold the vault for seconds, and a lock never waits for that. Every
+//! lock therefore first asks through a
 //! [`LockRequest`](transitus_vault::LockRequest), which makes the vault answer as locked to every
 //! reader at once, and then locks the vault if it is free. Otherwise the work locks it when it is
 //! done ([`HeldVault`]), or the next tick does. An unlock that a lock was asked for meanwhile
-//! fails, a vault created meanwhile is adopted locked, and a rotation or password change runs to
-//! its end first, since stopping half way needs a repair.
+//! fails, a vault created meanwhile is adopted locked, and a rotation runs to its end first,
+//! since stopping half way needs a repair.
+//!
+//! A password change holds the vault only to read the key slot and to write it, so the vault
+//! locks at once while the keys are derived. The change still finishes, on a copy of the data
+//! key that is wiped when the derivation ends. Until the slot is written the old password opens
+//! the vault again. What the change came to is a notice when the credential manager is closed by
+//! then ([`SessionLock::take_notice`]).
 //!
 //! # What locking clears
 //!
@@ -723,8 +729,8 @@ pub struct SessionLock {
     listed: RefCell<Vec<CredentialName>>,
     /// A listing came from `listed`; see [`SessionLock::take_unlisted`].
     unlisted: Cell<bool>,
-    /// What a password change or a rotation came to after the vault was locked; taken by
-    /// [`SessionLock::take_notice`].
+    /// What a password change or a rotation came to that the credential manager was not open for;
+    /// taken by [`SessionLock::take_notice`].
     notice: Option<String>,
     detector: ResumeDetector,
     /// A tick saw a resume that nobody asked about yet.
@@ -1052,7 +1058,10 @@ impl SessionLock {
             message.wipe();
             return Task::none();
         };
-        if self.state != VaultState::Unlocked {
+        // The window was closed while the change ran: nobody would learn that it ended.
+        let ended_unseen = matches!(message, vault_manager::Message::PasswordChanged(..))
+            && !self.manager.is_open();
+        if self.state != VaultState::Unlocked || ended_unseen {
             self.settle_lock();
             if let Some(notice) = self.manager.locked(message) {
                 self.notice = Some(notice);
@@ -1084,8 +1093,9 @@ impl SessionLock {
         }
     }
 
-    /// How a password change or a rotation ended that the vault was locked during, for the user.
-    /// Ask after every manager message.
+    /// How a password change or a rotation ended that the vault was locked during, or a password
+    /// change that the credential manager was closed during, for the user. Ask after every manager
+    /// message.
     pub fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
     }
@@ -1147,20 +1157,22 @@ impl SessionLock {
         )
     }
 
-    /// Runs a master password change on a blocking thread (the key derivation takes a while).
+    /// Runs a master password change on a blocking thread (the key derivation takes a while; the
+    /// vault is free meanwhile).
     fn change_password(
         &self,
         change: vault_manager::Change,
         vault: Arc<Mutex<Vault>>,
     ) -> Task<vault_manager::Message> {
         let keks = self.keks.clone();
+        let id = change.id();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || change.run(&vault, &keks))
                     .await
                     .unwrap_or(Err(vault_manager::KeyFailure::Interrupted))
             },
-            vault_manager::Message::PasswordChanged,
+            move |result| vault_manager::Message::PasswordChanged(id, result),
         )
     }
 

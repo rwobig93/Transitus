@@ -25,7 +25,20 @@ impl Dek {
     pub(crate) fn same_as(&self, other: &Dek) -> bool {
         self.key().ct_eq(other.key())
     }
+
+    /// A second copy in locked memory of its own, zeroized on its own drop. Not `Clone`, so
+    /// that no copy is made by accident.
+    pub(crate) fn copy(&self) -> Result<Self> {
+        KeyMaterial::fill_with(|copy| {
+            copy.copy_from_slice(self.key().as_bytes());
+            Ok(())
+        })
+        .map(|key| Self(Secret::new(key)))
+    }
 }
+
+/// `(current, pending)` DEK ids of a vault file or an unlocked vault.
+pub(crate) type KeyIds = (Option<Uuid>, Option<Uuid>);
 
 /// The DEKs of an unlocked vault: the current one and, while a rotation is unfinished, the
 /// one it moves to. Each carries its id from the vault file (`None` for a vault's original
@@ -58,8 +71,8 @@ impl DekRing {
         self.pending.as_ref().map(|(id, dek)| (*id, dek))
     }
 
-    /// `(current, pending)` ids, compared with the vault file's.
-    pub(crate) fn ids(&self) -> (Option<Uuid>, Option<Uuid>) {
+    /// Compared with the ids in the vault file.
+    pub(crate) fn ids(&self) -> KeyIds {
         (self.current_id, self.pending.as_ref().map(|(id, _)| *id))
     }
 

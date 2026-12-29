@@ -15,7 +15,8 @@
 //! - Header binding: the versioned header (algorithm, purpose, subject id, KDF parameters,
 //!   salt, nonce) is the AEAD associated data, so any header change fails decryption.
 //! - Memory: keys live in page-aligned, best-effort `mlock`/`VirtualLock`ed pages inside
-//!   [`transitus_core::logging::Secret`] and are zeroized on drop and on [`Vault::lock`].
+//!   [`transitus_core::logging::Secret`] and are zeroized on drop and on [`Vault::lock`]; a
+//!   running [`KekSwitch`] keeps a copy of the DEK until its keys are derived.
 //! - External sources ([`CredentialSource`]) unlock only while the vault is unlocked, and
 //!   every vault lock, including drop, locks them all.
 //! - Link entries ([`Vault::put_link`]) store where a secret lives, never the secret;
@@ -78,4 +79,4 @@ pub use source::{
     SourceHandle, SourceId, SourceKind, SourceRegistry, SourceState, SourceUnlock,
 };
 pub use transitus_core::storage::Loaded;
-pub use vault::{StoredScripts, VAULT_FILE, Vault};
+pub use vault::{DerivedKekSwitch, KekSwitch, StoredScripts, VAULT_FILE, Vault};

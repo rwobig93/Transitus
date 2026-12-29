@@ -1921,7 +1921,8 @@ fn a_lock_during_a_password_change_locks_when_the_change_ends() {
     lock.refresh_state();
     assert_locked(&lock);
 
-    let _ = lock.manager_update(vault_manager::Message::PasswordChanged(result));
+    let id = vault_manager::ChangeId::unique();
+    let _ = lock.manager_update(vault_manager::Message::PasswordChanged(id, result));
 
     assert_eq!(
         lock.take_notice().as_deref(),
@@ -1934,6 +1935,107 @@ fn a_lock_during_a_password_change_locks_when_the_change_ends() {
     );
     let mut vault = vault.lock_recover();
     vault.unlock(&new).expect("the new password opens it");
+}
+
+/// An in-memory keyring that notes on each read whether another thread could use the vault.
+struct VaultProbe {
+    entries: MemoryKeyring,
+    vault: Arc<Mutex<Vault>>,
+    free: Arc<Mutex<Vec<bool>>>,
+}
+
+impl KeyringStore for VaultProbe {
+    fn get(&self, service: &str, account: &str) -> VaultResult<Option<Secret<Vec<u8>>>> {
+        let free = self.vault.try_lock().is_ok();
+        self.free.lock_recover().push(free);
+        self.entries.get(service, account)
+    }
+
+    fn set(&self, service: &str, account: &str, secret: &[u8]) -> VaultResult<()> {
+        self.entries.set(service, account, secret)
+    }
+
+    fn delete(&self, service: &str, account: &str) -> VaultResult<()> {
+        self.entries.delete(service, account)
+    }
+}
+
+#[test]
+fn the_vault_is_free_while_a_password_change_derives_keys() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let keyring = MemoryKeyring::default();
+    let vault = keyring_vault(dir.path(), &keyring);
+    let vault_id = vault.id();
+    let vault = Arc::new(Mutex::new(vault));
+    let free = Arc::default();
+    let probe = VaultProbe {
+        entries: keyring,
+        vault: vault.clone(),
+        free: Arc::clone(&free),
+    };
+    let old = KeyringKek::with_store(Box::new(probe), vault_id);
+
+    let result = vault_manager::Change::switch(&vault, &old, &password_kek(PASSWORD));
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(*free.lock_recover(), [true]);
+}
+
+/// Opens the credential manager, types a change of the master password and saves it; the change
+/// the blocking task would run is returned instead.
+fn press_change_password(lock: &mut SessionLock, new: &str) -> vault_manager::Change {
+    assert!(matches!(lock.open_manager(), ManagerOpening::Manager(_)));
+    let vault = lock.vault().expect("vault");
+    for message in [
+        vault_manager::Message::ChangePassword,
+        vault_manager::Message::Current(PASSWORD.to_owned()),
+        vault_manager::Message::NewPassword(new.to_owned()),
+        vault_manager::Message::ConfirmPassword(new.to_owned()),
+    ] {
+        let _ = lock.manager_update(message);
+    }
+    let (_, request) = lock
+        .manager
+        .update(vault_manager::Message::Save, &vault, None);
+    match request {
+        Some(vault_manager::Request::ChangePassword(change)) => change,
+        other => panic!("no password change: {other:?}"),
+    }
+}
+
+#[test]
+fn a_password_change_that_ends_with_the_manager_closed_and_the_vault_open_is_a_notice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    password_vault(dir.path());
+    let mut lock = locked_at_start(dir.path());
+    lock.keks = Keks::for_tests(KeyringKek::new);
+    let _ = lock.update(Message::OpenUnlock);
+    assert_eq!(unlock_with(&mut lock, PASSWORD).0, Ok(()));
+    let vault = lock.vault().expect("vault");
+    let changed = Some(strings::VAULT_MANAGER_PASSWORD_CHANGED.to_owned());
+    let failed = Some(strings::vault_key_failed_locked(
+        &vault_manager::KeyFailure::WrongPassword,
+    ));
+
+    // The second one finds the password the first one set.
+    for (now, told) in [(PASSWORD, changed), ("another long password", failed)] {
+        let change = press_change_password(&mut lock, "another long password");
+        let id = change.id();
+        lock.lock();
+        assert_locked(&lock);
+        assert!(!lock.is_manager_open());
+        let unlocked = vault.lock_recover().unlock(&password_kek(now));
+        unlocked.expect("unlock again");
+        lock.refresh_state();
+        assert_eq!(lock.state(), VaultState::Unlocked);
+
+        let result = change.run(&vault, &lock.keks);
+        let _ = lock.manager_update(vault_manager::Message::PasswordChanged(id, result));
+
+        assert_eq!(lock.take_notice(), told);
+        assert_eq!(lock.state(), VaultState::Unlocked, "the vault stays open");
+        assert!(!lock.is_manager_open());
+    }
 }
 
 #[test]

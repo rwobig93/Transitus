@@ -11,7 +11,7 @@ use transitus_core::storage::{
 };
 use uuid::Uuid;
 
-use crate::dek::{self, Dek, DekRing, WrappedDek};
+use crate::dek::{self, Dek, DekRing, KeyIds, WrappedDek};
 use crate::entry::{
     CustomField, EntryCipher, EntryFields, EntryHost, EntryRecord, EntrySummary, EntryTags,
     LabelMatch, VaultEntry, XChaChaEntryCipher,
@@ -103,8 +103,8 @@ impl VaultFile {
         self.slots.iter_mut().find(|record| record.slot == slot)
     }
 
-    /// `(current, pending)` DEK ids, compared with [`DekRing::ids`].
-    fn key_ids(&self) -> (Option<Uuid>, Option<Uuid>) {
+    /// Compared with [`DekRing::ids`].
+    fn key_ids(&self) -> KeyIds {
         (
             self.dek_id,
             self.rotation.as_ref().map(|rotation| rotation.dek_id),
@@ -128,7 +128,8 @@ impl Versioned for VaultFile {
 /// - `script-secrets/<id>.toml` - one encrypted script secret per file (name, value and allowed
 ///   scripts), with `script-secrets/.backups/`; never listed with the entries (`script_secret.rs`).
 ///
-/// The plaintext DEK exists in memory only between [`Vault::unlock`] and [`Vault::lock`].
+/// The plaintext DEK exists in memory only between [`Vault::unlock`] and [`Vault::lock`], but
+/// for the copy a started [`KekSwitch`] keeps until its keys are derived.
 /// Entries are decrypted one at a time by [`Vault::get_entry`] when a connection needs
 /// them - never in bulk at unlock (the mRemoteNG CVE-2023-30367 failure mode).
 ///
@@ -176,6 +177,45 @@ pub enum StoredScripts {
     FromBackup(Vec<ScriptIdentity>),
     /// The entry was restricted and its list is gone.
     Missing,
+}
+
+/// A started change of a key slot's source ([`Vault::begin_kek_switch`]). Holds a copy of the
+/// DEK, in locked memory like the vault's own, that outlives a [`Vault::lock`] and is zeroized
+/// when this is dropped or [`KekSwitch::derive`] ends.
+pub struct KekSwitch<'k> {
+    old: &'k dyn KekProvider,
+    new: &'k dyn KekProvider,
+    key_ids: KeyIds,
+    wrapped: WrappedDek,
+    dek: Dek,
+}
+
+/// A change of a key slot's source with its new wrap made ([`KekSwitch::derive`]), for
+/// [`Vault::finish_kek_switch`]. Holds no key; dropping it leaves the vault as it was.
+pub struct DerivedKekSwitch<'k> {
+    old: &'k dyn KekProvider,
+    key_ids: KeyIds,
+    /// The wrap the slot held when the change started.
+    replaced: WrappedDek,
+    rewrapped: WrappedDek,
+}
+
+impl<'k> KekSwitch<'k> {
+    /// The slow step: re-wraps the DEK, which derives the key of a master password each time
+    /// one is used. Touches neither the vault nor its folder. Every copy of the DEK made for the
+    /// change is zeroized when this returns, whatever the outcome.
+    pub fn derive(self) -> Result<DerivedKekSwitch<'k>> {
+        let (rewrapped, unwrapped) = dek::rewrap_verified(self.old, self.new, &self.wrapped)?;
+        if !unwrapped.same_as(&self.dek) {
+            return Err(VaultError::RewrapMismatch);
+        }
+        Ok(DerivedKekSwitch {
+            old: self.old,
+            key_ids: self.key_ids,
+            replaced: self.wrapped,
+            rewrapped,
+        })
+    }
 }
 
 impl Vault {
@@ -1018,27 +1058,79 @@ impl Vault {
     /// such change turns unattended unlock off. Deleting that slot's keyring entry stays the
     /// caller's job: it lives in the keyring of the account that turned unattended unlock on,
     /// which is often not this one (`transitus-cli vault unattended disable --vault-id`).
+    ///
+    /// The vault folder's lock is not held while the keys are derived, so a change of the slot
+    /// or the DEK by another process meanwhile is [`VaultError::KeyChanged`], writing nothing.
+    /// A caller that shares the vault runs the three steps itself and lets go of the vault for
+    /// the slow one: [`Vault::begin_kek_switch`], [`KekSwitch::derive`],
+    /// [`Vault::finish_kek_switch`].
     pub fn switch_kek(&mut self, old: &dyn KekProvider, new: &dyn KekProvider) -> Result<()> {
+        let derived = self.begin_kek_switch(old, new)?.derive()?;
+        self.finish_kek_switch(derived).map(drop)
+    }
+
+    /// The first step of [`Vault::switch_kek`]: checks that the switch can start and takes what
+    /// it needs from the vault. Derives no key and writes nothing.
+    pub fn begin_kek_switch<'k>(
+        &self,
+        old: &'k dyn KekProvider,
+        new: &'k dyn KekProvider,
+    ) -> Result<KekSwitch<'k>> {
         let current = self.unlocked()?.current();
-        if old.slot() != new.slot() {
+        let slot = old.slot();
+        if slot != new.slot() {
             return Err(VaultError::SlotMismatch);
         }
         if old.keyring_locator().is_some() && old.keyring_locator() == new.keyring_locator() {
             return Err(VaultError::SameKekSource);
         }
+        let file = self.reload()?;
+        if file.rotation.is_some() {
+            return Err(VaultError::RotationPending);
+        }
+        self.check_keys(&file)?;
+        let record = file.slot(slot).ok_or(VaultError::SlotMissing(slot))?;
+        Ok(KekSwitch {
+            old,
+            new,
+            key_ids: file.key_ids(),
+            wrapped: record.dek.clone(),
+            dek: current.copy()?,
+        })
+    }
+
+    /// The last step of [`Vault::switch_kek`]: writes the new wrap and returns whether that
+    /// removed a [`Slot::Unattended`] slot. Needs no key, so it also finishes a switch the vault
+    /// was locked during.
+    ///
+    /// Writes nothing and retires nothing when a key rotation was started since
+    /// ([`VaultError::RotationPending`]), or when it finished or the slot was changed
+    /// ([`VaultError::KeyChanged`]): the wrap would put the slot back to an earlier key.
+    pub fn finish_kek_switch(&mut self, derived: DerivedKekSwitch<'_>) -> Result<bool> {
+        let DerivedKekSwitch {
+            old,
+            key_ids,
+            replaced,
+            rewrapped,
+        } = derived;
         let slot = old.slot();
-        let (rewrapped, dropped) = self.update_slots(|file| {
-            let record = file.slot_mut(slot).ok_or(VaultError::SlotMissing(slot))?;
-            let (rewrapped, unwrapped) = dek::rewrap_verified(old, new, &record.dek)?;
-            if !unwrapped.same_as(current) {
-                return Err(VaultError::RewrapMismatch);
+        let dropped = self.update_file(|file| {
+            if file.rotation.is_some() {
+                return Err(VaultError::RotationPending);
             }
+            if file.key_ids() != key_ids {
+                return Err(VaultError::KeyChanged);
+            }
+            let record = file
+                .slot_mut(slot)
+                .filter(|record| record.dek == replaced)
+                .ok_or(VaultError::KeyChanged)?;
             record.dek = rewrapped.clone();
             let before = file.slots.len();
             if slot == Slot::Interactive {
                 file.slots.retain(|record| record.slot != Slot::Unattended);
             }
-            Ok((rewrapped, file.slots.len() != before))
+            Ok(file.slots.len() != before)
         })?;
         tracing::info!(vault_id = %self.id, %slot, "vault key source switched");
         if dropped {
@@ -1049,7 +1141,7 @@ impl Vault {
             );
         }
         self.retire_if_persisted(old, slot, &rewrapped);
-        Ok(())
+        Ok(dropped)
     }
 
     /// Retires `old` only when the vault file on disk holds `persisted` in `slot`.

@@ -54,12 +54,14 @@
 //! interactive key slot opens with a master password (`Vault::slot_has_password`). Its form
 //! takes the current password, the new one and its confirmation, with the rules of the create
 //! dialog and the new one different from the current. Saving asks the owner (`Request`) to run
-//! `Vault::switch_kek` on a blocking thread, which re-wraps the data key without touching any
-//! entry; the answer comes back as [`Message::PasswordChanged`]. A wrong current password
-//! changes nothing and leaves the form as typed. The change also removes the unattended key
-//! slot, and the manager then deletes this account's keyring entry for it, even when the
-//! window was closed meanwhile. Closing the window while the change runs asks first; the change
-//! finishes either way.
+//! the [`Change`] on a blocking thread, which re-wraps the data key without touching any entry
+//! and leaves the vault free while the keys are derived; the answer comes back as
+//! [`Message::PasswordChanged`]. A wrong current password changes nothing and leaves the form as
+//! typed. The change also removes the unattended key slot, and the manager then deletes this
+//! account's keyring entry for it, even when the window was closed meanwhile. Closing the window
+//! while the change runs asks first; the change finishes either way. What it came to is then a
+//! notice of the main window or, in a window opened again since, a line that leaves the open
+//! form alone.
 //!
 //! # Data key rotation
 //!
@@ -129,7 +131,7 @@ use zeroize::Zeroizing;
 use self::allowed_scripts::{AllowedScripts, Browse, ScriptOffers};
 use self::key_file::{KeyFile, KeyFileError};
 use self::link_picker::LinkPicker;
-pub use self::master_password::{Change, Changed, KeyFailure};
+pub use self::master_password::{Change, ChangeId, Changed, KeyFailure};
 pub use self::references::{Sources, Uses};
 pub use self::rotate_key::Rotation;
 use self::script_secrets::ScriptSecrets;
@@ -320,7 +322,7 @@ pub enum Message {
     /// The confirmation field changed (a secret).
     ConfirmPassword(String),
     /// A master password change ended.
-    PasswordChanged(Result<Changed, KeyFailure>),
+    PasswordChanged(ChangeId, Result<Changed, KeyFailure>),
     /// Ask whether to rotate the data key, or to finish a rotation left unfinished.
     Rotate,
     /// The master password field of the rotation question changed (a secret).
@@ -354,7 +356,7 @@ impl fmt::Debug for Message {
             Self::SearchChanged(_) => "SearchChanged(<redacted>)",
             Self::SearchCleared => "SearchCleared",
             Self::FocusSearch => "FocusSearch",
-            Self::PasswordChanged(result) => return write!(f, "PasswordChanged({result:?})"),
+            Self::PasswordChanged(_, result) => return write!(f, "PasswordChanged({result:?})"),
             Self::Rotated(result) => return write!(f, "Rotated({result:?})"),
             Self::KnownTags(tags) => return write!(f, "KnownTags({})", tags.len()),
             Self::RotatePassword(_) => "RotatePassword(<redacted>)",
@@ -1258,8 +1260,8 @@ impl Open {
         vault: &Mutex<Vault>,
         sources: Option<&Sources>,
     ) -> Task<Message> {
-        if let Message::PasswordChanged(result) = message {
-            return self.password_changed(result, vault);
+        if let Message::PasswordChanged(id, result) = message {
+            return self.password_changed(id, result, vault);
         }
         if let Message::Rotated(result) = message {
             return self.rotated(result, vault);
@@ -1616,34 +1618,43 @@ impl Open {
         Task::batch([self.focus_list(), detect])
     }
 
-    /// Takes the answer of a master password change: back to the list on success, the form
-    /// again with the reason on failure. Any question about closing is over.
+    /// Takes the answer of the master password change `id`: back to the list on success, the
+    /// form again with the reason on failure. Any question about closing is over. A change that
+    /// the open form did not start, from before the window was closed and opened again, is only
+    /// told: what is open stays as it is.
     fn password_changed(
         &mut self,
+        id: ChangeId,
         result: Result<Changed, KeyFailure>,
         vault: &Mutex<Vault>,
     ) -> Task<Message> {
-        self.asking_discard = false;
-        self.closing = false;
+        let own = matches!(&self.view, View::ChangePassword(form) if form.is_running(id));
+        if own {
+            self.asking_discard = false;
+            self.closing = false;
+        }
         match result {
             Ok(changed) => {
                 self.refresh(&guard(vault));
-                let task = if matches!(self.view, View::ChangePassword(_)) {
-                    self.back_to_list()
+                let task = if own {
+                    let task = self.back_to_list();
+                    self.error = None;
+                    task
                 } else {
                     Task::none()
                 };
-                self.error = None;
                 self.notice = Some(changed.notice());
                 task
             }
             Err(failure) => {
                 self.error = Some(strings::vault_key_failed(&failure));
-                if let View::ChangePassword(form) = &mut self.view {
-                    form.failed();
-                    return focus(master_password::CURRENT_ID);
+                match &mut self.view {
+                    View::ChangePassword(form) if own => {
+                        form.failed();
+                        focus(master_password::CURRENT_ID)
+                    }
+                    _ => Task::none(),
                 }
-                Task::none()
             }
         }
     }
@@ -1892,10 +1903,11 @@ impl VaultManager {
                 Some(open) => return Self::forward(open, message, vault, sources),
                 None => {}
             },
-            Message::PasswordChanged(result) => {
+            Message::PasswordChanged(id, result) => {
                 self.retire_dropped(&result);
                 if let Some(open) = self.open.as_mut() {
-                    return Self::forward(open, Message::PasswordChanged(result), vault, sources);
+                    let message = Message::PasswordChanged(id, result);
+                    return Self::forward(open, message, vault, sources);
                 }
             }
             message => match self.open.as_mut() {
@@ -1915,13 +1927,14 @@ impl VaultManager {
         }
     }
 
-    /// Takes a message that arrives after the vault locked and closes the dialog. A password
-    /// change or a rotation that ran meanwhile still ended: what it came to is returned, for a
-    /// notice. Any other message is wiped; it can carry typed text or a paste.
+    /// Takes a message that no open dialog can take, because the vault locked or, for the end of
+    /// a password change, the window was closed; closes the dialog. A password change or a
+    /// rotation that ran meanwhile still ended: what it came to is returned, for a notice. Any
+    /// other message is wiped; it can carry typed text or a paste.
     pub fn locked(&mut self, message: Message) -> Option<String> {
         self.discard();
         match message {
-            Message::PasswordChanged(result) => {
+            Message::PasswordChanged(_, result) => {
                 self.retire_dropped(&result);
                 Some(match result {
                     Ok(changed) => changed.notice().to_owned(),

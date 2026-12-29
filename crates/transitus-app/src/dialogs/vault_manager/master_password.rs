@@ -5,11 +5,12 @@
 //!
 //! The new password follows the rules of the create dialog (`PasswordProblem`) and must differ
 //! from the current one. The key derivation takes seconds, so the work is a [`Change`] the
-//! dialog hands to its owner as a request: it runs on a blocking thread, builds both
-//! key-encryption keys before it takes the vault lock and holds the lock only for the one
-//! `switch_kek` call. A failed change writes nothing. A change of the interactive key also
-//! removes the unattended key slot, which [`Changed`] reports so the manager can delete this
-//! account's keyring entry for it.
+//! dialog hands to its owner as a request: it runs on a blocking thread and holds the vault
+//! only to read the key slot and to write it, not while the keys are derived, so everything else
+//! that uses the vault goes on. The window can be closed and opened again meanwhile, so each
+//! change has a [`ChangeId`] that tells the form that started it from a later one. A failed
+//! change writes nothing. A change of the interactive key also removes the unattended key slot,
+//! which [`Changed`] reports so the manager can delete this account's keyring entry for it.
 //!
 //! The typed passwords live in [`SecretField`]s that are wiped when the form closes, after a
 //! successful change and when the vault locks; a failed change keeps them as typed.
@@ -69,11 +70,21 @@ impl KeyFailure {
     }
 }
 
+/// Tells one password change from another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChangeId(Uuid);
+
+impl ChangeId {
+    pub(crate) fn unique() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
 /// What a finished master password change did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Changed {
     pub vault_id: Uuid,
-    /// The unattended key slot existed before and is gone now.
+    /// The change removed the unattended key slot.
     pub unattended_dropped: bool,
 }
 
@@ -90,6 +101,7 @@ impl Changed {
 
 /// A password change to run off the UI thread.
 pub struct Change {
+    id: ChangeId,
     current: Secret<String>,
     new: Secret<String>,
 }
@@ -101,8 +113,11 @@ impl fmt::Debug for Change {
 }
 
 impl Change {
-    /// Re-wraps the data key under the new password. The key derivation of both passwords
-    /// runs inside the one `switch_kek` call, under the vault lock.
+    pub fn id(&self) -> ChangeId {
+        self.id
+    }
+
+    /// Re-wraps the data key under the new password.
     pub fn run(self, vault: &Mutex<Vault>, keks: &Keks) -> Result<Changed, KeyFailure> {
         let old = keks
             .password(self.current)
@@ -113,28 +128,27 @@ impl Change {
         Self::switch(vault, &old, &new)
     }
 
-    /// The change itself; holds the vault until it is done.
+    /// The change itself. The vault is free while the keys are derived; a lock meanwhile does
+    /// not stop the change, which needs no unlocked vault to finish.
     pub(crate) fn switch(
         vault: &Mutex<Vault>,
         old: &dyn KekProvider,
         new: &dyn KekProvider,
     ) -> Result<Changed, KeyFailure> {
+        // A statement of its own, so the vault is let go before the derivation.
+        let switch = HeldVault::of(vault)
+            .begin_kek_switch(old, new)
+            .map_err(|err| KeyFailure::of(&err))?;
+        let derived = switch.derive().map_err(|err| KeyFailure::of(&err))?;
         let mut vault = HeldVault::of(vault);
-        let had_unattended = Self::has_unattended(&vault);
-        vault
-            .switch_kek(old, new)
+        let unattended_dropped = vault
+            .finish_kek_switch(derived)
             .map_err(|err| KeyFailure::of(&err))?;
         tracing::info!(vault_id = %vault.id(), "master password changed in the credential manager");
         Ok(Changed {
             vault_id: vault.id(),
-            unattended_dropped: had_unattended && !Self::has_unattended(&vault),
+            unattended_dropped,
         })
-    }
-
-    fn has_unattended(vault: &Vault) -> bool {
-        vault
-            .slots()
-            .is_ok_and(|slots| slots.contains(&Slot::Unattended))
     }
 }
 
@@ -153,12 +167,18 @@ pub struct Form {
     new: SecretField,
     confirm: SecretField,
     reveal: Reveal,
-    busy: bool,
+    /// The change this form asked for, while it runs.
+    running: Option<ChangeId>,
 }
 
 impl Form {
     pub fn is_busy(&self) -> bool {
-        self.busy
+        self.running.is_some()
+    }
+
+    /// Whether this form waits for the change `id`.
+    pub fn is_running(&self, id: ChangeId) -> bool {
+        self.running == Some(id)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -167,11 +187,11 @@ impl Form {
 
     /// A failed change: the form takes input again, as typed.
     pub fn failed(&mut self) {
-        self.busy = false;
+        self.running = None;
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        if self.busy {
+        if self.is_busy() {
             message.wipe();
             return Task::none();
         }
@@ -199,7 +219,7 @@ impl Form {
     }
 
     pub fn can_save(&self) -> bool {
-        !self.busy && self.problem().is_none()
+        !self.is_busy() && self.problem().is_none()
     }
 
     /// The change the form asks for, once it is acceptable; the form is busy until
@@ -208,9 +228,11 @@ impl Form {
         if !self.can_save() {
             return None;
         }
-        self.busy = true;
+        let id = ChangeId::unique();
+        self.running = Some(id);
         self.reveal.hide();
         Some(Change {
+            id,
             current: self.current.to_secret(),
             new: self.new.to_secret(),
         })
@@ -232,7 +254,7 @@ impl Form {
     }
 
     pub fn view(&self) -> iced::widget::Column<'_, Message> {
-        let ready = !self.busy;
+        let ready = !self.is_busy();
         let save = self.can_save().then_some(Message::Save);
         let mut content = column![
             text(strings::VAULT_MANAGER_CHANGE_PASSWORD_NOTE),
@@ -264,7 +286,7 @@ impl Form {
             text(strings::VAULT_SETUP_NO_RECOVERY).size(style::TEXT_SM),
         ]
         .spacing(10);
-        if self.busy {
+        if self.is_busy() {
             content = content.push(text(strings::VAULT_MANAGER_PASSWORD_CHANGING));
         }
         content.push(Self::buttons(ready, save))

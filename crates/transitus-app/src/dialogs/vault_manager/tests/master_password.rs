@@ -66,8 +66,9 @@ fn ask_change(
 
 /// Runs the change as the owner does and gives the answer back to the manager.
 fn finish(manager: &mut VaultManager, vault: &Mutex<Vault>, change: Change) {
+    let id = change.id();
     let result = change.run(vault, &keks());
-    send(manager, vault, Message::PasswordChanged(result));
+    send(manager, vault, Message::PasswordChanged(id, result));
 }
 
 fn has_change_button(manager: &VaultManager) -> bool {
@@ -269,6 +270,47 @@ fn closing_while_the_change_runs_asks_and_the_answer_is_still_taken() {
         "the dropped slot's key is still retired"
     );
     assert!(opens_with(&dir, NEW));
+}
+
+#[test]
+fn the_end_of_an_earlier_change_leaves_a_second_form_as_it_is() {
+    let (dir, vault) = vault();
+    let mut manager = opened(&vault);
+    let failing = ask_change(&mut manager, &vault, ["not the password", NEW, NEW]).expect("asked");
+    let close = || vec![Message::Close, Message::Discard];
+    send_all(&mut manager, &vault, close());
+    let _ = manager.open(&vault);
+    let changing = ask_change(&mut manager, &vault, [OLD, NEW, NEW]).expect("asked");
+    send_all(&mut manager, &vault, close());
+    let _ = manager.open(&vault);
+    let last = ask_change(&mut manager, &vault, [NEW, OLD, OLD]).expect("asked");
+    send(&mut manager, &vault, Message::Close);
+    let untouched = |manager: &VaultManager| {
+        in_form(manager).is_busy()
+            && in_form(manager).is_dirty()
+            && open(manager).asking_discard
+            && open(manager).closing
+    };
+    assert!(untouched(&manager), "the third form waits for its change");
+
+    finish(&mut manager, &vault, failing);
+    assert!(untouched(&manager));
+    assert_eq!(
+        open(&manager).error.as_deref(),
+        Some("The current password is not right")
+    );
+
+    finish(&mut manager, &vault, changing);
+    assert!(untouched(&manager));
+    assert_eq!(
+        open(&manager).notice,
+        Some(strings::VAULT_MANAGER_PASSWORD_CHANGED)
+    );
+
+    finish(&mut manager, &vault, last);
+    assert!(matches!(open(&manager).view, View::List));
+    assert!(!open(&manager).asking_discard);
+    assert!(opens_with(&dir, OLD), "the last change set it back");
 }
 
 #[test]

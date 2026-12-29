@@ -20,6 +20,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use semver::Version;
+use transitus_core::storage::sync_dir;
 
 use super::{InstallError, InstallPlatform, SwapRecord, remove_file_if_present};
 use crate::verify::VerifiedAsset;
@@ -111,9 +112,15 @@ impl PortableApplier<'_> {
                 .map_err(|err| InstallError::io("could not create the rollback directory", &err))?;
             let names = staged_names(&staging, &exe_name)
                 .map_err(|err| InstallError::io("could not read staging", &err))?;
-            let swapped = SwapRecord::begin(install_dir, running, new, &names)
+            // The record only helps if the folder it is in survives a power loss too.
+            let swapped = sync_dir(install_dir)
+                .and_then(|()| SwapRecord::begin(install_dir, running, new, &names))
                 .map_err(|err| InstallError::ApplyFailed(err.to_string()))
                 .and_then(|()| self.swap_in(install_dir, &staging, &rollback, &names));
+            if swapped.is_ok() {
+                // Before the record goes: it is what would undo a half-written swap.
+                self.flush_swap(install_dir, &rollback);
+            }
             if !matches!(swapped, Err(InstallError::RollbackIncomplete { .. }))
                 && let Err(err) = SwapRecord::finish(&work)
             {
@@ -156,7 +163,21 @@ impl PortableApplier<'_> {
                 )));
             }
         }
-        Ok(())
+        // Nothing has moved yet, so a failure leaves the install as it was.
+        self.platform
+            .flush_tree(staging)
+            .map_err(|err| InstallError::io("could not write the update to disk", &err))
+    }
+
+    /// Flushes a finished swap. The files are in place by now, so a failure is only logged.
+    fn flush_swap(&self, install_dir: &Path, rollback: &Path) {
+        let flushed = self
+            .platform
+            .flush_swapped(install_dir, self.executable)
+            .and_then(|()| sync_dir(rollback));
+        if let Err(err) = flushed {
+            tracing::warn!(error = %err, "could not flush the installed update to disk");
+        }
     }
 
     fn swap_in(

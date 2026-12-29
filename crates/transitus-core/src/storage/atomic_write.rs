@@ -64,13 +64,8 @@ impl AtomicWriter {
                 source: err.error,
             })?;
 
-        // Best-effort: on unix, fsync-ing the directory entry after rename
-        // guards against losing the rename itself on a power loss (the file
-        // content fsync above only guards the file's own data). No portable
-        // equivalent exists on Windows, where `File::sync_all` already maps
-        // to `FlushFileBuffers` for the file fsync above.
-        #[cfg(unix)]
-        let _ = sync_parent_dir(dir);
+        // Best-effort: the file sync above only guards the file's own data, not the rename.
+        let _ = sync_dir(dir);
 
         Ok(())
     }
@@ -98,9 +93,13 @@ fn temp_prefix(target: &Path) -> String {
     format!(".{stem}{TEMP_MARKER}")
 }
 
-#[cfg(unix)]
-fn sync_parent_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+/// Flushes the entries of `dir` (files created, renamed or removed in it) to disk, so that they
+/// survive a power loss. Does nothing on Windows, which has no portable call for it.
+#[cfg_attr(not(unix), allow(unused_variables))]
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]

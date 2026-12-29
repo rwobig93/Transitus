@@ -25,6 +25,7 @@
 
 mod apply_guard;
 mod deb;
+mod durable;
 mod msi;
 mod preflight;
 mod swap_recovery;
@@ -58,6 +59,7 @@ pub(crate) use zip_appimage::{extract_tar_gz, extract_zip, safe_relative_path};
 
 pub(crate) use apply_guard::ApplyGuard;
 pub use deb::DEB_EXECUTABLE;
+use durable::Durability;
 pub(crate) use msi::HeldFile;
 pub use msi::{
     HELPER_HOLDS_FILE, HELPER_TAKEOVER_WAIT, INSTALL_DIR_NAME, MSI_PENDING_FILE, MsiExitStatus,
@@ -160,6 +162,14 @@ pub trait InstallPlatform: Send + Sync {
     /// if this created it); an error means updates cannot be written there.
     fn probe_writable(&self, dir: &Path) -> io::Result<()> {
         preflight::probe_writable(dir)
+    }
+    /// Flushes every file of an extracted update below `root` to disk.
+    fn flush_tree(&self, root: &Path) -> io::Result<()> {
+        Durability::flush_tree(root)
+    }
+    /// Flushes a finished swap in `install_dir` with its new `executable` to disk.
+    fn flush_swapped(&self, install_dir: &Path, executable: &Path) -> io::Result<()> {
+        Durability::flush_swapped(install_dir, executable)
     }
 }
 

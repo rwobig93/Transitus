@@ -211,6 +211,13 @@ struct FakePlatform {
     free_space: Option<u64>,
     /// Every writability probe fails; `false` runs the real probe.
     unwritable: bool,
+    /// Flushing the extracted files or the finished swap fails; `false` really flushes.
+    flush_tree_fails: bool,
+    flush_swapped_fails: bool,
+    /// The installed `LICENSE` at each flush of extracted files.
+    license_at_flush: Mutex<Vec<Vec<u8>>>,
+    /// The executable's content and whether the swap record exists, at each flush of a swap.
+    swap_at_flush: Mutex<Vec<(Vec<u8>, bool)>>,
 }
 
 impl InstallPlatform for FakePlatform {
@@ -282,6 +289,27 @@ impl InstallPlatform for FakePlatform {
             ));
         }
         preflight::probe_writable(dir)
+    }
+
+    fn flush_tree(&self, root: &Path) -> io::Result<()> {
+        let license = self.exe.with_file_name("LICENSE");
+        self.license_at_flush
+            .lock()
+            .expect("lock")
+            .push(fs::read(license)?);
+        if self.flush_tree_fails {
+            return Err(io::Error::other("simulated flush failure"));
+        }
+        Durability::flush_tree(root)
+    }
+
+    fn flush_swapped(&self, install_dir: &Path, executable: &Path) -> io::Result<()> {
+        let seen = (fs::read(executable)?, swap_record(install_dir).exists());
+        self.swap_at_flush.lock().expect("lock").push(seen);
+        if self.flush_swapped_fails {
+            return Err(io::Error::other("simulated flush failure"));
+        }
+        Durability::flush_swapped(install_dir, executable)
     }
 }
 
@@ -842,6 +870,97 @@ fn a_package_without_the_app_or_touching_user_data_is_refused_untouched() {
     }
 }
 
+#[test]
+fn the_extracted_files_are_flushed_before_a_live_file_changes() {
+    let fixture = portable_fixture();
+    let shared = Shared::portable(&fixture);
+
+    shared.install().expect("installed");
+
+    let seen = shared.platform.license_at_flush.lock().unwrap();
+    assert_eq!(*seen, [b"old license".to_vec()]);
+}
+
+#[test]
+fn a_failed_flush_of_the_extracted_files_leaves_the_install_untouched() {
+    let fixture = portable_fixture();
+    let before = snapshot(&fixture.app);
+    let mut shared = Shared::portable(&fixture);
+    shared.platform = Arc::new(FakePlatform {
+        flush_tree_fails: true,
+        ..platform_for(&fixture.exe)
+    });
+
+    let result = shared.install();
+
+    assert!(matches!(result, Err(InstallError::Io { .. })), "{result:?}");
+    assert_eq!(snapshot(&fixture.app), with_lock_file(before));
+}
+
+#[test]
+fn the_finished_swap_is_flushed_while_its_record_still_exists() {
+    let fixture = portable_fixture();
+    let shared = Shared::portable(&fixture);
+
+    shared.install().expect("installed");
+
+    let seen = shared.platform.swap_at_flush.lock().unwrap();
+    assert_eq!(*seen, [(b"new gui".to_vec(), true)]);
+    assert!(!swap_record(&fixture.app).exists());
+}
+
+#[test]
+fn a_failed_flush_of_the_finished_swap_does_not_fail_the_update() {
+    let fixture = portable_fixture();
+    let mut shared = Shared::portable(&fixture);
+    shared.platform = Arc::new(FakePlatform {
+        flush_swapped_fails: true,
+        ..platform_for(&fixture.exe)
+    });
+
+    shared.install().expect("the files are in place");
+
+    assert_eq!(fs::read(&fixture.exe).unwrap(), b"new gui");
+    assert!(!swap_record(&fixture.app).exists());
+}
+
+/// A tree with folders in folders and more files than there are flush workers.
+fn file_tree(root: &Path) -> PathBuf {
+    let deep = root.join("a/b");
+    fs::create_dir_all(&deep).unwrap();
+    for index in 0..20 {
+        fs::write(root.join(format!("top-{index}")), b"x").unwrap();
+        fs::write(deep.join(format!("deep-{index}")), b"x").unwrap();
+    }
+    deep.join("deep-19")
+}
+
+#[test]
+fn flushing_a_tree_succeeds_and_a_missing_one_is_an_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    file_tree(temp.path());
+
+    Durability::flush_tree(temp.path()).expect("flushed");
+    assert!(Durability::flush_tree(&temp.path().join("missing")).is_err());
+}
+
+/// A read-only file cannot be opened for the flush, which shows that nested files are reached.
+#[cfg(windows)]
+#[test]
+fn a_nested_file_that_cannot_be_flushed_is_an_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let file = file_tree(temp.path());
+    let writable = fs::metadata(&file).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only).unwrap();
+
+    let result = Durability::flush_tree(temp.path());
+
+    fs::set_permissions(&file, writable).unwrap();
+    assert!(result.is_err(), "{result:?}");
+}
+
 /// A release server offering one package, and installers of it that share one install the way
 /// several open copies of the running version do.
 struct Shared {
@@ -1282,6 +1401,27 @@ fn a_record_for_another_version_is_dropped_without_moving_anything() {
 
     before.remove(&Path::new(UPDATE_DIR_NAME).join("applying.json"));
     assert_eq!(snapshot(&fixture.app), before);
+}
+
+#[test]
+fn a_recovery_without_a_rollback_folder_still_finishes() {
+    let fixture = portable_fixture();
+    interrupt_swap(&fixture.app, 0);
+    fs::remove_dir_all(
+        fixture
+            .app
+            .join(UPDATE_DIR_NAME)
+            .join(format!("rollback-{RUNNING}")),
+    )
+    .unwrap();
+
+    SwapRecovery::run(&fixture.app, &v(RUNNING)).expect("recovered");
+
+    assert!(!swap_record(&fixture.app).exists());
+    assert_eq!(
+        fs::read(fixture.app.join("LICENSE")).unwrap(),
+        b"old license"
+    );
 }
 
 #[test]

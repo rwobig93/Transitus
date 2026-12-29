@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use transitus_core::storage::AtomicWriter;
+use transitus_core::storage::{AtomicWriter, sync_dir};
 
 use super::apply_guard::read_bounded;
 use super::remove_file_if_present;
@@ -169,6 +169,12 @@ impl SwapRecovery {
         if failures.is_empty() {
             // The copy may be cut off, and the executable it was made from still runs.
             let done = remove_file_if_present(&rollback.join(executable_name()))
+                // The renames are on disk before the record that would redo them is gone.
+                .and_then(|()| sync_dir(install_dir))
+                .and_then(|()| match sync_dir(&rollback) {
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                    synced => synced,
+                })
                 .and_then(|()| SwapRecord::finish(&work));
             failures.extend(done.err().map(|err| err.to_string()));
         }

@@ -19,7 +19,7 @@ mod watch;
 #[cfg(windows)]
 pub mod windows_acl;
 
-pub use atomic_write::{AtomicWriteError, AtomicWriter};
+pub use atomic_write::{AtomicWriteError, AtomicWriter, sync_dir};
 pub use backup::BackupRotator;
 pub use lock::{FileLock, LockError};
 pub use migration::{MigrationError, Migrator};

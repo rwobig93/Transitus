@@ -35,6 +35,7 @@ use transitus_vault::{
 use uuid::Uuid;
 
 use crate::database::OpenDatabase;
+pub use crate::database::PARSER_THREAD;
 use crate::file::{FileRole, Stamp};
 pub use crate::file::{MAX_DATABASE_BYTES, MAX_KEY_FILE_BYTES};
 

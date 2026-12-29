@@ -13,6 +13,9 @@ use zeroize::{Zeroize, Zeroizing};
 /// keeps a parser panic from unwinding into the caller.
 const PARSE_STACK_BYTES: usize = 8 * 1024 * 1024;
 
+/// Name of the thread the keepass parser runs on; a panic there is contained.
+pub const PARSER_THREAD: &str = "keepass-parse";
+
 const UNSUPPORTED: &str = "the file is not a KeePass database this version can open";
 const DAMAGED: &str = "the KeePass database is damaged or could not be decrypted";
 const FAILED: &str = "the KeePass database could not be opened";
@@ -33,7 +36,7 @@ impl OpenDatabase {
             return Err(SourceError::Unavailable(TOO_COSTLY.to_owned()));
         }
         let worker = thread::Builder::new()
-            .name("keepass-parse".to_owned())
+            .name(PARSER_THREAD.to_owned())
             .stack_size(PARSE_STACK_BYTES)
             .spawn(move || Database::parse(&data, key).map(Self).map_err(open_error))
             .map_err(|_| SourceError::Unavailable(FAILED.to_owned()))?;

@@ -13,14 +13,11 @@ use std::sync::Once;
 use keepass::DatabaseKey;
 use zeroize::Zeroizing;
 
-use crate::database::OpenDatabase;
+use crate::database::{OpenDatabase, PARSER_THREAD};
 use crate::header::KdfLimits;
 
 /// The password the seed databases of the target are written with.
 pub const PASSWORD: &str = "fuzz";
-
-/// Name of the thread [`OpenDatabase::parse`] runs the keepass parser on.
-const PARSER_THREAD: &str = "keepass-parse";
 
 static QUIET_PARSER_PANICS: Once = Once::new();
 

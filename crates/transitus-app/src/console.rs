@@ -121,19 +121,32 @@ impl PanicReport {
         std::panic::set_hook(Box::new(move |info| {
             previous(info);
             let file = info.location().map(std::panic::Location::file);
-            Self::record(&info.to_string(), file, &PENDING_PANIC, &GPU_LOSS_SEEN);
+            Self::record(
+                &info.to_string(),
+                file,
+                std::thread::current().name(),
+                &PENDING_PANIC,
+                &GPU_LOSS_SEEN,
+            );
         }));
     }
 
     /// Logs the panic and keeps its text for [`PanicReport::show_pending`]. A lost graphics
     /// device is only noted, as is a panic inside the RD Gateway library, which fails that
-    /// connection and nothing else.
+    /// connection and nothing else. A panic of the KeePass parser is contained on its own
+    /// thread, so it is noted without its text, which can derive from the file's content.
     fn record(
         text: &str,
         file: Option<&str>,
+        #[cfg_attr(not(feature = "keepass"), allow(unused_variables))] thread: Option<&str>,
         pending: &Mutex<Option<String>>,
         gpu_loss: &AtomicBool,
     ) {
+        #[cfg(feature = "keepass")]
+        if thread == Some(transitus_vault_keepass::PARSER_THREAD) {
+            tracing::warn!(target: "transitus::vault", "KeePass parser panic contained");
+            return;
+        }
         if PanicKind::of(text) == PanicKind::GpuDeviceLost {
             tracing::error!(target: "transitus::graphics", "graphics device lost during drawing: {text}");
             gpu_loss.store(true, Ordering::Relaxed);
@@ -425,6 +438,7 @@ mod tests {
         PanicReport::record(
             &format!("hook-gpu-probe {LOST_PRESENT}"),
             Some("wgpu/src/lib.rs"),
+            None,
             &pending,
             &seen,
         );
@@ -453,8 +467,8 @@ mod tests {
         }
         let (pending, seen) = (Mutex::new(None), AtomicBool::new(false));
 
-        PanicReport::record("first panic", Some("src/main.rs"), &pending, &seen);
-        PanicReport::record("second panic", Some("src/main.rs"), &pending, &seen);
+        PanicReport::record("first panic", Some("src/main.rs"), None, &pending, &seen);
+        PanicReport::record("second panic", Some("src/main.rs"), None, &pending, &seen);
         assert_eq!(SHOWN_BOXES.load(Ordering::Relaxed), 0, "nothing shown yet");
         assert!(!seen.load(Ordering::Relaxed));
 
@@ -472,12 +486,14 @@ mod tests {
         PanicReport::record(
             "gateway-panic-probe assertion failed",
             Some("C:\\cargo\\registry\\src\\ironrdp-mstsgu-0.1.0\\src\\client.rs"),
+            None,
             &pending,
             &seen,
         );
         PanicReport::record(
             "gateway-panic-probe unix",
             Some("/home/u/.cargo/registry/src/ironrdp-mstsgu-0.1.0/src/client.rs"),
+            None,
             &pending,
             &seen,
         );
@@ -492,6 +508,29 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[cfg(feature = "keepass")]
+    #[test]
+    fn only_a_panic_on_the_keepass_parser_thread_is_logged_without_a_notice() {
+        let capture = crate::session_lock::tests::Capture::global();
+        let (pending, seen) = (Mutex::new(None), AtomicBool::new(false));
+        let record = |thread| {
+            PanicReport::record(
+                "parser-panic-probe range end index 8 out of range",
+                Some("byteorder-1.5.0/src/lib.rs"),
+                Some(thread),
+                &pending,
+                &seen,
+            );
+        };
+
+        record(transitus_vault_keepass::PARSER_THREAD);
+        assert!(pending.lock().expect("lock").is_none());
+        assert!(!capture.logged().contains("parser-panic-probe"));
+
+        record("main");
+        assert!(pending.lock().expect("lock").is_some());
     }
 
     #[test]

@@ -169,9 +169,11 @@ fn build_proxy(config: &ProxyConfig, auth: Option<&ProxyAuth>) -> Result<Proxy, 
         (ProxyKind::Socks, SocksVersion::V4a) => ProxyProtocol::Socks4A,
     };
     let builder = || {
+        // Every request to the update server goes through a CONNECT tunnel, plain HTTP included.
         Proxy::builder(protocol)
             .host(&config.host)
             .port(config.port)
+            .force_tunnel(true)
     };
     let plain = builder()
         .build()
@@ -368,6 +370,15 @@ mod tests {
             username: username.map(str::to_owned),
             socks_version: version,
         }
+    }
+
+    #[test]
+    fn an_http_proxy_tunnels_every_request_with_and_without_credentials() {
+        let mut config = socks_config(SocksVersion::V5, None);
+        config.kind = ProxyKind::Http;
+        let anonymous = build_proxy(&config, None).expect("valid");
+        assert!(anonymous.force_tunnel());
+        assert!(with_credentials(ProxyKind::Http, "user", "pw").force_tunnel());
     }
 
     #[test]

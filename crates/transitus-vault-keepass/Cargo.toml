@@ -19,7 +19,7 @@ fuzzing = []
 [dependencies]
 # Read-only KDBX parsing. `save_kdbx4`, `challenge_response`, `totp` and `utilities` stay off:
 # this source never writes a database, and the optional features pull USB, TOTP and CLI crates.
-keepass = { version = "0.17.0", default-features = false }
+keepass = { version = "0.18.14", default-features = false }
 tracing = "0.1.44"
 transitus-core = { path = "../transitus-core" }
 transitus-vault = { path = "../transitus-vault" }
@@ -28,5 +28,5 @@ zeroize = "1.9.0"
 
 [dev-dependencies]
 # Writing KDBX4 test databases only.
-keepass = { version = "0.17.0", default-features = false, features = ["save_kdbx4"] }
+keepass = { version = "0.18.14", default-features = false, features = ["save_kdbx4"] }
 tempfile = "3.27.0"

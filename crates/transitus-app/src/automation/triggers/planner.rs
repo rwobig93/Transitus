@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Timelike};
 use transitus_core::model::{
-    FolderId, ProtocolProfileId, RunScope, ScriptIdentity, ScriptTriggers, SessionId, TriggerKind,
-    TriggerKindId, TriggerSpec,
+    CronSchedule, FolderId, ProtocolProfileId, RunScope, ScriptIdentity, ScriptTriggers, SessionId,
+    TriggerKind, TriggerKindId, TriggerSpec,
 };
 
 use super::jitter::{Jitter, SeededJitter};
@@ -183,6 +183,16 @@ impl TriggerPlanner {
             .filter(|(identity, _)| !identity.is_file())
             .map(|(identity, triggers)| {
                 let specs: Vec<_> = triggers.enabled().cloned().collect();
+                for spec in specs.iter().filter(|spec| spec.kind == TriggerKind::Cron) {
+                    if let Err(err) = CronSchedule::parse(&spec.cron) {
+                        tracing::warn!(
+                            script = %identity,
+                            error = %err,
+                            "the cron expression cannot be read: the trigger never runs until it \
+                             is corrected in the script's schedule"
+                        );
+                    }
+                }
                 (identity.clone(), specs)
             })
             .filter(|(_, specs)| !specs.is_empty())
@@ -567,6 +577,26 @@ mod trigger_planner {
         );
         lab.clock.set(2026, 11, 6, 9, 0);
         assert_eq!(lab.plan(TriggerEvent::Tick).len(), 1, "Friday");
+    }
+
+    #[test]
+    fn a_stored_cron_expression_that_cannot_be_read_is_never_due_and_leaves_the_others_running() {
+        let every = TriggerKind::Every { minutes: 1 };
+        let cron = TriggerSpec {
+            cron: "0 0 5, * *".to_owned(),
+            ..spec(TriggerKind::Cron)
+        };
+        let mut lab = Lab::new(vec![cron, spec(every)]);
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+
+        lab.clock.set(2026, 12, 5, 0, 1);
+        lab.advance(MINUTE);
+        let causes: Vec<_> = lab
+            .plan(TriggerEvent::Tick)
+            .iter()
+            .map(|run| run.cause)
+            .collect();
+        assert_eq!(causes, [every]);
     }
 
     #[test]

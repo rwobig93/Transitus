@@ -875,6 +875,10 @@ mod tests {
             "61 * * * *",
             "nonsense",
             "@daily",
+            "0 0 * * L",
+            "1, * * * *",
+            "0 0 5, * *",
+            "0 0 * * jan",
         ] {
             assert_eq!(check(vec![cron(bad)]), Err(TriggersError::BadCron), "{bad}");
         }

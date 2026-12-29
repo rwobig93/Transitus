@@ -60,7 +60,7 @@ struct State {
 struct Unlocked {
     database: OpenDatabase,
     /// `DatabaseKey` zeroizes on drop; it is never printed (its derived `Debug` would show
-    /// the password).
+    /// the key file bytes).
     key: DatabaseKey,
     stamp: Stamp,
 }

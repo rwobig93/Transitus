@@ -433,6 +433,10 @@ fn the_process_provider_makes_default_rustls_configs_buildable() {
     ensure_process_provider();
 
     assert!(CryptoProvider::get_default().is_some());
+    #[expect(
+        deprecated,
+        reason = "builds with the process default provider, as ironrdp-tls does"
+    )]
     let _config = ClientConfig::builder()
         .with_root_certificates(tokio_rustls::rustls::RootCertStore::empty())
         .with_no_client_auth();

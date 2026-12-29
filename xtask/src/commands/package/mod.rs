@@ -9,7 +9,7 @@
 //! Two checksum files come out of every run: the unified `SHA256SUMS` (local,
 //! multi-kind convenience - see [`sha256sums::ArtifactHashes::write_sha256sums`]) and a
 //! `SHA256SUMS.<kind>` fragment (what each `ci/package.yml` job actually
-//! uploads as its artifact, so five same-path `SHA256SUMS` uploads no longer
+//! uploads as its artifact, so six same-path `SHA256SUMS` uploads no longer
 //! collide - see [`sha256sums::ArtifactHashes::write_kind_fragment`] and `release_manifest`,
 //! which merges the fragments back into one canonical file).
 
@@ -17,6 +17,7 @@ mod appimage;
 mod artifact_size;
 mod builtin_scripts;
 mod deb;
+mod flatpak;
 mod hooks_guard;
 mod layout;
 mod link_free;
@@ -60,6 +61,7 @@ impl XtaskCommand for PackageCommand {
             PackageKind::Deb => deb::DebPackager::build(&version, flavor)?,
             PackageKind::AppImage => appimage::AppImagePackager::build(&version, flavor)?,
             PackageKind::Tarball => tarball::TarballPackager::build(&version, flavor)?,
+            PackageKind::Flatpak => flatpak::FlatpakPackager::build(&version, flavor)?,
         };
 
         let dist_dir = artifact
@@ -122,7 +124,7 @@ mod tests {
         // Exercises the re-exports used by every *Packager module, so a
         // future refactor that accidentally narrows their visibility fails
         // a test here instead of only at the call sites deep in msi.rs/
-        // zip.rs/deb.rs/appimage.rs/tarball.rs.
+        // zip.rs/deb.rs/appimage.rs/tarball.rs/flatpak.rs.
         assert_eq!(resolve_version(Some("1.0.0")), "1.0.0");
         assert_eq!(
             artifact_name("1.0.0", "linux", "x86_64", "tar.gz"),

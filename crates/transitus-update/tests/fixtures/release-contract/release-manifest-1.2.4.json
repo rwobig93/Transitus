@@ -22,6 +22,14 @@
       "sha256": "1a9928f9fafb345c7ed2b0b53a66a82815b8a0c6591ce9f0016d12de50d66180"
     },
     {
+      "name": "transitus-1.2.4-linux-x86_64.flatpak",
+      "kind": "flatpak",
+      "os": "linux",
+      "arch": "x86_64",
+      "size": 36,
+      "sha256": "a13840592abc4556370147edf05d5f185c26fc0549e14cc66394be373ebd9fc2"
+    },
+    {
       "name": "transitus-1.2.4-linux-x86_64.tar.gz",
       "kind": "tarball",
       "os": "linux",

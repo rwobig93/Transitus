@@ -18,9 +18,11 @@ stable="$(bash "$script" "$metainfo" 1.2.3 2026-11-27)"
 grep -q '^    <release version="1.2.3" date="2026-11-27"/>$' <<<"$stable" || fail "stable release entry missing"
 grep -q 'type="development"' <<<"$stable" && fail "a tagged version must not be a development release"
 
-dev="$(bash "$script" "$metainfo" 0.0.0-dev 2026-11-27)"
-grep -q '^    <release version="0.0.0-dev" date="2026-11-27" type="development"/>$' <<<"$dev" ||
-    fail "development release entry missing"
+for version in 0.0.0-dev 1.2.3-rc.1 1.2.3-rc1; do
+    dev="$(bash "$script" "$metainfo" "$version" 2026-11-27)"
+    grep -qxF "    <release version=\"$version\" date=\"2026-11-27\" type=\"development\"/>" <<<"$dev" ||
+        fail "development release entry missing for $version"
+done
 
 [ "$(tail -n 1 <<<"$stable")" = "</component>" ] || fail "the component must stay closed"
 [ "$(grep -c '<releases>' <<<"$stable")" -eq 1 ] || fail "exactly one <releases> element expected"
@@ -28,7 +30,7 @@ grep -q '^    <release version="0.0.0-dev" date="2026-11-27" type="development"/
 diff <(grep -v -e '<releases>' -e '</releases>' -e '<release ' <<<"$stable") "$metainfo" >/dev/null ||
     fail "the rest of the metainfo changed"
 
-for bad in "1.2" "v1.2.3" "1.2.3-rc.1"; do
+for bad in "1.2" "v1.2.3" "1.2.3-" "1.2.3-rc..1" '1.2.3-rc"1'; do
     bash "$script" "$metainfo" "$bad" 2026-11-27 >/dev/null 2>&1 && fail "version '$bad' must be rejected"
 done
 bash "$script" "$metainfo" 1.2.3 27-11-2026 >/dev/null 2>&1 && fail "a malformed date must be rejected"

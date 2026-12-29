@@ -9,12 +9,12 @@
 use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};
 use super::naming::{artifact_name, host_arch};
+use super::stage_tree::{Links, copy_tree};
 use crate::commands::Tool;
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
-use walkdir::WalkDir;
 
 pub struct AppImagePackager;
 
@@ -132,39 +132,24 @@ impl AppImagePackager {
 /// in transitus-script).
 fn stage_lib(layout: &PackageLayout, appdir: &Path) -> Result<()> {
     let lib = appdir.join("usr").join("lib").join("transitus");
-    copy_dir_recursive(&layout.python_runtime_dir(), &lib.join("python-runtime"))
-        .context("failed to copy python-runtime into the AppDir")?;
-    copy_dir_recursive(&layout.python_client_dir(), &lib.join("python-client"))
-        .context("failed to copy python-client into the AppDir")?;
-    copy_dir_recursive(&layout.builtin_scripts_dir(), &lib.join("builtin-scripts"))
-        .context("failed to copy builtin-scripts into the AppDir")
-}
-
-/// Recursively copies `src` into `dest`, preserving each file's own Unix
-/// permission bits (`std::fs::copy` copies the source's permissions), which
-/// matters for `python-runtime/bin/python3.12` and friends staying
-/// executable inside the AppDir.
-fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
-    for entry in WalkDir::new(src) {
-        let entry = entry.with_context(|| format!("failed to walk `{}`", src.display()))?;
-        let relative = entry
-            .path()
-            .strip_prefix(src)
-            .expect("WalkDir yields paths under its own root");
-        let target = dest.join(relative);
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(&target)
-                .with_context(|| format!("failed to create `{}`", target.display()))?;
-        } else {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("failed to create `{}`", parent.display()))?;
-            }
-            fs::copy(entry.path(), &target)
-                .with_context(|| format!("failed to copy `{}`", entry.path().display()))?;
-        }
-    }
-    Ok(())
+    copy_tree(
+        &layout.python_runtime_dir(),
+        &lib.join("python-runtime"),
+        Links::Follow,
+    )
+    .context("failed to copy python-runtime into the AppDir")?;
+    copy_tree(
+        &layout.python_client_dir(),
+        &lib.join("python-client"),
+        Links::Follow,
+    )
+    .context("failed to copy python-client into the AppDir")?;
+    copy_tree(
+        &layout.builtin_scripts_dir(),
+        &lib.join("builtin-scripts"),
+        Links::Follow,
+    )
+    .context("failed to copy builtin-scripts into the AppDir")
 }
 
 #[cfg(test)]

@@ -3,7 +3,8 @@
 //! Combines `cargo about`'s view of the workspace's Rust dependency tree
 //! (satisfying the license policy in `deny.toml`) with a hand-maintained
 //! notice for the bundled python-build-standalone runtime,
-//! which is not a Rust crate and so `cargo-about` cannot see it, and the SIL
+//! which is not a Rust crate and so `cargo-about` cannot see it, one for the
+//! pcsc-lite client library in the Flatpak, and the SIL
 //! OFL text for the bundled JetBrains Mono fonts and the ISC/MIT text for the bundled Lucide
 //! icon font.
 //!
@@ -36,6 +37,58 @@ the third-party libraries it statically links; see that project's own
 `LICENSE.rst` for the full list) for use by Transitus's Python script runner.
 See `packaging/python-runtime/manifest.toml` for the exact pinned release,
 per-platform asset name and sha256 this build was staged from.
+";
+
+/// The PC/SC client library the Flatpak carries, from the `COPYING` of pcsc-lite: the BSD terms
+/// and those of the `simclist.c` compiled into it. The other terms in that file cover the daemon
+/// and tools, which are not shipped.
+const PCSC_LITE_NOTICE: &str = "\
+pcsc-lite client library (bundled in the Flatpak, not a Rust crate)
+Source: https://pcsclite.apdu.fr/
+License: BSD 3-Clause License, plus ISC License for simclist
+
+Copyright (c) 1999-2003 David Corcoran <corcoran@musclecard.com>
+Copyright (c) 2001-2011 Ludovic Rousseau <ludovic.rousseau@free.fr>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+simclist:
+
+Copyright (c) 2007,2008,2009,2010,2011 Mij <mij@bitchx.it>
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED \"AS IS\" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ";
 
 /// The bundled JetBrains Mono fonts' license. The SIL OFL requires its text to
@@ -85,7 +138,7 @@ struct CrateInfo {
 }
 
 /// Generates `THIRD-PARTY-NOTICES` from the workspace's Rust dependency
-/// tree, `about.toml`, plus the bundled Python runtime's PSF notice.
+/// tree, `about.toml`, plus the notices of the bundled components that are not crates.
 pub struct ThirdPartyNoticesCommand {
     /// Where to write the generated file. Defaults to
     /// `target/package/THIRD-PARTY-NOTICES` under the workspace root.
@@ -94,7 +147,7 @@ pub struct ThirdPartyNoticesCommand {
 
 impl ThirdPartyNoticesCommand {
     /// Runs `cargo about generate --format json`, renders the result plus
-    /// the Python runtime notice as plain text, and writes it to `output`.
+    /// the other bundled components' notices as plain text, and writes it to `output`.
     /// Returns `output` unchanged, for chaining into a staging directory.
     pub fn generate(workspace_root: &Path, output: &Path) -> Result<PathBuf> {
         let about_toml = workspace_root.join("about.toml");
@@ -152,8 +205,8 @@ impl ThirdPartyNoticesCommand {
         Ok(output.to_path_buf())
     }
 
-    /// Renders the parsed `cargo about` output plus the Python runtime and
-    /// bundled font notices as a single plain-text `THIRD-PARTY-NOTICES` document, one
+    /// Renders the parsed `cargo about` output plus the Python runtime,
+    /// pcsc-lite and bundled font notices as a single plain-text `THIRD-PARTY-NOTICES` document, one
     /// license per section, crates listed alphabetically within a section.
     fn render(parsed: &AboutOutput) -> String {
         let mut out = String::new();
@@ -191,6 +244,11 @@ impl ThirdPartyNoticesCommand {
         out.push_str(&"-".repeat(70));
         out.push('\n');
         out.push_str(PYTHON_RUNTIME_NOTICE);
+        out.push('\n');
+
+        out.push_str(&"-".repeat(70));
+        out.push('\n');
+        out.push_str(PCSC_LITE_NOTICE);
         out.push('\n');
 
         out.push_str(&"-".repeat(70));
@@ -291,6 +349,17 @@ mod tests {
         assert!(rendered.contains("Mozilla Public License 2.0 (MPL-2.0)"));
         assert!(rendered.contains("Used by: serialport 4.10.1"));
         assert!(rendered.contains("MPL license text"));
+    }
+
+    #[test]
+    fn render_includes_both_licenses_of_the_pcsc_lite_client() {
+        let rendered = ThirdPartyNoticesCommand::render(&mpl_group());
+
+        assert!(rendered.contains("David Corcoran"));
+        assert!(rendered.contains("Ludovic Rousseau"));
+        assert!(rendered.contains("The name of the author may not be used to endorse"));
+        assert!(rendered.contains("Mij <mij@bitchx.it>"));
+        assert!(rendered.contains("Permission to use, copy, modify, and distribute"));
     }
 
     #[test]

@@ -221,6 +221,7 @@ fn install_and_verify_name_the_tag_version_assets() {
         "sudo apt install ./transitus-1.0.0-linux-x86_64.deb",
         "transitus-1.0.0-linux-x86_64.AppImage",
         "transitus-1.0.0-linux-x86_64.tar.gz",
+        "flatpak install --user ./transitus-1.0.0-linux-x86_64.flatpak",
         "minisign -V -p transitus.pub -m release-manifest.json\n",
         "jq -r '.assets[] | \"\\(.sha256)  \\(.name)\"' release-manifest.json | sort -k2 | diff - <(sort -k2 SHA256SUMS)\n",
         "sha256sum -c --ignore-missing SHA256SUMS\n",

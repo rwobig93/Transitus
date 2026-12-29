@@ -2,16 +2,17 @@ use super::*;
 use crate::cli::Command;
 use crate::commands::dispatch;
 
-const ALL_KINDS: [&str; 5] = [
+const ALL_KINDS: [&str; 6] = [
     "transitus-1.2.3-windows-x86_64.msi",
     "transitus-1.2.3-windows-x86_64.zip",
     "transitus-1.2.3-linux-x86_64.deb",
     "transitus-1.2.3-linux-x86_64.AppImage",
     "transitus-1.2.3-linux-x86_64.tar.gz",
+    "transitus-1.2.3-linux-x86_64.flatpak",
 ];
 
 // Parallel to ALL_KINDS: the CLI/fragment-suffix name of each entry's kind.
-const ALL_KIND_NAMES: [&str; 5] = ["msi", "zip", "deb", "appimage", "tarball"];
+const ALL_KIND_NAMES: [&str; 6] = ["msi", "zip", "deb", "appimage", "tarball", "flatpak"];
 
 fn seed(dir: &Path, names: &[&str]) {
     for name in names {
@@ -64,8 +65,8 @@ fn builds_sorted_manifest_ignoring_other_versions_and_files() {
             "transitus-1.2.3-linux-x86_64.deb.bak",
         ],
     );
-    // Every kind's own SHA256SUMS.<kind> fragment (as ci/package.yml's five
-    // package:* jobs each publish) is present and merged without collision.
+    // Every kind's own SHA256SUMS.<kind> fragment (as ci/package.yml's
+    // package:* jobs publish them) is present and merged without collision.
     seed_fragments(dir.path());
     let manifest = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
         .unwrap()
@@ -125,13 +126,18 @@ fn lists_this_versions_sbom_as_an_asset_of_kind_sbom() {
 
 #[test]
 fn fails_closed_when_a_package_kind_is_missing() {
-    let dir = tempfile::tempdir().unwrap();
-    seed(dir.path(), &ALL_KINDS[..4]);
-    let error = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
-        .unwrap()
-        .build(None, None)
-        .unwrap_err();
-    assert!(error.to_string().contains("tarball"), "{error}");
+    for (missing, kind) in ALL_KINDS.iter().zip(ALL_KIND_NAMES) {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path(), &ALL_KINDS);
+        seed_fragments(dir.path());
+        fs::remove_file(dir.path().join(missing)).unwrap();
+        let error = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
+            .unwrap()
+            .build(None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&format!("kind(s) {kind} in")), "{error}");
+    }
 }
 
 #[test]
@@ -180,20 +186,20 @@ fn fragment_mismatch_or_missing_listed_file_fails() {
 
 #[test]
 fn fails_closed_when_a_kind_fragment_is_missing() {
-    let dir = tempfile::tempdir().unwrap();
-    seed(dir.path(), &ALL_KINDS);
-    // Every asset is built (require_all_kinds passes), but the tarball
-    // job never published its SHA256SUMS.tarball fragment.
-    for (name, kind) in ALL_KINDS.iter().zip(ALL_KIND_NAMES.iter()).take(4) {
-        let path = dir.path().join(name);
-        sha256sums::write_kind_fragment(dir.path(), kind, std::slice::from_ref(&path)).unwrap();
-    }
+    for kind in ALL_KIND_NAMES {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path(), &ALL_KINDS);
+        seed_fragments(dir.path());
+        // Every asset is there (require_all_kinds passes), only the fragment is not.
+        fs::remove_file(sha256sums::fragment_path(dir.path(), kind)).unwrap();
 
-    let error = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
-        .unwrap()
-        .build(None, None)
-        .unwrap_err();
-    assert!(error.to_string().contains("SHA256SUMS.tarball"), "{error}");
+        let error = ReleaseManifestBuilder::new(dir.path(), "1.2.3")
+            .unwrap()
+            .build(None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&format!("SHA256SUMS.{kind}`")), "{error}");
+    }
 }
 
 #[test]
@@ -230,7 +236,7 @@ fn writes_sha256sums_and_json_with_trailing_newline() {
     let (sums, json) = manifest.write(&out).unwrap();
 
     let sums = fs::read_to_string(sums).unwrap();
-    assert_eq!(sums.lines().count(), 5);
+    assert_eq!(sums.lines().count(), ALL_KINDS.len());
     assert!(
         sums.lines()
             .all(|l| l.split("  ").next().unwrap().len() == 64)
@@ -241,7 +247,7 @@ fn writes_sha256sums_and_json_with_trailing_newline() {
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["version"], "1.2.3");
     assert!(value.get("commit").is_none());
-    assert_eq!(value["assets"].as_array().unwrap().len(), 5);
+    assert_eq!(value["assets"].as_array().unwrap().len(), ALL_KINDS.len());
 }
 
 fn cleaned(raw: &str) -> Option<String> {

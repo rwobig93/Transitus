@@ -248,6 +248,8 @@ pub enum PackageKind {
     AppImage,
     /// Portable tarball (Linux).
     Tarball,
+    /// Flatpak bundle (Linux).
+    Flatpak,
 }
 
 /// Actions supported by `xtask version`.

@@ -146,6 +146,7 @@ fn install_and_verify(version: &str, project_url: &str) -> String {
     let deb = file("linux-x86_64.deb");
     let appimage = file("linux-x86_64.AppImage");
     let tarball = file("linux-x86_64.tar.gz");
+    let flatpak = file("linux-x86_64.flatpak");
     let sbom = format!("transitus-{version}.cdx.json");
     let blob = format!("{project_url}/-/blob/v{version}");
     format!(
@@ -154,8 +155,9 @@ fn install_and_verify(version: &str, project_url: &str) -> String {
 - **Windows:** double-click `{msi}`, or extract `{zip}` and run `transitus.exe`
 - **Debian and Ubuntu:** `sudo apt install ./{deb}`
 - **Other Linux:** `chmod +x {appimage}` and run it, or extract `{tarball}` and run `transitus`
+- **Linux with Flatpak:** `flatpak install --user ./{flatpak}`; update by installing the next file
 
-Packages are for x86_64, on Linux with glibc 2.39 or newer. An installed copy can use **Check now** under Updates in Settings. More in [Install]({blob}/README.md#install)
+Packages are for x86_64, on Linux with glibc 2.39 or newer; the Flatpak brings its own runtime. An installed copy can use **Check now** under Updates in Settings. More in [Install]({blob}/README.md#install)
 
 ## Verify
 

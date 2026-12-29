@@ -66,7 +66,7 @@ pub enum ManifestError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestAsset {
     pub name: String,
-    /// Package kind (`msi`, `zip`, `deb`, `appimage`, `tarball`).
+    /// Package kind (`msi`, `zip`, `deb`, `appimage`, `tarball`, `flatpak`).
     pub kind: String,
     pub os: String,
     pub arch: String,

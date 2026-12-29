@@ -1,12 +1,13 @@
 use super::*;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-const KINDS: [(&str, &str); 5] = [
+const KINDS: [(&str, &str); 6] = [
     ("msi", "windows-x86_64.msi"),
     ("zip", "windows-x86_64.zip"),
     ("deb", "linux-x86_64.deb"),
     ("appimage", "linux-x86_64.AppImage"),
     ("tarball", "linux-x86_64.tar.gz"),
+    ("flatpak", "linux-x86_64.flatpak"),
 ];
 
 /// The release notes `scripts/release/regenerate-contract-fixtures.sh` seeds the 1.2.4

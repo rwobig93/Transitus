@@ -67,7 +67,7 @@ fn the_xtask_manifest_signed_with_minisign_is_accepted_with_every_field() {
         manifest.commit.as_deref(),
         Some("0123456789abcdef0123456789abcdef01234567")
     );
-    assert_eq!(manifest.assets.len(), 5);
+    assert_eq!(manifest.assets.len(), 6);
 }
 
 #[test]
@@ -189,6 +189,22 @@ fn every_install_kind_selects_its_xtask_asset() {
     }
 }
 
+/// Flatpak updates its own installs, so the asset is listed for people and no client takes it.
+#[test]
+fn the_flatpak_asset_is_signed_but_no_install_updates_from_it() {
+    let asset = verified()
+        .select_asset("flatpak", "linux", "x86_64")
+        .expect("the flatpak asset");
+    assert_eq!(asset.name(), "transitus-1.2.3-linux-x86_64.flatpak");
+
+    assert_eq!(InstallKind::Flatpak.asset_kind(), None);
+    assert!(
+        install_kinds()
+            .iter()
+            .all(|(kind, _, _)| kind.asset_kind() != Some("flatpak"))
+    );
+}
+
 #[test]
 fn every_asset_matches_its_hash_and_size_and_a_one_bit_change_is_refused() {
     let verified = verified();
@@ -229,7 +245,7 @@ fn the_xtask_manifest_with_notes_verifies_and_yields_exactly_the_seeded_notes() 
         verified.manifest().release_notes.as_deref(),
         Some(EXPECTED_NOTES)
     );
-    assert_eq!(verified.manifest().assets.len(), 5);
+    assert_eq!(verified.manifest().assets.len(), 6);
 }
 
 #[test]
@@ -276,7 +292,7 @@ fn published_releases_still_read_the_manifest_with_markdown_notes() {
     );
     assert_eq!(old.tag, "v1.2.4");
     assert!(old.commit.is_some());
-    assert_eq!(old.assets.len(), 5);
+    assert_eq!(old.assets.len(), 6);
     assert_eq!(
         old.release_notes.as_ref().and_then(|notes| notes.as_str()),
         Some(EXPECTED_NOTES)

@@ -756,7 +756,7 @@ make_release() {
     mkdir -p "${RELEASE_DIST}" "${WORK}/release"
     cp -f "${NEW_DIST_DIR}"/* "${RELEASE_DIST}/"
     arch="$(uname -m)"
-    for spec in msi:windows:msi zip:windows:zip deb:linux:deb appimage:linux:AppImage tarball:linux:tar.gz; do
+    for spec in msi:windows:msi zip:windows:zip deb:linux:deb appimage:linux:AppImage tarball:linux:tar.gz flatpak:linux:flatpak; do
         IFS=: read -r kind os ext <<<"${spec}"
         name="transitus-${NEW_VERSION}-${os}-${arch}.${ext}"
         if [ ! -e "${RELEASE_DIST}/${name}" ]; then

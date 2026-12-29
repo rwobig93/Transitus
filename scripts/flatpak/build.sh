@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds the Transitus Flatpak into a local OSTree repository (packaging/flatpak/README.md).
+# Builds the Transitus Flatpak from source into a local OSTree repository
+# (packaging/flatpak/tech.wobig.Transitus.yml). The release bundle does not come from here:
+# `cargo xtask package flatpak` packs it from the release build of the other Linux packages.
 #
 # Usage: scripts/flatpak/build.sh [--sources-only] [--bundle]
 #   --sources-only   only regenerate the offline cargo sources (target/flatpak/cargo-sources.json)
@@ -82,7 +84,9 @@ flatpak-builder --force-clean --user --install-deps-from=flathub \
     --repo="$WORK/repo" "$WORK/build" "$WORK/${MANIFEST}"
 
 if [ "$bundle" -eq 1 ]; then
-    flatpak build-bundle "$WORK/repo" "$WORK/transitus.flatpak" "$APP_ID"
+    # Without a branch, build-bundle looks for `master`.
+    branch="$(sed -n 's/^default-branch: *//p' "packaging/flatpak/${MANIFEST}")"
+    flatpak build-bundle "$WORK/repo" "$WORK/transitus.flatpak" "$APP_ID" "$branch"
     log "bundle: $WORK/transitus.flatpak"
 fi
 log "repository: $WORK/repo"

@@ -19,8 +19,8 @@ RELEASE_SCRIPT="regenerate-contract-fixtures"
 # shellcheck source=scripts/release/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-KINDS=(msi zip deb appimage tarball)
-ASSET_SUFFIXES=(windows-x86_64.msi windows-x86_64.zip linux-x86_64.deb linux-x86_64.AppImage linux-x86_64.tar.gz)
+KINDS=(msi zip deb appimage tarball flatpak)
+ASSET_SUFFIXES=(windows-x86_64.msi windows-x86_64.zip linux-x86_64.deb linux-x86_64.AppImage linux-x86_64.tar.gz linux-x86_64.flatpak)
 COMMIT="0123456789abcdef0123456789abcdef01234567"
 VERSIONS=(1.2.3 1.2.2 1.2.4)
 # The one version built with release notes; the others have none, so their bytes stay those of

@@ -1,7 +1,12 @@
-# Flatpak manifest for the self-hosted Transitus repository, built by scripts/flatpak/build.sh
-# (see README.md in this folder). The build is offline: crates come from cargo-sources.json,
-# generated from Cargo.lock into the same folder the manifest is built from.
+# Flatpak manifest for a build from source, run by scripts/flatpak/build.sh. The build is offline:
+# crates come from cargo-sources.json, generated from Cargo.lock into the same folder the manifest
+# is built from.
+#
+# The release bundle does not use the modules: `cargo xtask package flatpak` packs it from the
+# release build and reads the keys up to finish-args from here, so the permissions below are its
+# permissions too. It reads plain values and one `- --option` per line, nothing else.
 app-id: tech.wobig.Transitus
+default-branch: stable
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk

@@ -19,7 +19,7 @@
 //! (`xtask package <kind>`, via `package::sha256sums::write_kind_fragment`)
 //! instead of every job sharing the single `SHA256SUMS` artifact path that
 //! `merge-sha256sums` (`ci/release.yml`) used to see only the last of, once
-//! it downloaded all five jobs' artifacts into one dist directory. A dist
+//! it downloaded every job's artifacts into one dist directory. A dist
 //! directory can also carry files from other versions (a persistent Windows
 //! runner directory or a restored cache). So the canonical file is
 //! recomputed from the artifact files themselves, filtered to
@@ -237,6 +237,7 @@ fn kind_spec(kind: PackageKind) -> (&'static str, &'static str) {
         PackageKind::Deb => ("deb", "linux"),
         PackageKind::AppImage => ("AppImage", "linux"),
         PackageKind::Tarball => ("tar.gz", "linux"),
+        PackageKind::Flatpak => ("flatpak", "linux"),
     }
 }
 

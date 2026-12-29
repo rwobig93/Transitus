@@ -1738,10 +1738,16 @@ fn version_change(
     settings: UpdateSettings,
 ) -> Option<(Option<Version>, Version)> {
     let (service, events) = fx.start_as(running, settings, UpdateMode::Notify);
-    events.next();
+    // Queued behind the start of the worker, and unlike `shutdown` it drops no event.
+    service.shared.send(Job::Shutdown);
+    let stopped = service.shared.stopped.lock().expect("worker signal").take();
+    assert_ne!(
+        stopped.expect("the worker").recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
     let changes: Vec<_> = events
-        .quiet(QUIET)
-        .into_iter()
+        .0
+        .try_iter()
         .filter_map(|event| match event {
             UpdateEvent::VersionChanged { from, to } => Some((from, to)),
             _ => None,

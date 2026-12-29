@@ -10,8 +10,8 @@
 //! On the third start without a healthy mark the user is asked through a native dialog
 //! ([`RollbackPrompt`]); nothing is ever reverted without an answer:
 //!
-//! - Roll back: restore the previous version ([`restore_portable`] / [`restore_appimage`]),
-//!   record the failed version so the next check does not offer it again, delete the marker,
+//! - Roll back: record the failed version so automatic mode does not install it again, restore
+//!   the previous version ([`restore_portable`] / [`restore_appimage`]), delete the marker,
 //!   start the restored version through [`Relauncher::spawn_unelevated`] and exit.
 //! - Keep trying: remember the attempt count; the question comes back after three more starts.
 //! - No dialog possible: log the failure and the `transitus --rollback-update` command, print
@@ -632,9 +632,9 @@ impl UpdateHealth {
         }
     }
 
-    /// Restores the previous version of `pending`, records `pending.to` as failed and deletes
-    /// the marker. On error the rollback copy is kept and the marker stays. Refused while
-    /// another process installs an update.
+    /// Records `pending.to` as failed, restores the previous version of `pending` and deletes
+    /// the marker. On error the rollback copy is kept and the marker stays, as does the record.
+    /// Refused while another process installs an update, which records nothing.
     pub fn revert(&self, pending: &PendingStart, exe_state: ExeState) -> Result<(), RestoreError> {
         let lock = match ApplyGuard::acquire(&self.layout.apply_dir(&self.download_dir)) {
             Err(err @ InstallError::ApplyInProgress) => {
@@ -647,6 +647,17 @@ impl UpdateHealth {
             }
             Ok(lock) => Some(lock),
         };
+        // Recorded before anything moves: a rollback that is cut off must not lose the verdict.
+        let recorded = UpdateStateStore::open(&self.download_dir)
+            .map_err(|err| err.to_string())
+            .and_then(|store| {
+                store
+                    .record_failed_version(&pending.to)
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(err) = recorded {
+            tracing::warn!(error = %err, version = %pending.to, "could not record the failed version; automatic mode may install it again");
+        }
         match &self.layout {
             SwapLayout::Portable { .. } => {
                 restore_portable(
@@ -668,16 +679,6 @@ impl UpdateHealth {
             .and_then(|history| history.save(&pending.from).map_err(|err| err.to_string()));
         if let Err(err) = installed {
             tracing::warn!(error = %err, "rolled back, but could not record the version");
-        }
-        let recorded = UpdateStateStore::open(&self.download_dir)
-            .map_err(|err| err.to_string())
-            .and_then(|store| {
-                store
-                    .record_failed_version(&pending.to)
-                    .map_err(|err| err.to_string())
-            });
-        if let Err(err) = recorded {
-            tracing::warn!(error = %err, version = %pending.to, "rolled back, but could not record the failed version");
         }
         self.discard();
         tracing::info!(from = %pending.to, to = %pending.from, "rolled back to the previous version");

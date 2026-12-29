@@ -306,7 +306,11 @@ fn an_unusable_rollback_copy_is_refused_and_reported_with_the_manual_steps() {
     assert!(told[0].contains("keep data"), "{}", told[0]);
     let marker = install.marker().expect("kept");
     assert_eq!(marker.declined_at_attempts, Some(3), "asks again later");
-    assert!(install.failed_versions().is_empty());
+    assert_eq!(
+        install.failed_versions(),
+        vec![v(TO)],
+        "the answer is the verdict, even when nothing could be restored"
+    );
     assert!(spawner.calls().is_empty());
 }
 
@@ -386,8 +390,8 @@ fn install_missing_an_old_entry() -> PortableInstall {
     install
 }
 
-/// A rollback that is cut off right before the executable is replaced.
-fn crash_the_rollback(install: &mut PortableInstall) {
+/// Cuts `rollback` off right before the executable is replaced.
+fn cut_off(install: &mut PortableInstall, rollback: impl FnOnce(&PortableInstall)) {
     let working = std::mem::replace(
         &mut install.platform,
         Arc::new(CopyPlatform {
@@ -395,12 +399,18 @@ fn crash_the_rollback(install: &mut PortableInstall) {
             ..CopyPlatform::default()
         }),
     );
-    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| restore(install)));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rollback(install)));
     assert!(crashed.is_err());
     install.platform = working;
     assert_eq!(install.read("lib.txt"), b"old lib", "files of two versions");
     assert_eq!(install.read(&executable_name()), b"new gui");
     assert!(install.swap_record().is_file());
+}
+
+fn crash_the_rollback(install: &mut PortableInstall) {
+    cut_off(install, |install| {
+        let _ = restore(install);
+    });
 }
 
 fn assert_rolled_back(install: &PortableInstall) {
@@ -431,6 +441,36 @@ fn a_crashed_rollback_is_undone_at_the_next_start_and_can_be_repeated() {
     restore(&install).expect("the second rollback");
     assert_rolled_back(&install);
     assert_eq!(install.read("removed.txt"), b"only in the old");
+}
+
+#[test]
+fn a_rollback_cut_off_after_the_answer_still_marks_the_version_as_failed() {
+    let mut install = PortableInstall::new();
+
+    cut_off(&mut install, |install| {
+        let _ = install.health().rollback_command(&v(TO));
+    });
+    assert_eq!(install.failed_versions(), vec![v(TO)]);
+
+    install.health().recover_interrupted_swap(&v(TO));
+    let prompt = ScriptedPrompt::always(Answer::KeepTrying);
+    let spawner = Arc::new(FakeSpawner::default());
+    for _ in 0..3 {
+        start(&install, TO, &prompt, &spawner);
+    }
+    assert_eq!(prompt.asked(), 1, "the rollback is offered again");
+    assert_eq!(install.failed_versions(), vec![v(TO)]);
+}
+
+#[test]
+fn a_rollback_refused_while_another_process_installs_records_nothing() {
+    let install = PortableInstall::new();
+    let _lock = ApplyGuard::acquire(&install.layout().apply_dir(&install.downloads)).expect("lock");
+
+    let outcome = install.health().rollback_command(&v(TO));
+
+    assert_eq!(outcome.exit_code(), 3, "{outcome:?}");
+    assert!(install.failed_versions().is_empty());
 }
 
 /// Records a rollback and does the first `moves` of its three renames.
@@ -683,6 +723,20 @@ fn roll_back_puts_the_previous_appimage_back_and_starts_it_without_the_old_runti
     assert_eq!(calls[0].1.program, install.image);
     assert!(calls[0].1.remove_env.contains(&"APPDIR".to_string()));
     assert!(calls[0].1.remove_env.contains(&"APPIMAGE".to_string()));
+}
+
+#[test]
+fn a_failed_appimage_restore_still_marks_the_version_as_failed() {
+    let install = AppImageInstall::new();
+    fs::remove_file(install.layout().rollback_for(&v(FROM))).expect("lose the previous file");
+
+    let outcome = install.health().rollback_command(&v(TO));
+
+    assert_eq!(outcome.exit_code(), 3, "{outcome:?}");
+    let state = UpdateStateStore::open(&install.downloads)
+        .expect("store")
+        .load();
+    assert!(state.is_failed(&v(TO)));
 }
 
 #[test]

@@ -46,13 +46,15 @@ A check that fails in the background stays quiet until the third one in a row. A
 
 ## After an update
 
-The first start of a newer version shows the pill `Update 1.2.0 installed` in the status bar, however the update was installed: by Transitus, by a package or by copying a new version over the old one. It shows with updates turned off too.
+The first start of a newer version shows the pill `Update 1.2.0 installed` in the status bar, however the update was installed: by Transitus, by a package or by copying a new version over the old one. It shows with updates turned off too
 
-Choose the pill to read from which version to which Transitus was updated, and the changelog of the new version. The changelog comes with the program, so it shows offline and with updates turned off. It covers the installed version only; earlier versions are on the release page. A build without it, such as one from source, shows the versions alone. **Release page** opens that version's page on the releases site. **PageUp**, **PageDown**, **Home** and **End** scroll the changelog.
+Choose the pill to read from which version to which Transitus was updated, and the changelog of the new version. The changelog comes with the program, so it shows offline and with updates turned off. It covers the installed version only; earlier versions are on the release page. A build without it, such as one from source, shows the versions alone. **Release page** opens that version's page on the releases site. **PageUp**, **PageDown**, **Home** and **End** scroll the changelog
 
-Right-click the pill, or choose **Close** or press Escape in the window, to dismiss the notice for good. Closing the window from the title bar keeps the pill. The notice also goes away when Transitus closes.
+![The update window after an update, with the old and the new version, the changelog and the Release page and Close buttons](../assets/screenshots/update-installed.png)
 
-There is no notice after a first install, after going back to an older version or in a development build. It appears again after the next update to a newer version, also one that follows a rollback. Installs of different versions that share one data folder show it each time the newer one starts after the older one. When a Windows Installer update fails, its own notice shows instead.
+Right-click the pill, or choose **Close** or press Escape in the window, to dismiss the notice for good. Closing the window from the title bar keeps the pill. The notice also goes away when Transitus closes
+
+There is no notice after a first install, after going back to an older version or in a development build. It appears again after the next update to a newer version, also one that follows a rollback. Installs of different versions that share one data folder show it each time the newer one starts after the older one. When a Windows Installer update fails, its own notice shows instead
 
 ## Check for an update yourself
 

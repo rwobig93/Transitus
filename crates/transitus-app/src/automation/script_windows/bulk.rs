@@ -137,7 +137,7 @@ impl fmt::Display for Change<ScriptResultWindow> {
 pub enum TriggerAction {
     #[default]
     Leave,
-    /// Switch every trigger off.
+    /// Switch every trigger off, also the ones that cannot be read.
     Pause,
     /// Switch every trigger on.
     Resume,
@@ -152,7 +152,7 @@ impl TriggerAction {
             Self::Pause => false,
             Self::Resume => true,
         };
-        *triggers = ScriptTriggers::new(
+        *triggers = triggers.with_specs(
             triggers
                 .specs()
                 .iter()
@@ -162,6 +162,9 @@ impl TriggerAction {
                 })
                 .collect(),
         );
+        if self == Self::Pause {
+            triggers.pause_unread();
+        }
     }
 }
 
@@ -518,6 +521,11 @@ pub struct Report {
     skipped: Vec<(String, String)>,
     /// Scripts that hold a choice for a changed name they no longer declare.
     stale: Vec<(String, String)>,
+    /// What was chosen for the triggers, which decides what happened to the unread ones.
+    triggers: TriggerAction,
+    /// Scripts and how many of their triggers that cannot be read were switched off (Pause) or
+    /// left as they are (Resume).
+    unread: Vec<(String, usize)>,
 }
 
 /// The window.
@@ -717,8 +725,20 @@ impl BulkWindow {
         };
         let mut report = Report {
             applied: selected.len(),
+            triggers: self.triggers,
             ..Report::default()
         };
+        for row in &selected {
+            let mut triggers = row.entry().triggers.clone();
+            let unread = match self.triggers {
+                TriggerAction::Leave => 0,
+                TriggerAction::Pause => triggers.pause_unread(),
+                TriggerAction::Resume => triggers.unread_count(),
+            };
+            if unread > 0 {
+                report.unread.push((row.name(), unread));
+            }
+        }
         for param in &self.shared {
             let Some(edit) = self.edits.get(&param.name) else {
                 continue;
@@ -1316,6 +1336,14 @@ impl BulkWindow {
         }
         for (script, name) in &report.stale {
             body = body.push(ScriptText::warning(strings::bulk_stale(script, name)));
+        }
+        for (script, count) in &report.unread {
+            let line = if report.triggers == TriggerAction::Pause {
+                strings::bulk_unread_paused(script, *count)
+            } else {
+                strings::bulk_unread_left(script, *count)
+            };
+            body = body.push(ScriptText::warning(line));
         }
         body.into()
     }

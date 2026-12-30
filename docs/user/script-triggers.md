@@ -106,6 +106,12 @@ An administrator can switch automatic runs off for everyone with the `ForbidScri
 | **Daily at** | At a local time `HH:MM`, on every day or on the weekdays you pick | A job at a set hour while Transitus is open, such as a weekday report |
 | **Every** | Every 5 to 1440 minutes while Transitus is running | A poll or a refresh |
 
+### Triggers this version cannot read
+
+A trigger in `script-settings.toml` that Transitus cannot read, such as one a newer version added, never runs. It is kept with its keys and values when settings are saved, it is not exported, and you remove it only by editing the file. **Schedule** in **Properties** says how many a script has
+
+**Pause** under [**Edit several**](scripting.md) switches these triggers off too, by writing `enabled = false` into them, so that a newer version sharing the file does not run them. **Resume** does not switch them on again: remove `enabled = false` in `script-settings.toml`, or use the newer version
+
 ### Session triggers
 
 A session trigger reacts to the connection of a saved session, whichever protocol it uses: SSH, SFTP, SCP, FTP, Telnet, serial, local shell, RDP and VNC

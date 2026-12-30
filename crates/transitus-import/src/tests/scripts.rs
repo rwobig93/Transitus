@@ -964,3 +964,116 @@ mod vault_bound {
         assert!(password.is_err(), "no password field can be expressed");
     }
 }
+
+/// An install whose script has a readable trigger and one of a kind this version does not know.
+fn with_kept_trigger() -> Install {
+    let here = Install::new();
+    let stored = format!(
+        "version = 1\n\n[[script]]\nid = \"{LIBRARY}\"\n\n\
+         [[script.trigger]]\nkind = \"every_unlock\"\n\n\
+         [[script.trigger]]\nkind = \"on_full_moon\"\nphase = 3\n"
+    );
+    std::fs::create_dir_all(here.config()).expect("config folder");
+    std::fs::write(here.scripts().file(), stored).expect("write");
+    here
+}
+
+fn file_with_triggers(triggers: &str) -> PortableScripts {
+    serde_json::from_str(&format!(
+        r#"{{"scripts":[{{"id":"{LIBRARY}","ask":"always","triggers":[{triggers}]}}]}}"#
+    ))
+    .expect("scripts")
+}
+
+#[test]
+fn an_import_keeps_the_unread_triggers_here_and_takes_none_of_the_file() {
+    let file = file_with_triggers(r#"{"kind":"app_start"},{"kind":"someday"}"#);
+    let here = with_kept_trigger();
+    let kept = here.entry(LIBRARY).triggers.with_specs(Vec::new());
+    let folder = ScriptConfigFolder::new(&here.config(), &ALL);
+    let changes = file
+        .apply(
+            &folder,
+            &crate::scripts::VaultLabels::default(),
+            &mut Vec::new(),
+        )
+        .expect("apply");
+
+    assert!(!changes[0].triggers_dropped);
+    let expected = kept.with_specs(vec![TriggerSpec::new(TriggerKind::AppStart)]);
+    assert_eq!(here.entry(LIBRARY).triggers, expected);
+    assert_eq!(expected.unread_count(), 1);
+}
+
+#[test]
+fn a_file_with_only_unread_triggers_leaves_the_triggers_here() {
+    let file = file_with_triggers(r#"{"kind":"someday"}"#);
+    let here = with_kept_trigger();
+    let before = here.entry(LIBRARY).triggers;
+    let folder = ScriptConfigFolder::new(&here.config(), &ALL);
+    let changes = file
+        .apply(
+            &folder,
+            &crate::scripts::VaultLabels::default(),
+            &mut Vec::new(),
+        )
+        .expect("apply");
+
+    assert!(changes[0].triggers_dropped);
+    let entry = here.entry(LIBRARY);
+    assert_eq!(entry.ask, Some(AskSetting::Always));
+    assert_eq!(entry.triggers, before);
+}
+
+#[test]
+fn a_failed_import_restores_the_triggers_and_the_unread_ones() {
+    let source = Install::new();
+    source.choose(GONE, |entry| entry.ask = Some(AskSetting::Never));
+    source.choose(LIBRARY, |entry| entry.triggers = triggers());
+    let file = source.export_scripts(&ALL);
+
+    let here = with_kept_trigger();
+    let before = here.entry(LIBRARY);
+    let folder = ScriptConfigFolder::new(&here.config(), &ALL);
+    let access = FailingScripts {
+        inner: &folder,
+        fails: id(GONE),
+    };
+    let bundle = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&file)
+        .expect("parse");
+    let mut target = ImportTarget::new(&here.stores, &NoScriptEngine).with_script_settings(&access);
+    let mut preview = ImportPreview::new(bundle, &target).expect("preview");
+    preview.apply_imported_scripts(true);
+    let result = preview.apply(&Resolutions::new(), &mut target);
+
+    assert!(matches!(result, Err(ImportError::Aborted(_))), "{result:?}");
+    assert_eq!(here.entry(LIBRARY), before);
+}
+
+#[test]
+fn an_export_leaves_out_unread_triggers_and_a_script_holding_nothing_else() {
+    let here = with_kept_trigger();
+    here.choose(BUILTIN, |entry| entry.ask = Some(AskSetting::Never));
+    let text = std::fs::read_to_string(here.scripts().file()).expect("read");
+    std::fs::write(
+        here.scripts().file(),
+        format!("{text}\n[[script]]\nid = \"{GONE}\"\n[[script.trigger]]\nkind = \"someday\"\n"),
+    )
+    .expect("write");
+
+    let bundle = Exporter::new(&here.stores)
+        .with_script_settings(&ScriptConfigFolder::new(&here.config(), &ALL))
+        .bundle(&Selection::default())
+        .expect("bundle");
+    let json = serde_json::to_string(&bundle.entities).expect("json");
+
+    assert!(
+        json.contains("every_unlock") && json.contains(BUILTIN),
+        "{json}"
+    );
+    assert!(
+        !json.contains("on_full_moon") && !json.contains("someday") && !json.contains(GONE),
+        "{json}"
+    );
+}

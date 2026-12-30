@@ -254,8 +254,7 @@ pub struct PortableScript {
     pub result_window: Option<ScriptResultWindow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameters: Vec<PortableParameter>,
-    /// Triggers that do not read are dropped while the file is parsed, as when the settings
-    /// file is loaded.
+    /// Triggers that do not read are neither exported nor taken from a file.
     #[serde(default, skip_serializing_if = "ScriptTriggers::is_empty")]
     pub triggers: ScriptTriggers,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -269,7 +268,7 @@ impl PortableScript {
             ask: entry.ask,
             result_window: entry.result_window,
             parameters: PortableParameter::all_of(&entry.parameters, labels),
-            triggers: entry.triggers.clone(),
+            triggers: ScriptTriggers::new(entry.triggers.specs().to_vec()),
             scopes: entry
                 .scopes
                 .iter()
@@ -339,10 +338,11 @@ impl PortableScript {
     /// `current` with this script's choices in place of its own: the ask, result window,
     /// defaults, vault fields and triggers, and the defaults of each scope the file holds. A
     /// vault field reads the entry `labels` finds by its label; one it does not find is left
-    /// out. Secret bindings and the scopes the file does not hold stay. A cron trigger that cannot
-    /// be read is not taken. The current triggers stay (the second value is then `true`) when the
-    /// ones of the file break the limits, or when the current ones do and the file's differ: only
-    /// the user removes them, and undo could not write them back.
+    /// out. Secret bindings and the scopes the file does not hold stay. A trigger that cannot be
+    /// read is not taken, and the ones kept here stay. The current triggers stay (the second value
+    /// is then `true`) when the file holds only triggers that cannot be read, when the ones of the
+    /// file break the limits, or when the current ones do and the file's differ: only the user
+    /// removes them, and undo could not write them back.
     fn over(&self, current: &ScriptEntry, labels: &VaultLabels) -> (ScriptEntry, bool) {
         let mut entry = current.clone();
         entry.ask = self.ask;
@@ -362,14 +362,16 @@ impl PortableScript {
             *entry.scope_mut(scope.target) = scope.as_scope(labels);
         }
         entry.scopes.retain(|scope| !scope.is_empty());
-        if self.triggers == current.triggers {
+        if self.triggers.specs() == current.triggers.specs() {
             return (entry, false);
         }
         let triggers = self.triggers.readable();
-        let dropped = triggers.validate().is_err()
-            || (triggers != current.triggers && current.triggers.validate().is_err());
+        let dropped = (triggers.is_empty() && self.triggers.unread_count() > 0)
+            || triggers.validate().is_err()
+            || (triggers.specs() != current.triggers.specs()
+                && current.triggers.validate().is_err());
         if !dropped {
-            entry.triggers = triggers;
+            entry.triggers = current.triggers.with_specs(triggers.specs().to_vec());
         }
         (entry, dropped)
     }

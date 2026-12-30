@@ -8,7 +8,7 @@
 //! edited elsewhere since) is dropped, and the list is read again.
 
 use transitus_core::model::{
-    LoadedSettings, ScriptIdentity, ScriptSettings, ScriptTriggers, SettingsStamp, TriggerSpec,
+    LoadedSettings, ScriptIdentity, ScriptSettings, SettingsStamp, TriggerSpec,
 };
 
 /// One scheduled trigger of one script.
@@ -114,7 +114,7 @@ impl ScheduledTriggers {
                 let mut specs = entry.triggers.specs().to_vec();
                 if specs.get(trigger.index) == Some(&trigger.spec) {
                     apply(&mut specs);
-                    entry.triggers = ScriptTriggers::new(specs);
+                    entry.triggers = entry.triggers.with_specs(specs);
                 }
             })
             .map_err(|err| err.to_string())
@@ -123,7 +123,7 @@ impl ScheduledTriggers {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::TriggerKind;
+    use transitus_core::model::{ScriptTriggers, TriggerKind};
 
     use super::*;
 
@@ -331,6 +331,33 @@ mod tests {
         let listed = lab.triggers().read().expect("read");
         lab.triggers().remove(&listed[0]).expect("remove");
         assert!(lab.specs("a.lua").is_empty());
+    }
+
+    #[test]
+    fn changes_keep_a_trigger_that_cannot_be_read() {
+        let lab = Lab::new();
+        std::fs::write(
+            lab.settings().file(),
+            "version = 1\n[[script]]\nid = \"a.lua\"\n\
+             [[script.trigger]]\nkind = \"first_unlock_of_day\"\n\
+             [[script.trigger]]\nkind = \"on_full_moon\"\nphase = 3\n",
+        )
+        .expect("write");
+        let identity = ScriptIdentity::parse("a.lua").expect("identity");
+        let stored = || lab.settings().load().triggers(&identity);
+        let kept = stored().with_specs(Vec::new());
+        assert_eq!(kept.unread_count(), 1);
+        let listed = lab.triggers().read().expect("read");
+
+        lab.triggers().set_enabled(&listed[0], false).expect("off");
+        assert_eq!(stored().with_specs(Vec::new()), kept);
+        let listed = lab.triggers().read().expect("read");
+        lab.triggers().set_enabled(&listed[0], true).expect("on");
+        assert_eq!(stored().with_specs(Vec::new()), kept);
+
+        let listed = lab.triggers().read().expect("read");
+        lab.triggers().remove(&listed[0]).expect("remove");
+        assert_eq!(stored(), kept, "the entry stays for the kept trigger");
     }
 
     #[test]

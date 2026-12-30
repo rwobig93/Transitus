@@ -594,6 +594,17 @@ pub fn schedule_error(error: transitus_core::model::TriggersError) -> &'static s
     }
 }
 
+/// The Schedule note about triggers the script keeps that cannot be read.
+pub fn schedule_unread(count: usize) -> String {
+    if count == 1 {
+        "1 trigger of this script cannot be read by this version of Transitus. It is kept in script-settings.toml and does not run".to_owned()
+    } else {
+        format!(
+            "{count} triggers of this script cannot be read by this version of Transitus. They are kept in script-settings.toml and do not run"
+        )
+    }
+}
+
 /// A session trigger's choice of sessions in the Schedule list: a saved folder path or session
 /// name.
 pub fn schedule_scope_folder(path: &str) -> String {
@@ -921,6 +932,28 @@ pub fn bulk_skipped(script: &str, name: &str) -> String {
 /// A script that keeps a saved choice for a parameter it no longer declares.
 pub fn bulk_stale(script: &str, name: &str) -> String {
     format!("{script} keeps a saved choice for {name}, which it no longer declares: left as it is")
+}
+
+/// A script whose triggers that cannot be read Pause switched off as well.
+pub fn bulk_unread_paused(script: &str, count: usize) -> String {
+    if count == 1 {
+        format!(
+            "{script}: 1 trigger this version cannot read was switched off too. Resume does not switch it on again"
+        )
+    } else {
+        format!(
+            "{script}: {count} triggers this version cannot read were switched off too. Resume does not switch them on again"
+        )
+    }
+}
+
+/// A script whose triggers that cannot be read Resume did not touch.
+pub fn bulk_unread_left(script: &str, count: usize) -> String {
+    if count == 1 {
+        format!("{script}: 1 trigger this version cannot read was left as it is")
+    } else {
+        format!("{script}: {count} triggers this version cannot read were left as they are")
+    }
 }
 
 pub fn bulk_failed(error: &str) -> String {

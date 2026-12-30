@@ -835,3 +835,105 @@ fn a_default_set_or_cleared_replaces_a_vault_field_and_leave_keeps_it() {
     assert_eq!(cleared.vault, None);
     assert_eq!(left.vault, bound);
 }
+
+/// A settings file with triggers that cannot be read: tables with and without `enabled`, one
+/// whose `enabled` is no boolean, a value that is no table, and a script holding nothing else.
+const UNREAD: &str = "version = 1\n\
+    [[script]]\nid = \"a.lua\"\n\
+    trigger = [{ kind = \"every_unlock\" }, { kind = \"on_full_moon\", phase = 3 }, \
+    { kind = \"later\", enabled = true }, { kind = \"odd\", enabled = \"maybe\" }, 7]\n\
+    [[script]]\nid = \"b.lua\"\n\
+    [[script.trigger]]\nkind = \"on_full_moon\"\n";
+
+/// Applies `action` to every script of the settings file through the window; the report's lines.
+async fn apply_to_all(settings: &ScriptSettings, action: TriggerAction) -> Vec<String> {
+    let loaded = settings.load();
+    let scripts =
+        ["a.lua", "b.lua"].map(|name| script(name, Vec::new(), loaded.for_script(&identity(name))));
+    let store: Arc<dyn BulkStore> = Arc::new(settings.clone());
+    let mut window = BulkWindow::new(scripts.into()).with_store(Some(store));
+    select(&mut window, &["a.lua", "b.lua"]);
+    let _ = window.update(Message::Triggers(action));
+    let _ = apply(&mut window).await;
+    assert_eq!(window.error, None);
+    texts(BulkWindow::report(window.report.as_ref().expect("report")))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_switches_off_unread_triggers_and_resume_leaves_them_off() {
+    let dir = tempfile::tempdir().expect("dir");
+    let settings = ScriptSettings::in_config_dir(dir.path());
+    std::fs::write(settings.file(), UNREAD).expect("write");
+    let read = || std::fs::read_to_string(settings.file()).expect("read");
+    let triggers = |name: &str| settings.load().triggers(&identity(name));
+    // What the file holds once Pause is through: only `enabled` differs
+    let expected = {
+        let other = tempfile::tempdir().expect("dir");
+        let off = ScriptSettings::in_config_dir(other.path());
+        let text = UNREAD
+            .replace("phase = 3 }", "phase = 3, enabled = false }")
+            .replace("enabled = true", "enabled = false");
+        std::fs::write(off.file(), format!("{text}enabled = false\n")).expect("write");
+        let loaded = off.load();
+        ["a.lua", "b.lua"].map(|name| loaded.triggers(&identity(name)).with_specs(Vec::new()))
+    };
+
+    let lines = apply_to_all(&settings, TriggerAction::Pause).await;
+    for line in [
+        strings::bulk_unread_paused("a.lua", 2),
+        strings::bulk_unread_paused("b.lua", 1),
+    ] {
+        assert!(lines.contains(&line), "{lines:?}");
+    }
+    let paused = read();
+    assert_eq!(paused.matches("enabled = false").count(), 4, "{paused}");
+    assert!(paused.contains("enabled = \"maybe\""), "{paused}");
+    assert!(
+        paused.contains("phase = 3") && paused.contains('7'),
+        "{paused}"
+    );
+    assert!(!triggers("a.lua").has_enabled());
+    assert_eq!(triggers("a.lua").with_specs(Vec::new()), expected[0]);
+    assert_eq!(triggers("b.lua"), expected[1]);
+
+    let lines = apply_to_all(&settings, TriggerAction::Pause).await;
+    assert!(
+        !lines.iter().any(|line| line.contains("cannot read")),
+        "{lines:?}"
+    );
+    assert_eq!(read(), paused);
+
+    for _ in 0..2 {
+        let lines = apply_to_all(&settings, TriggerAction::Resume).await;
+        for line in [
+            strings::bulk_unread_left("a.lua", 4),
+            strings::bulk_unread_left("b.lua", 1),
+        ] {
+            assert!(lines.contains(&line), "{lines:?}");
+        }
+        assert!(triggers("a.lua").has_enabled());
+        assert_eq!(triggers("a.lua").with_specs(Vec::new()), expected[0]);
+        assert_eq!(triggers("b.lua"), expected[1]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bulk_change_of_another_choice_keeps_unread_triggers() {
+    let dir = tempfile::tempdir().expect("dir");
+    let settings = ScriptSettings::in_config_dir(dir.path());
+    std::fs::write(settings.file(), UNREAD).expect("write");
+    let triggers = |name: &str| settings.load().triggers(&identity(name));
+    let before = [triggers("a.lua"), triggers("b.lua")];
+    let changes = ChangeSet {
+        ask: Change::Set(Some(AskSetting::Never)),
+        scripts: ["a.lua", "b.lua"]
+            .map(|name| (identity(name), Vec::new()))
+            .into(),
+        ..ChangeSet::default()
+    };
+
+    for _ in 0..2 {
+        settings.apply(&changes).expect("apply");
+        assert_eq!([triggers("a.lua"), triggers("b.lua")], before);
+    }
+}

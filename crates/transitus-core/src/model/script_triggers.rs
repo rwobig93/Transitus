@@ -26,14 +26,15 @@
 //! cron = "*/15 8-18 * * mon-fri"
 //! ```
 //!
-//! The types are pure data. A trigger that cannot be read (an unknown `kind`, a bad time) is
-//! dropped on load without touching the rest of the script's entry. A cron trigger is kept with the
-//! text it has, also when [`CronSchedule`] cannot read it: it never runs, and the user can correct
-//! it. [`ScriptTriggers::validate`] is the check applied before a change is saved.
+//! The types are pure data. A trigger that cannot be read (an unknown `kind`, a bad time) never
+//! runs; its table is kept and saved again with the same keys and values. A cron trigger is kept
+//! with the text it has, also when [`CronSchedule`] cannot read it: it never runs, and the user can
+//! correct it. [`ScriptTriggers::validate`] is the check applied before a change is saved.
 
 use std::fmt;
 use std::ops::RangeInclusive;
 
+use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{FolderId, SessionId};
@@ -482,9 +483,12 @@ pub enum TriggersError {
 }
 
 /// The triggers of one script.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct ScriptTriggers(Vec<TriggerSpec>);
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScriptTriggers {
+    specs: Vec<TriggerSpec>,
+    /// The values that do not read as a [`TriggerSpec`], as they were loaded.
+    unread: Vec<toml::Value>,
+}
 
 impl ScriptTriggers {
     pub const MAX: usize = 8;
@@ -494,42 +498,90 @@ impl ScriptTriggers {
     const MINUTES: u8 = 60;
 
     pub fn new(specs: Vec<TriggerSpec>) -> Self {
-        Self(specs)
+        Self {
+            specs,
+            unread: Vec::new(),
+        }
     }
 
+    /// The triggers that read; the values that do not are kept (logged), so one bad trigger does
+    /// not cost the script its other choices and is not lost on the next save.
+    pub(super) fn from_values(values: Vec<toml::Value>) -> Self {
+        let mut triggers = Self::default();
+        for value in values {
+            match value.clone().try_into::<TriggerSpec>() {
+                Ok(spec) => triggers.specs.push(spec),
+                Err(err) => {
+                    tracing::warn!(error = %err, "keeping a script trigger that cannot be read");
+                    triggers.unread.push(value);
+                }
+            }
+        }
+        triggers
+    }
+
+    /// Neither a trigger nor a kept one.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.specs.is_empty() && self.unread.is_empty()
     }
 
     pub fn specs(&self) -> &[TriggerSpec] {
-        &self.0
+        &self.specs
+    }
+
+    /// `specs` in place of these; the kept triggers stay.
+    pub fn with_specs(&self, specs: Vec<TriggerSpec>) -> Self {
+        Self {
+            specs,
+            unread: self.unread.clone(),
+        }
+    }
+
+    /// How many triggers are kept that cannot be read.
+    pub fn unread_count(&self) -> usize {
+        self.unread.len()
+    }
+
+    /// Writes `enabled = false` into the kept tables that are not off yet, so a version that reads
+    /// them does not run them; returns how many. An `enabled` that is no boolean stays.
+    pub fn pause_unread(&mut self) -> usize {
+        let mut switched = 0;
+        for table in self.unread.iter_mut().filter_map(toml::Value::as_table_mut) {
+            let enabled = table.get("enabled");
+            if matches!(enabled, None | Some(toml::Value::Boolean(true))) {
+                table.insert("enabled".to_owned(), toml::Value::Boolean(false));
+                switched += 1;
+            }
+        }
+        switched
     }
 
     /// The specs that are switched on.
     pub fn enabled(&self) -> impl Iterator<Item = &TriggerSpec> {
-        self.0.iter().filter(|spec| spec.enabled)
+        self.specs.iter().filter(|spec| spec.enabled)
     }
 
     pub fn has_enabled(&self) -> bool {
         self.enabled().next().is_some()
     }
 
-    /// These without a cron trigger whose expression cannot be read.
+    /// The triggers that can run when switched on: no kept tables and no cron trigger whose
+    /// expression cannot be read.
     pub fn readable(&self) -> Self {
         let is_readable = |spec: &&TriggerSpec| {
             spec.kind != TriggerKind::Cron || CronSchedule::parse(&spec.cron).is_ok()
         };
-        Self(self.0.iter().filter(is_readable).cloned().collect())
+        Self::new(self.specs.iter().filter(is_readable).cloned().collect())
     }
 
     /// Checks the limits: see the constants. Applied before saving, not when reading.
     pub fn validate(&self) -> Result<(), TriggersError> {
-        if self.0.len() > Self::MAX {
+        if self.specs.len() > Self::MAX {
             return Err(TriggersError::TooMany);
         }
-        for (index, spec) in self.0.iter().enumerate() {
+        for (index, spec) in self.specs.iter().enumerate() {
             spec.check()?;
-            let seen = &self.0[..index];
+            let seen = &self.specs[..index];
             let repeated = match spec.kind {
                 TriggerKind::DailyAt { .. } => seen.iter().any(|other| other.kind == spec.kind),
                 kind => seen.iter().any(|other| other.kind.word() == kind.word()),
@@ -539,7 +591,7 @@ impl ScriptTriggers {
             }
         }
         let daily = self
-            .0
+            .specs
             .iter()
             .filter(|spec| matches!(spec.kind, TriggerKind::DailyAt { .. }))
             .count();
@@ -552,8 +604,8 @@ impl ScriptTriggers {
     /// [`Self::validate`] for a change of `stored`: switching triggers on or off and removing them
     /// is allowed even when what remains breaks a limit, so such a trigger can still be stopped.
     pub fn validate_change(&self, stored: &Self) -> Result<(), TriggersError> {
-        let mut unused: Vec<&TriggerSpec> = stored.0.iter().collect();
-        let only_switched = self.0.iter().all(|spec| {
+        let mut unused: Vec<&TriggerSpec> = stored.specs.iter().collect();
+        let only_switched = self.specs.iter().all(|spec| {
             let found = unused.iter().position(|other| {
                 let enabled = spec.enabled;
                 TriggerSpec {
@@ -571,21 +623,22 @@ impl ScriptTriggers {
     }
 }
 
-impl<'de> Deserialize<'de> for ScriptTriggers {
-    /// Keeps the triggers that read and drops the others (logged), so one bad trigger does not
-    /// cost the script its other choices.
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let values = Vec::<toml::Value>::deserialize(deserializer)?;
-        let mut specs = Vec::new();
-        for value in values {
-            match value.try_into::<TriggerSpec>() {
-                Ok(spec) => specs.push(spec),
-                Err(err) => {
-                    tracing::warn!(error = %err, "ignoring a script trigger that cannot be read");
-                }
-            }
+impl Serialize for ScriptTriggers {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut sequence = serializer.serialize_seq(Some(self.specs.len() + self.unread.len()))?;
+        for spec in &self.specs {
+            sequence.serialize_element(spec)?;
         }
-        Ok(Self(specs))
+        for value in &self.unread {
+            sequence.serialize_element(value)?;
+        }
+        sequence.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ScriptTriggers {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::deserialize(deserializer).map(Self::from_values)
     }
 }
 
@@ -775,11 +828,12 @@ mod tests {
     }
 
     #[test]
-    fn a_trigger_without_any_day_is_dropped_and_a_long_jitter_is_refused() {
+    fn a_trigger_without_any_day_is_not_read_and_a_long_jitter_is_refused() {
         let none: Holder =
             toml::from_str("[[trigger]]\nkind = \"daily_at\"\ntime = \"08:00\"\ndays = []\n")
                 .expect("parse");
-        assert!(none.trigger.is_empty());
+        assert!(none.trigger.specs().is_empty());
+        assert_eq!(none.trigger.unread_count(), 1);
 
         let long = TriggerSpec {
             jitter_secs: TriggerSpec::MAX_JITTER_SECS + 1,
@@ -850,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_session_scope_is_dropped_on_load_and_refused_on_save() {
+    fn a_bad_session_scope_is_not_read_on_load_and_refused_on_save() {
         let id = SessionId::random();
         let folder = FolderId::random();
         for body in [
@@ -861,7 +915,8 @@ mod tests {
                 "[[trigger]]\nkind = \"session_connected\"\n{body}\n"
             ))
             .expect("parse");
-            assert!(holder.trigger.is_empty(), "{body}");
+            assert!(holder.trigger.specs().is_empty(), "{body}");
+            assert_eq!(holder.trigger.unread_count(), 1, "{body}");
         }
         let none = TriggerSpec {
             scope: SessionScope::Sessions(Vec::new()),
@@ -968,8 +1023,8 @@ cron = \"* * * * *\"
         let plain = toml::to_string(&stray).expect("render");
         assert!(!plain.contains("cron"), "{plain}");
 
-        let dropped: Holder = toml::from_str("[[trigger]]\nkind = \"cron\"\n").expect("parse");
-        assert!(dropped.trigger.is_empty(), "no expression at all");
+        let unread: Holder = toml::from_str("[[trigger]]\nkind = \"cron\"\n").expect("parse");
+        assert!(unread.trigger.specs().is_empty(), "no expression at all");
 
         for bad in ["0 0 5, * *", "* * * * * *", " soon "] {
             let text = format!("[[trigger]]\nkind = \"cron\"\ncron = \"{bad}\"\n");
@@ -981,7 +1036,7 @@ cron = \"* * * * *\"
     }
 
     #[test]
-    fn an_unreadable_trigger_is_dropped_and_the_others_stay() {
+    fn an_unreadable_trigger_is_kept_apart_from_the_others() {
         let text = "[[trigger]]\nkind = \"every_unlock\"\n\
                     [[trigger]]\nkind = \"on_full_moon\"\n\
                     [[trigger]]\nkind = \"daily_at\"\ntime = \"25:00\"\n\
@@ -993,5 +1048,8 @@ cron = \"* * * * *\"
             kinds,
             [TriggerKind::EveryUnlock, TriggerKind::FirstUnlockOfDay]
         );
+        assert_eq!(holder.trigger.unread_count(), 3);
+        assert_eq!(holder.trigger.validate(), Ok(()));
+        assert!(holder.trigger.readable().unread_count() == 0);
     }
 }

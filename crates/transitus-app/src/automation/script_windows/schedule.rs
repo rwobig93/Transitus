@@ -517,7 +517,7 @@ impl ScheduleDraft {
                 .filter(|spec| CronSchedule::parse(&spec.cron).is_err())
                 .cloned(),
         );
-        Ok(ScriptTriggers::new(specs))
+        Ok(self.saved.with_specs(specs))
     }
 
     /// The random spread typed in, `None` while it is untouched.
@@ -671,6 +671,10 @@ impl<'a> ScheduleView<'a> {
         let mut body = column![].spacing(style::SPACE_SM);
         if let Some(error) = self.draft.error() {
             body = body.push(ScriptText::warning(error));
+        }
+        let unread = self.draft.saved.unread_count();
+        if unread > 0 {
+            body = body.push(ScriptText::warning(strings::schedule_unread(unread)));
         }
         body = body.push(ScriptText::note(self.last_runs()));
         body = body.push(ScriptText::note(self.next_run()));
@@ -1091,10 +1095,11 @@ mod schedule_draft {
 
 #[cfg(test)]
 mod schedule_draft_cron_and_network {
-    use transitus_core::model::{ScriptEntry, ScriptIdentity};
+    use transitus_core::model::{ScriptEntry, ScriptIdentity, ScriptSettings};
 
     use super::super::draft::SettingsDraft;
     use super::*;
+    use crate::credential_origin::probe::texts;
 
     #[test]
     fn ticking_the_network_change_adds_it_like_any_switch() {
@@ -1232,5 +1237,48 @@ mod schedule_draft_cron_and_network {
 
         draft.apply(ScheduleEdit::AcPowerOnly(true));
         assert!(draft.blocks_save(), "more than a switch");
+    }
+
+    #[test]
+    fn saving_the_window_keeps_a_trigger_that_cannot_be_read_and_says_it_is_there() {
+        let dir = tempfile::tempdir().expect("dir");
+        let settings = ScriptSettings::in_config_dir(dir.path());
+        std::fs::write(
+            settings.file(),
+            "version = 1\n[[script]]\nid = \"a.lua\"\n\
+             [[script.trigger]]\nkind = \"on_full_moon\"\nphase = 3\n",
+        )
+        .expect("write");
+        let identity = ScriptIdentity::parse("a.lua").expect("identity");
+        let loaded = settings.load().for_script(&identity);
+        let kept = loaded.triggers.clone();
+        let mut draft = SettingsDraft::new(identity.clone(), loaded, Vec::new());
+        assert!(!draft.schedule().is_dirty());
+
+        for on in [true, false] {
+            draft.edit_schedule(ScheduleEdit::Fixed(FixedKind::AppStart, on));
+            let entry = draft.to_entry().expect("saved");
+            settings
+                .update(&identity, |stored| *stored = entry.clone())
+                .expect("save");
+            draft.saved(entry);
+            let stored = settings.load().triggers(&identity);
+            assert_eq!(stored.specs().len(), 1);
+            assert_eq!(stored.with_specs(Vec::new()), kept);
+        }
+
+        let context = ScheduleContext::default();
+        let footer = |draft: &ScheduleDraft| {
+            let view = ScheduleView {
+                draft,
+                editable: true,
+                context: &context,
+                warnings: Vec::new(),
+            };
+            texts(view.footer())
+        };
+        let note = strings::schedule_unread(1);
+        assert!(footer(draft.schedule()).contains(&note));
+        assert!(!footer(&ScheduleDraft::of(&ScriptTriggers::default())).contains(&note));
     }
 }

@@ -303,7 +303,7 @@ pub struct ScriptEntry {
     pub result_window: Option<ScriptResultWindow>,
     #[serde(default, rename = "parameter", skip_serializing_if = "Vec::is_empty")]
     pub parameters: Vec<ParamOverride>,
-    /// When the script runs by itself.
+    /// When the script runs by itself, and the triggers kept that cannot be read.
     #[serde(
         default,
         rename = "trigger",
@@ -842,9 +842,21 @@ impl ScriptSettings {
             Some(_) => return Err(ScriptTableProblem::IdNotString),
             None => return Err(ScriptTableProblem::NoId),
         };
-        let entry: ScriptEntry = toml::Value::Table(table)
+        // Read apart from the entry: deserializing from a value turns datetimes into text
+        let triggers = match table.remove("trigger") {
+            Some(toml::Value::Array(values)) => values,
+            Some(other) => {
+                table.insert("trigger".to_owned(), other);
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        let mut entry: ScriptEntry = toml::Value::Table(table)
             .try_into()
             .map_err(|err: toml::de::Error| ScriptTableProblem::Toml(err.message().to_owned()))?;
+        if !triggers.is_empty() {
+            entry.triggers = ScriptTriggers::from_values(triggers);
+        }
         entry.check()?;
         Ok((id, entry))
     }
@@ -1517,6 +1529,84 @@ mod tests {
 
         set(Vec::new()).expect("remove");
         assert!(lab.settings().load().triggers(&script).is_empty());
+    }
+
+    /// The `[[script.trigger]]` values of `script` in the file that are not `every_unlock`.
+    fn kept_tables(lab: &Lab, script: &str) -> Vec<toml::Value> {
+        let file: toml::Table = toml::from_str(&lab.text()).expect("toml");
+        let entry = file["script"]
+            .as_array()
+            .expect("scripts")
+            .iter()
+            .find(|entry| entry["id"].as_str() == Some(script))
+            .expect("entry");
+        let mut tables = entry["trigger"].as_array().expect("triggers").clone();
+        tables.retain(|table| table.get("kind").and_then(|k| k.as_str()) != Some("every_unlock"));
+        tables
+    }
+
+    #[test]
+    fn triggers_that_cannot_be_read_keep_their_keys_and_values_through_saves() {
+        const TABLES: [&str; 3] = [
+            "kind = \"on_full_moon\", phase = 3, since = 2026-01-02T03:04:05Z, \
+             moon = { names = [\"blue\"], next = { at = 1979-05-27 } }",
+            "kind = \"daily_at\", time = \"25:00\"",
+            "kind = \"every\", minutes = 30, extra = true",
+        ];
+        let headers: String = TABLES
+            .iter()
+            .map(|table| format!("[[script.trigger]]\n{}\n", table_lines(table)))
+            .collect();
+        // A value that is not a table can only stand in an inline array
+        let inline = format!(
+            "trigger = [{{ kind = \"every_unlock\" }}, {{ {} }}, 7]\n",
+            TABLES.join(" }, { ")
+        );
+        for triggers in [headers, inline] {
+            let lab = Lab::new();
+            lab.write(&format!(
+                "version = 1\n[[script]]\nid = \"a.lua\"\n{triggers}"
+            ));
+            let before = kept_tables(&lab, "a.lua");
+            assert!(before.len() >= TABLES.len(), "{before:?}");
+
+            for saved in ["b.lua", "a.lua", "a.lua"] {
+                lab.settings()
+                    .update(&id(saved), |entry| entry.ask = Some(AskSetting::Never))
+                    .expect("save");
+                assert_eq!(kept_tables(&lab, "a.lua"), before, "{}", lab.text());
+            }
+            let loaded = lab.settings().load();
+            assert_eq!(loaded.problem(), None);
+            assert_eq!(loaded.triggers(&id("a.lua")).unread_count(), before.len());
+        }
+    }
+
+    /// The pairs of an inline table, one per line.
+    fn table_lines(table: &str) -> String {
+        let value: toml::Table = toml::from_str(&format!("t = {{ {table} }}")).expect("table");
+        let pairs = value["t"].as_table().expect("table").iter();
+        pairs
+            .map(|(key, value)| format!("{key} = {value}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn a_script_with_only_a_kept_trigger_stays_and_never_runs() {
+        let lab = Lab::new();
+        let script = id("a.lua");
+        lab.write(
+            "version = 1\n[[script]]\nid = \"a.lua\"\n[[script.trigger]]\nkind = \"later\"\n",
+        );
+        for ask in [Some(AskSetting::Never), None] {
+            lab.settings()
+                .update(&script, |entry| entry.ask = ask)
+                .expect("save");
+            assert!(lab.text().contains("kind = \"later\""), "{}", lab.text());
+        }
+        let loaded = lab.settings().load();
+        assert_eq!(loaded.triggers(&script).unread_count(), 1);
+        assert_eq!(loaded.all_triggered().count(), 0);
     }
 
     #[test]

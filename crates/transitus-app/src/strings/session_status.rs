@@ -595,7 +595,7 @@ pub fn rdp_retry_stop_route(reason: &str) -> String {
 pub const VNC_RETRY_STOP_CREDENTIAL: &str = RDP_RETRY_STOP_CREDENTIAL;
 /// Why a VNC tab stopped reconnecting on its own: its saved session changed how it connects and
 /// the vault cannot give its password now.
-pub const VNC_RETRY_STOP_VAULT: &str = "The saved session changed and its password cannot be read from the vault (locked or missing), so the tab stopped reconnecting";
+pub const VNC_RETRY_STOP_VAULT: &str = "The saved session changed and its password cannot be read from the vault, so the tab stopped reconnecting";
 /// Why a VNC tab stopped reconnecting on its own: its saved session now connects to another
 /// server, which the password typed into the tab is not sent to.
 pub const VNC_RETRY_STOP_TYPED: &str = "The saved session now connects to another server, which the password typed into the tab is not sent to, so the tab stopped reconnecting";

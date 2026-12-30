@@ -1190,7 +1190,7 @@ impl SessionLock {
 
     /// Runs a data key rotation on a blocking thread (it re-encrypts everything and holds the
     /// vault lock until it is done).
-    fn rotate_key(
+    pub(crate) fn rotate_key(
         &mut self,
         rotation: vault_manager::Rotation,
         vault: Arc<Mutex<Vault>>,

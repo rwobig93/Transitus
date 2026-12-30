@@ -1853,6 +1853,18 @@ async fn a_proxy_credential_without_a_vault_fails_with_a_clear_error() {
 }
 
 #[tokio::test]
+async fn a_proxy_credential_of_an_unopened_vault_says_it_could_not_be_opened() {
+    let hop = ProxyHop::new(ProxyProtocol::HttpConnect, "127.0.0.1", 3128)
+        .with_credential("bob", CredentialRef::random());
+    let env = proxy_env(None);
+    env.0.auth.vault.mark_unopened();
+
+    let err = env.proxy_credentials(&hop).await.expect_err("unopened");
+
+    assert!(err.to_string().contains("could not be opened"), "{err}");
+}
+
+#[tokio::test]
 async fn a_proxy_hop_without_a_credential_resolves_to_none() {
     let hop = ProxyHop::new(ProxyProtocol::Socks4, "127.0.0.1", 1080);
     assert!(

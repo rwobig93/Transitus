@@ -9,6 +9,12 @@ pub(super) fn credentials_windows(app: &App) -> Vec<window::Id> {
 
 pub(super) fn app_with_unlocked_vault(dir: &tempfile::TempDir) -> App {
     let mut app = app_with_editors(dir);
+    unlock_new_vault(&mut app, dir);
+    app
+}
+
+/// Gives `app` a new, unlocked vault in `dir`.
+fn unlock_new_vault(app: &mut App, dir: &tempfile::TempDir) {
     let kek = transitus_vault::MasterPasswordKek::for_tests(transitus_core::logging::Secret::new(
         "master password".to_owned(),
     ))
@@ -22,7 +28,6 @@ pub(super) fn app_with_unlocked_vault(dir: &tempfile::TempDir) -> App {
         dir.path().join("scripts"),
         vault_dir,
     );
-    app
 }
 
 #[test]
@@ -53,6 +58,44 @@ fn a_vault_created_while_running_is_announced_as_in_use_without_a_restart() {
     assert_eq!(app.session_lock.state(), session_lock::VaultState::Unlocked);
     assert!(handed_out.is_filled(), "holders made at start see it");
     assert!(app.sessions.has_prompt(), "the notice that it is in use");
+}
+
+#[test]
+fn a_one_time_dialog_opened_during_a_key_rotation_gets_the_labels_when_it_ends() {
+    use crate::dialogs::vault_manager;
+    use crate::session::prompt::SavedCredentials;
+    use transitus_vault::{EntryKind, VaultEntry};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = tab_context_menu::app_with_links(&dir);
+    unlock_new_vault(&mut app, &dir);
+    let vault = app.session_lock.vault().expect("vault");
+    let secret = transitus_core::logging::Secret::new("hunter2".to_owned());
+    let entry = VaultEntry::new(EntryKind::Password(secret))
+        .with_label("prod bastion")
+        .expect("label");
+    vault
+        .lock()
+        .expect("vault lock")
+        .put_entry(&entry)
+        .expect("store the credential");
+    let saved = tab_context_menu::telnet_session(&dir);
+    let rotation = vault_manager::Rotation::through_the_keyring();
+    let _ = app.session_lock.rotate_key(rotation, vault);
+    let _ = app.session_tree_action(session_tree::Action::ChooseOneTimeConnect(saved));
+    let listed = |app: &App| {
+        let open = app.one_time_dialog.as_ref().expect("the dialog");
+        match open.dialog.saved() {
+            SavedCredentials::Available(names) => names[0].display().to_owned(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(listed(&app), strings::credential_label(entry.id));
+
+    let rotated = vault_manager::Message::Rotated(Ok(()));
+    let _ = app.update(Message::VaultManager(rotated));
+
+    assert_eq!(listed(&app), "prod bastion");
 }
 
 /// An app whose scripts have `triggers`, with the automation open on `dir`.

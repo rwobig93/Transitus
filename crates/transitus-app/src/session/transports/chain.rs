@@ -190,9 +190,12 @@ impl ChainEnvironment for AppChainEnv {
                 ));
             };
             let provider = self.0.auth.credentials(None).ok_or_else(|| {
-                CredentialError::Vault(
-                    "there is no credential vault for the proxy credential".into(),
-                )
+                CredentialError::Vault(if self.0.auth.vault.is_unopened() {
+                    "the proxy credential cannot be read because the vault could not be opened"
+                        .into()
+                } else {
+                    "there is no credential vault for the proxy credential".into()
+                })
             })?;
             ProxyCredentials::from_vault(provider.as_ref(), credential, username)
                 .await

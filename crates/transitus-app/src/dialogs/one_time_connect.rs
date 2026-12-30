@@ -148,6 +148,11 @@ impl OneTimeConnectDialog {
             .chain(widget::operation::focus(PROTOCOL_ID))
     }
 
+    #[cfg(test)]
+    pub fn saved(&self) -> &SavedCredentials {
+        &self.saved
+    }
+
     /// The vault credentials the Saved method lists, as the vault stands now.
     pub fn set_saved(&mut self, saved: SavedCredentials) {
         self.entry.set_saved(saved.clone());

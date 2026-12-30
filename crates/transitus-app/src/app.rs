@@ -569,6 +569,7 @@ impl App {
         }
         if self.session_lock.take_unlisted() {
             self.refresh_editor_credentials();
+            self.refresh_saved_credentials();
         }
         if self.session_lock.state() != vault {
             self.refresh_editor_credentials();

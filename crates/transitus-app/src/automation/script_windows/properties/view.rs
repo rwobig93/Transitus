@@ -406,7 +406,12 @@ impl PropertiesWindow {
                 warnings.push(strings::schedule_param_needs_default(&parameter.name));
             }
         }
-        if caps.needs_vault {
+        let unopened = self.vault.as_ref().is_some_and(|vault| vault.is_unopened());
+        if caps.needs_vault && unopened {
+            if !kinds.is_empty() {
+                warnings.push(strings::SCHEDULE_VAULT_UNOPENED.to_owned());
+            }
+        } else if caps.needs_vault {
             let locks = kinds.contains(&TriggerKind::OnVaultLock);
             if locks {
                 warnings.push(strings::SCHEDULE_LOCK_SKIPS.to_owned());

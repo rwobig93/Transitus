@@ -421,6 +421,43 @@ fn a_vault_created_after_the_panel_opened_resolves_a_vault_reference() {
 }
 
 #[test]
+fn a_press_and_an_invoke_say_that_the_vault_could_not_be_opened() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let id = CredentialRef::random();
+    let login = bar(
+        "Login",
+        &[("Password", send(&format!("{{vault:{}}}\\r", id.0)))],
+    );
+    let bar_id = login.id;
+    let slot = VaultSlot::default();
+    slot.mark_unopened();
+    let mut panel = ButtonBarPanel::default();
+    panel.open(dir.path(), dir.path(), slot);
+    panel.save_bar(&login).expect("save bar");
+    panel.bars.push(login);
+    let tab = active(None);
+    panel.set_active(Some(tab.clone()));
+    let sink = Recorder::with_sessions(vec![tab.clone()]);
+
+    let _ = panel.update(Message::Pressed(0), &sink);
+    let pressed = panel.notice.clone();
+    let grant = VaultAccess::only([id]);
+    let invoked = panel.invoke(tab.tab, bar_id, 0, None, &grant, &sink);
+
+    assert_eq!(
+        pressed.as_deref(),
+        Some(strings::BUTTON_BARS_VAULT_UNOPENED)
+    );
+    assert_eq!(
+        invoked.err(),
+        Some(InvokeError::Failed(
+            strings::BUTTON_BARS_VAULT_UNOPENED.to_owned()
+        ))
+    );
+    assert!(sink.written().is_empty());
+}
+
+#[test]
 fn a_locked_vault_asks_once_and_then_sends_the_same_string() {
     let mut rig = LockedRig::new("user{delay:10ms}{vault:ID}\\r", true, true);
     let sink = Recorder::default();

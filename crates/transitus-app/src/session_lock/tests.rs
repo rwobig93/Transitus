@@ -323,6 +323,7 @@ fn a_vault_that_cannot_be_opened_is_reported_and_left_alone() {
     assert!(start.vault.is_none());
     assert!(start.problem.is_some());
     let lock = SessionLock::at_start(start);
+    assert_eq!(lock.state(), VaultState::Unopened);
     assert!(lock.vault_slot().is_unopened());
     assert_eq!(
         lock.vault_slot().tag_credentials(),
@@ -1243,6 +1244,7 @@ fn a_vault_that_cannot_be_opened_is_not_offered_to_be_created() {
         dir.path().join("vault"),
     );
 
+    assert_eq!(lock.state(), VaultState::Unopened);
     assert_eq!(toolbar_icons(&lock), [Icon::TriangleAlert]);
     let ManagerOpening::Notice(notice) = lock.open_manager() else {
         panic!("the manager offers no new vault");

@@ -1126,6 +1126,7 @@ impl ProtocolPane {
                     .context
                     .scripts
                     .clone_from(&self.offers.scoped_scripts);
+                setup.context.vault_unopened = self.offers.vault_unopened;
                 if let Some(choices) = &self.hosts {
                     setup.context.set_host(choices);
                 }
@@ -1234,6 +1235,7 @@ impl TabPane for ProtocolPane {
     fn open(data_root: &Path, offers: &PaneOffers) -> io::Result<Self> {
         let mut unread = Setup::unread(data_root, offers.policy.clone());
         unread.context.scripts.clone_from(&offers.scoped_scripts);
+        unread.context.vault_unopened = offers.vault_unopened;
         let setup = Arc::new(unread);
         let pane = Panes::open(ProfileProtocol::Ssh, data_root, offers)?;
         Ok(Self {

@@ -340,6 +340,8 @@ pub struct ProfileEditors {
     scoped_scripts: Option<ScriptOffer>,
     /// The vault's credentials a button can name, as of the last [`Self::refresh_credentials`].
     credentials: Arc<[CredentialName]>,
+    /// The vault could not be opened, which the editors opened from now on say.
+    vault_unopened: bool,
     dialog: Option<Dialog>,
     /// Shows the file dialogs editors ask for.
     picker: Arc<dyn FilePicker>,
@@ -401,6 +403,7 @@ impl ProfileEditors {
             script_params: Arc::default(),
             scoped_scripts: None,
             credentials: Arc::default(),
+            vault_unopened: false,
             dialog: None,
             picker,
             window: None,
@@ -547,6 +550,11 @@ impl ProfileEditors {
         self.data_dir = Some(data_dir.to_owned());
     }
 
+    /// Says that the vault could not be opened; the app calls it once, before any dialog opens.
+    pub fn set_vault_unopened(&mut self, unopened: bool) {
+        self.vault_unopened = unopened;
+    }
+
     /// Sets the names of the library scripts a button bar may run (`None` while the library
     /// cannot be read) for the open editor and the types opened from now on; the app calls it
     /// just before it opens the dialog and whenever the library may have changed.
@@ -648,6 +656,7 @@ impl ProfileEditors {
             script_params: Arc::clone(&self.script_params),
             scoped_scripts: self.scoped_scripts.clone(),
             credentials: Arc::clone(&self.credentials),
+            vault_unopened: self.vault_unopened,
             policy: self.policy.clone(),
             provided: transitus_core::settings::ProvidedProfiles::installed(),
             list_split: self.list_split,

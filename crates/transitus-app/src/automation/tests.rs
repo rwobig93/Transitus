@@ -1562,7 +1562,10 @@ async fn the_gui_host_reads_a_vault_created_after_it_was_built() {
     let host = GuiHost::new(events, slot.clone());
     let not_open = host.vault_entries().await.expect_err("no vault yet");
     assert_eq!(not_open.kind, ErrorKind::Unavailable);
-    assert_eq!(not_open.message, "the vault is not open");
+    assert_eq!(not_open.message, "there is no vault");
+    slot.mark_unopened();
+    let unopened = host.vault_entries().await.expect_err("not opened");
+    assert_eq!(unopened.message, "the vault could not be opened");
 
     let dir = tempfile::tempdir().expect("vault folder");
     let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");

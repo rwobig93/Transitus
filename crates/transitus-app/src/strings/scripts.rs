@@ -566,6 +566,8 @@ pub const SCHEDULE_ERR_INTERVAL_HIGH: &str = "Run every allows at most 1440 minu
 pub const SCHEDULE_PAUSED: &str = "Automatic runs are paused (Pause automatic runs in Settings or in the Scripts panel), so none of these run until you resume them";
 pub const SCHEDULE_WAITS_FOR_VAULT: &str =
     "This script reads the vault, so its automatic runs wait until the vault is unlocked";
+pub const SCHEDULE_VAULT_UNOPENED: &str = "This script reads the vault, so its automatic runs cannot \
+     start: the vault could not be opened";
 pub const SCHEDULE_LOCK_SKIPS: &str = "This script reads the vault, which is already locked when On vault lock fires, so that run is skipped";
 pub const SCHEDULE_SECRETS_OFF: &str = "An administrator policy stops scripts from reading vault secrets, so this script's automatic runs cannot use its secret parameters";
 pub const SCHEDULE_BUILTIN_OFF: &str = "Running built-in scripts is turned off (Allow running built-in scripts in Settings), so automatic runs of this script are skipped";

@@ -463,6 +463,8 @@ pub struct SettingsModel {
     /// The proxy rows' draft, and the vault credentials its picker offers.
     proxy: ProxyForm,
     credentials: Vec<CredentialName>,
+    /// The vault could not be opened, so the proxy picker has nothing to offer.
+    vault_unopened: bool,
     /// Changes the app has to carry out for the panels and the theme files.
     requests: Vec<SettingsRequest>,
     /// The Delete button of a theme that asked a question that is not answered yet.
@@ -579,6 +581,7 @@ impl SettingsModel {
             font_families: FontFamilies::default(),
             proxy,
             credentials: Vec::new(),
+            vault_unopened: false,
             requests: Vec::new(),
             pending_theme_delete: None,
             broken_themes: Vec::new(),
@@ -600,6 +603,11 @@ impl SettingsModel {
     /// the vault's entries or lock state change.
     pub fn set_credentials(&mut self, credentials: Vec<CredentialName>) {
         self.credentials = credentials;
+    }
+
+    /// Says that the vault could not be opened; that holds until the app ends.
+    pub fn set_vault_unopened(&mut self, unopened: bool) {
+        self.vault_unopened = unopened;
     }
 
     /// Sets the font families the family rows offer, from the installed fonts; the app calls it

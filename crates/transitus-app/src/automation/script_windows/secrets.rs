@@ -24,6 +24,11 @@ pub type SecretEntry = (ScriptSecretName, Result<Vec<ScriptIdentity>, String>);
 pub trait SecretVault: Send + Sync {
     /// Whether there is a vault and whether it is unlocked.
     fn state(&self) -> VaultState;
+    /// Whether the vault could not be opened; unlike [`Self::state`] it never waits for the
+    /// vault.
+    fn is_unopened(&self) -> bool {
+        false
+    }
     /// The script secrets sorted by name, each with the scripts it lists as allowed to read it
     /// (an error for a list that cannot be read), in one call; only asked while the vault is
     /// unlocked.
@@ -49,6 +54,8 @@ pub trait SecretVault: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretListing {
     NoVault,
+    /// There is a vault, but it could not be opened.
+    Unopened,
     Locked,
     Open {
         names: Vec<ScriptSecretName>,
@@ -65,6 +72,7 @@ impl SecretListing {
     pub fn read(vault: &dyn SecretVault, script: &ScriptIdentity) -> Self {
         match vault.state() {
             VaultState::Missing => Self::NoVault,
+            VaultState::Unopened => Self::Unopened,
             VaultState::Locked => Self::Locked,
             VaultState::Unlocked => match vault.secrets() {
                 Ok(secrets) => {
@@ -89,7 +97,7 @@ impl SecretListing {
     pub fn names(&self) -> &[ScriptSecretName] {
         match self {
             Self::Open { names, .. } => names,
-            Self::NoVault | Self::Locked | Self::Failed(_) => &[],
+            Self::NoVault | Self::Unopened | Self::Locked | Self::Failed(_) => &[],
         }
     }
 
@@ -120,6 +128,8 @@ pub struct EntryChoice {
 #[derive(Clone, Debug)]
 pub enum EntryListing {
     NoVault,
+    /// There is a vault, but it could not be opened.
+    Unopened,
     Locked,
     Open(Vec<EntryChoice>),
     /// The vault is unlocked but the entries could not be read.
@@ -131,6 +141,7 @@ impl EntryListing {
     pub fn read(vault: &dyn SecretVault) -> Self {
         match vault.state() {
             VaultState::Missing => Self::NoVault,
+            VaultState::Unopened => Self::Unopened,
             VaultState::Locked => Self::Locked,
             VaultState::Unlocked => match vault.entries() {
                 Ok(entries) => Self::Open(entries),
@@ -143,7 +154,7 @@ impl EntryListing {
     pub fn names(&self) -> Vec<CredentialName> {
         match self {
             Self::Open(entries) => entries.iter().map(|entry| entry.name.clone()).collect(),
-            Self::NoVault | Self::Locked | Self::Failed(_) => Vec::new(),
+            Self::NoVault | Self::Unopened | Self::Locked | Self::Failed(_) => Vec::new(),
         }
     }
 
@@ -154,7 +165,7 @@ impl EntryListing {
                 .iter()
                 .find(|choice| choice.name.id == entry)
                 .map_or(&[], |choice| choice.fields.as_slice()),
-            Self::NoVault | Self::Locked | Self::Failed(_) => &[],
+            Self::NoVault | Self::Unopened | Self::Locked | Self::Failed(_) => &[],
         }
     }
 }
@@ -187,7 +198,7 @@ impl HostVault {
             .host
             .vault_slot()
             .get()
-            .ok_or_else(|| GrantError::NoVault.to_string())?;
+            .ok_or_else(|| self.host.no_vault_reason().to_owned())?;
         read(&vault.lock_recover())
     }
 }
@@ -195,10 +206,15 @@ impl HostVault {
 impl SecretVault for HostVault {
     fn state(&self) -> VaultState {
         match self.host.vault_slot().get() {
+            None if self.is_unopened() => VaultState::Unopened,
             None => VaultState::Missing,
             Some(vault) if vault.lock_recover().is_unlocked() => VaultState::Unlocked,
             Some(_) => VaultState::Locked,
         }
+    }
+
+    fn is_unopened(&self) -> bool {
+        self.host.vault_slot().is_unopened()
     }
 
     fn secrets(&self) -> Result<Vec<SecretEntry>, String> {

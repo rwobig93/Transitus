@@ -484,7 +484,7 @@ pub(super) struct Review {
 }
 
 impl Review {
-    fn new(prepared: Prepared) -> Self {
+    fn new(prepared: Prepared, vault_unopened: bool) -> Self {
         let mut new = Vec::new();
         let mut identical = Vec::new();
         let mut conflicts = Vec::new();
@@ -529,7 +529,7 @@ impl Review {
         let scripts = prepared
             .script_changes()
             .iter()
-            .map(|change| clean(&strings::import_script_change(change)))
+            .map(|change| clean(&strings::import_script_change(change, vault_unopened)))
             .collect();
         Self {
             has_defaults: prepared.has_default_profiles(),
@@ -924,7 +924,7 @@ impl ImportWizard {
         match prepared {
             Ok(prepared) => {
                 self.passphrase.clear();
-                let review = Review::new(prepared);
+                let review = Review::new(prepared, self.vault == VaultState::Unopened);
                 let focus = review.first_focus();
                 self.step = Step::Preview(Box::new(review));
                 Some(Effect::Focus(focus))

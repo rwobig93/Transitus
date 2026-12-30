@@ -965,6 +965,13 @@ impl ButtonBarPanel {
         }
     }
 
+    /// Whether the app's vault could not be opened.
+    fn vault_unopened(&self) -> bool {
+        self.links
+            .as_ref()
+            .is_some_and(|links| links.vault.is_unopened())
+    }
+
     /// Refuses a string that types an entry whose allowed scripts do not name `script`, before
     /// anything is read from the vault. A locked vault says so, as the send would.
     fn check_entry_scripts(
@@ -977,6 +984,11 @@ impl ButtonBarPanel {
                 Err(VaultError::Locked) => {
                     return Err(InvokeError::Failed(
                         strings::BUTTON_BARS_VAULT_LOCKED.to_owned(),
+                    ));
+                }
+                Err(VaultError::NotInitialized) if self.vault_unopened() => {
+                    return Err(InvokeError::Failed(
+                        strings::BUTTON_BARS_VAULT_UNOPENED.to_owned(),
                     ));
                 }
                 allowed => {

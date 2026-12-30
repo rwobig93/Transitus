@@ -494,12 +494,16 @@ impl SettingsModel {
                 .find(|choice| choice.value == current)
                 .map(|choice| choice.label)
                 .unwrap_or_default();
-            rows.push(row(
+            let mut credential = row(
                 RowId::ProxyCredential,
                 strings::LABEL_PROXY_CREDENTIAL,
                 shown,
                 Some(FieldId::ProxyCredential),
-            ));
+            );
+            if self.vault_unopened && credential.state == RowState::Editable {
+                credential.status = Some(strings::EDITOR_VAULT_UNOPENED);
+            }
+            rows.push(credential);
         }
         let mut apply = row(
             RowId::ProxyApply,
@@ -520,7 +524,7 @@ impl SettingsModel {
         &self,
         current: Option<CredentialRef>,
     ) -> Vec<PickerChoice<Option<CredentialRef>>> {
-        credential_choices(&self.credentials, current)
+        credential_choices(&self.credentials, current, self.vault_unopened)
     }
 
     /// The Send to sessions card of the Panels section.

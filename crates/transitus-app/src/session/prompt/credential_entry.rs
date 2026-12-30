@@ -74,6 +74,8 @@ pub enum SavedCredentials {
     /// The vault is locked: the method shows the way to unlock it.
     #[default]
     Locked,
+    /// The vault could not be opened: the method says so.
+    Unopened,
     /// The credentials to choose from.
     Available(Vec<CredentialName>),
 }
@@ -378,7 +380,7 @@ impl CredentialEntry {
 
     fn saved_choices(&self) -> Vec<SavedChoice> {
         match &self.saved {
-            SavedCredentials::Locked => Vec::new(),
+            SavedCredentials::Locked | SavedCredentials::Unopened => Vec::new(),
             SavedCredentials::Available(names) => names
                 .iter()
                 .map(|name| SavedChoice {
@@ -504,6 +506,9 @@ impl CredentialEntry {
                     .spacing(8)
                     .align_y(Alignment::Center),
                 );
+            }
+            SavedCredentials::Unopened => {
+                content = content.push(text(strings::EDITOR_VAULT_UNOPENED).size(13));
             }
             SavedCredentials::Available(_) if choices.is_empty() => {
                 content = content.push(text(strings::PROMPT_SAVED_NONE).size(13));

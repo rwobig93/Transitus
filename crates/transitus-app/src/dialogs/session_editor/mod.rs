@@ -1267,7 +1267,8 @@ fn editor_tab<'a>(
                 Some(scripts) => column![
                     general,
                     fields.section(SectionId::Scripts, || {
-                        scripts.view(&state.context().credentials)
+                        let context = state.context();
+                        scripts.view(&context.credentials, context.vault_unopened)
                     })
                 ]
                 .spacing(fields::ROW_GAP)

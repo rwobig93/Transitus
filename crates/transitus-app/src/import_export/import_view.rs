@@ -268,6 +268,7 @@ impl ImportWizard {
     fn credentials_card(&self, waiting: usize) -> Element<'_, Message> {
         let reason = match self.vault {
             VaultState::Missing => strings::IMPORT_CREDENTIALS_NO_VAULT,
+            VaultState::Unopened => strings::IMPORT_CREDENTIALS_UNOPENED,
             VaultState::Locked | VaultState::Unlocked => strings::IMPORT_CREDENTIALS_LOCKED,
         };
         let mut actions = ButtonRow::new();

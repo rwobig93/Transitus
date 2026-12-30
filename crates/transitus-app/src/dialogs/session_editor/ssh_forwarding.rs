@@ -714,6 +714,7 @@ fn forwards_view<'a>(
         list = list.push(forward_view(
             index,
             &context.credentials,
+            context.vault_unopened,
             draft,
             &problems,
             true,
@@ -733,10 +734,11 @@ fn forwards_view<'a>(
 /// and messages as the session editor's rows, without the button that drops the row.
 pub fn forward_row_view<'a>(
     credentials: &[CredentialName],
+    vault_unopened: bool,
     draft: &ForwardRow,
     problems: &[ForwardProblem],
 ) -> Element<'a, Option<RowEdit>> {
-    forward_view(0, credentials, draft, problems, false).map(row_edit_of)
+    forward_view(0, credentials, vault_unopened, draft, problems, false).map(row_edit_of)
 }
 
 /// One forward row as a card of fields. `removable` adds the button that drops the row from the
@@ -744,6 +746,7 @@ pub fn forward_row_view<'a>(
 pub fn forward_view<'a>(
     index: usize,
     credentials: &[CredentialName],
+    vault_unopened: bool,
     draft: &ForwardRow,
     problems: &[ForwardProblem],
     removable: bool,
@@ -819,7 +822,7 @@ pub fn forward_view<'a>(
             block = block
                 .push(text(strings::EDITOR_FORWARD_SOCKS_CREDENTIAL).size(style::TEXT_SM))
                 .push(choice_list(
-                    credential_choices(credentials, draft.credential),
+                    credential_choices(credentials, draft.credential, vault_unopened),
                     Some(&draft.credential),
                     move |value| edit(RowEdit::SocksCredential(value)),
                 ))

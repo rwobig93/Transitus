@@ -29,15 +29,15 @@ fn an_imported_script_says_how_many_sessions_and_profiles_get_defaults() {
     };
 
     assert_eq!(
-        import_script_change(&change(0)),
+        import_script_change(&change(0), false),
         "backup.lua: choices change"
     );
     assert_eq!(
-        import_script_change(&change(1)),
+        import_script_change(&change(1), false),
         "backup.lua: choices change; defaults for 1 more session or protocol profile"
     );
     assert_eq!(
-        import_script_change(&change(3)),
+        import_script_change(&change(3), false),
         "backup.lua: choices change; defaults for 3 more sessions or protocol profiles"
     );
     let unmatched = ScriptChange {
@@ -45,9 +45,14 @@ fn an_imported_script_says_how_many_sessions_and_profiles_get_defaults() {
         ..change(0)
     };
     assert_eq!(
-        import_script_change(&unmatched),
+        import_script_change(&unmatched, false),
         "backup.lua: choices change; the vault entry is not found here for `server`, \
          `user`, which use their next default"
+    );
+    assert_eq!(
+        import_script_change(&unmatched, true),
+        "backup.lua: choices change; the vault could not be opened, so the vault entry cannot \
+         be looked up for `server`, `user`, which use their next default"
     );
     let kept = |state| ScriptChange {
         state,
@@ -59,7 +64,7 @@ fn an_imported_script_says_how_many_sessions_and_profiles_get_defaults() {
         (ScriptState::Same, "backup.lua: same as here; "),
     ] {
         assert_eq!(
-            import_script_change(&kept(state)),
+            import_script_change(&kept(state), false),
             format!(
                 "{start}the triggers here stay because the ones of the file or the ones here \
                  cannot be used"

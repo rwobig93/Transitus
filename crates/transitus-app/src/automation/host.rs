@@ -719,6 +719,15 @@ impl GuiHost {
         Box::pin(async move { ask_ui(&calls, call).await })
     }
 
+    /// Why the app has no vault to read, for a script's error or the log.
+    pub(crate) fn no_vault_reason(&self) -> &'static str {
+        if self.vault.is_unopened() {
+            "the vault could not be opened"
+        } else {
+            "there is no vault"
+        }
+    }
+
     /// Runs `read` on the vault the app has now; an error without one.
     fn with_vault<T>(
         &self,
@@ -727,7 +736,7 @@ impl GuiHost {
         let vault = self
             .vault
             .get()
-            .ok_or_else(|| ApiError::new(ErrorKind::Unavailable, "the vault is not open"))?;
+            .ok_or_else(|| ApiError::new(ErrorKind::Unavailable, self.no_vault_reason()))?;
         read(&vault.lock_recover())
     }
 
@@ -758,7 +767,12 @@ impl GuiHost {
             Err(err) => Err(err),
         };
         log_script_secret(origin, call, call.outcome(&result));
-        result.map_err(|err| ScriptSecretCall::api_error(&err))
+        result.map_err(|err| match err {
+            VaultError::NotInitialized => {
+                ApiError::new(ErrorKind::Unavailable, self.no_vault_reason())
+            }
+            err => ScriptSecretCall::api_error(&err),
+        })
     }
 
     /// The password of vault entry `id` for the caller `origin`: a link is read from its
@@ -813,10 +827,7 @@ impl GuiHost {
     ) -> Result<(), ApiError> {
         self.unlocked_vault(origin).await.map_err(|err| {
             let message = match err {
-                VaultError::NotInitialized if self.vault.is_unopened() => {
-                    "the vault could not be opened"
-                }
-                VaultError::NotInitialized => "there is no vault",
+                VaultError::NotInitialized => self.no_vault_reason(),
                 _ => "the vault is locked or cannot be read",
             };
             ApiError::new(ErrorKind::Unavailable, message)
@@ -833,7 +844,7 @@ impl GuiHost {
         let vault = self
             .vault
             .get()
-            .ok_or_else(|| ApiError::new(ErrorKind::Unavailable, "the vault is not open"))?;
+            .ok_or_else(|| ApiError::new(ErrorKind::Unavailable, self.no_vault_reason()))?;
         let read = self.vault.sources().read_asking(vault, id, reader).await;
         match read {
             Ok(loaded) => match &loaded.into_value().kind {
@@ -884,7 +895,7 @@ impl GuiHost {
         let vault = match self.unlocked_vault(origin).await {
             Ok(vault) => vault,
             Err(VaultError::NotInitialized) => {
-                return Ok(VaultValues::missing(&requests, "there is no vault"));
+                return Ok(VaultValues::missing(&requests, self.no_vault_reason()));
             }
             Err(err) => return Err(err),
         };
@@ -927,6 +938,9 @@ impl GuiHost {
                 Ok(vault) => AllowedScriptGrant { script, name }
                     .apply(&mut vault.lock_recover())
                     .map_err(GrantError::from),
+                Err(VaultError::NotInitialized) if self.vault.is_unopened() => {
+                    Err(GrantError::Vault(self.no_vault_reason().to_owned()))
+                }
                 Err(err) => Err(GrantError::from(err)),
             }
         };
@@ -1338,7 +1352,12 @@ impl Host for GuiHost {
                 Err(err) => Err(err),
             };
             log_vault_tags(&origin, id, &tags, &result);
-            result.map_err(|err| VaultTagWrite::api_error(&err))
+            result.map_err(|err| match err {
+                VaultError::NotInitialized => {
+                    ApiError::new(ErrorKind::Unavailable, self.no_vault_reason())
+                }
+                err => VaultTagWrite::api_error(&err),
+            })
         })
     }
 

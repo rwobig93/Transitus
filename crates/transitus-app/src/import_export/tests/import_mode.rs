@@ -704,6 +704,21 @@ fn a_wrong_passphrase_or_a_missing_folder_stays_on_the_source_with_the_reason() 
 }
 
 #[test]
+fn import_names_a_vault_that_could_not_be_opened() {
+    let data = Data::new();
+    let file = export_file(&data, true);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut wizard = Wizard::empty(dir.path(), None, VaultState::Unopened);
+
+    import_native(&mut wizard, &file);
+
+    let shown = crate::widgets::test_support::texts::texts(wizard.wizard.view());
+    let has = |value: &str| shown.iter().any(|text| text == value);
+    assert!(has(strings::IMPORT_CREDENTIALS_UNOPENED), "{shown:?}");
+    assert!(!has(strings::IMPORT_CREDENTIALS_NO_VAULT), "{shown:?}");
+}
+
+#[test]
 fn a_read_answer_nobody_waits_for_is_dropped() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut wizard = Wizard::empty(dir.path(), None, VaultState::Missing);

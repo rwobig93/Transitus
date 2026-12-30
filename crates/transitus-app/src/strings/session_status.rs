@@ -276,6 +276,8 @@ fn forward_listen(address: &str, port: impl Display) -> String {
 
 pub const SESSION_SOCKS_LOGIN_NO_VAULT: &str =
     "there is no credential vault to read the SOCKS login from";
+pub const SESSION_SOCKS_LOGIN_VAULT_UNOPENED: &str =
+    "the SOCKS login cannot be read because the vault could not be opened";
 pub const SESSION_SOCKS_LOGIN_NO_USERNAME: &str = "the SOCKS login credential has no user name";
 pub const SESSION_SOCKS_LOGIN_NOT_A_PASSWORD: &str = "the SOCKS login credential is not a password";
 pub const SESSION_SOCKS_LOGIN_LENGTH: &str =

@@ -128,6 +128,10 @@ pub trait ProfileEditor: Sized {
     /// it.
     fn set_credentials(&mut self, _credentials: Arc<[CredentialName]>) {}
 
+    /// Tells the editor that the vault could not be opened; called after every `open`. Editors
+    /// without a hint of their own ignore it.
+    fn set_vault_unopened(&mut self, _unopened: bool) {}
+
     /// The control to focus after the last edit moved or removed the one that had focus; taken
     /// once.
     fn take_focus(&mut self) -> Option<Id> {
@@ -212,6 +216,8 @@ pub struct PaneOffers {
     /// The scripts whose parameters get defaults per protocol profile.
     pub scoped_scripts: Option<ScriptOffer>,
     pub credentials: Arc<[CredentialName]>,
+    /// The vault could not be opened, so it has no credentials to offer.
+    pub vault_unopened: bool,
     /// The session fields the administrator policy locks, for the forms of protocol profiles.
     pub policy: FieldPolicy,
     /// The protocol profiles the administrator policy provides, listed read-only.
@@ -290,6 +296,7 @@ where
         let env = Env::open(data_root)?.with_provided(&offers.provided);
         let mut pane = Self::over(env, offers.scripts.clone());
         pane.shell.set_credentials(Arc::clone(&offers.credentials));
+        pane.shell.set_vault_unopened(offers.vault_unopened);
         pane.shell
             .set_hidden_scripts(Arc::clone(&offers.hidden_scripts));
         pane.shell
@@ -569,6 +576,8 @@ pub struct Shell<E: ProfileEditor> {
     script_params: Arc<ScriptParams>,
     /// The vault credentials handed to every editor the shell opens.
     credentials: Arc<[CredentialName]>,
+    /// Handed to every editor the shell opens.
+    vault_unopened: bool,
     /// The saves, deletes and changes of the default that reached the stores since the last
     /// [`Self::take_changes`].
     changes: Vec<StoredChange<IdOf<E>>>,
@@ -591,6 +600,7 @@ impl<E: ProfileEditor> Shell<E> {
             hidden_scripts: Arc::default(),
             script_params: Arc::default(),
             credentials: Arc::default(),
+            vault_unopened: false,
             changes: Vec::new(),
             list_split: PROFILE_LIST_SPLIT_DEFAULT,
             list_split_done: None,
@@ -673,12 +683,22 @@ impl<E: ProfileEditor> Shell<E> {
         self.credentials = credentials;
     }
 
+    /// Says to the open editor and the ones opened from now on that the vault could not be
+    /// opened.
+    pub fn set_vault_unopened(&mut self, unopened: bool) {
+        if let Some(current) = self.current.as_mut() {
+            current.editor.set_vault_unopened(unopened);
+        }
+        self.vault_unopened = unopened;
+    }
+
     fn offers(&self) -> Offers<'_> {
         Offers {
             scripts: &self.scripts,
             hidden_scripts: &self.hidden_scripts,
             script_params: &self.script_params,
             credentials: &self.credentials,
+            vault_unopened: self.vault_unopened,
         }
     }
 
@@ -1192,6 +1212,7 @@ struct Offers<'a> {
     hidden_scripts: &'a Arc<[String]>,
     script_params: &'a Arc<ScriptParams>,
     credentials: &'a Arc<[CredentialName]>,
+    vault_unopened: bool,
 }
 
 impl<E: ProfileEditor> Current<E> {
@@ -1209,6 +1230,7 @@ impl<E: ProfileEditor> Current<E> {
         editor.set_hidden_scripts(Arc::clone(offers.hidden_scripts));
         editor.set_script_params(Arc::clone(offers.script_params));
         editor.set_credentials(Arc::clone(offers.credentials));
+        editor.set_vault_unopened(offers.vault_unopened);
         Self {
             name: profile.name().to_owned(),
             editor,

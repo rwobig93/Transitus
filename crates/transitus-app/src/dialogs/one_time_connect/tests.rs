@@ -203,6 +203,20 @@ fn a_saved_credential_is_listed_unfiltered_and_can_be_chosen() {
 }
 
 #[test]
+fn an_unopened_vault_is_named_in_place_of_the_saved_list() {
+    let mut dialog = dialog();
+    dialog.set_saved(SavedCredentials::Unopened);
+    own(&mut dialog, false);
+    let _ = dialog.update(Message::Entry(EntryMessage::Method(EntryMethod::Saved)));
+
+    let shown = crate::widgets::test_support::texts::texts(dialog.view());
+
+    let has = |value: &str| shown.iter().any(|text| text == value);
+    assert!(has(strings::EDITOR_VAULT_UNOPENED), "{shown:?}");
+    assert!(!has(strings::PROMPT_SAVED_NONE), "{shown:?}");
+}
+
+#[test]
 fn a_typed_key_file_connects_and_cancel_connects_nothing() {
     let mut dialog = dialog();
     let _ = dialog.update(Message::Cancel);

@@ -117,6 +117,20 @@ fn applying_a_custom_http_proxy_saves_it_and_it_reaches_the_effective_settings()
 }
 
 #[test]
+fn an_unopened_vault_is_named_on_the_proxy_credential_which_is_kept() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    let (credential, _) = vault_entry("proxy login");
+    model.set_vault_unopened(true);
+    model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
+    model.update(Message::ProxyCredentialSelected(Some(credential)));
+
+    let row = proxy_row(&model, RowId::ProxyCredential);
+
+    assert_eq!(row.value, strings::credential_unopened_label(credential));
+    assert_eq!(row.status, Some(strings::EDITOR_VAULT_UNOPENED));
+}
+
+#[test]
 fn a_socks5_proxy_takes_a_version_and_socks4_has_no_credential() {
     let (mut model, _dir) = model_with(LockedFields::default());
     let (credential, entry) = vault_entry("proxy login");

@@ -29,6 +29,9 @@ impl PropertiesWindow {
                     strings::SCRIPT_PROPS_VAULT_NO_VAULT.to_owned(),
                 ));
             }
+            Some(EntryListing::Unopened) => {
+                body = body.push(ScriptText::note(strings::EDITOR_VAULT_UNOPENED.to_owned()));
+            }
             Some(EntryListing::Failed(error)) => {
                 body = body.push(ScriptText::warning(
                     strings::script_props_vault_entries_failed(error),
@@ -38,7 +41,8 @@ impl PropertiesWindow {
         }
         let listing = self.entries.as_ref();
         let names = listing.map(EntryListing::names).unwrap_or_default();
-        let entries = credential_choices(&names, pick.entry);
+        let unopened = matches!(listing, Some(EntryListing::Unopened));
+        let entries = credential_choices(&names, pick.entry, unopened);
         let entry = entries
             .iter()
             .find(|choice| choice.value == pick.entry)
@@ -125,6 +129,9 @@ impl PropertiesWindow {
             }
             Some(SecretListing::NoVault) => {
                 body = body.push(ScriptText::note(strings::SCRIPT_PROPS_NO_VAULT.to_owned()));
+            }
+            Some(SecretListing::Unopened) => {
+                body = body.push(ScriptText::note(strings::EDITOR_VAULT_UNOPENED.to_owned()));
             }
             Some(SecretListing::Failed(error)) => {
                 body = body.push(ScriptText::warning(strings::script_props_secrets_failed(

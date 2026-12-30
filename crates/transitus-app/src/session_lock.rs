@@ -188,6 +188,8 @@ impl ResumeDetector {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VaultState {
     Missing,
+    /// There is a vault, but it could not be opened.
+    Unopened,
     Locked,
     Unlocked,
 }
@@ -801,6 +803,7 @@ impl SessionLock {
         let mut lock = Self::new(found.vault);
         if found.problem.is_some() {
             lock.vault.mark_unopened();
+            lock.refresh_state();
         }
         lock.unopened_problem = found.problem;
         lock
@@ -958,7 +961,7 @@ impl SessionLock {
     /// Opens the "Create vault" dialog while there is no vault.
     pub fn open_setup(&mut self) -> Task<vault_setup::Message> {
         match &self.dirs {
-            Some(dirs) if self.state == VaultState::Missing && !self.vault.is_unopened() => {
+            Some(dirs) if self.state == VaultState::Missing => {
                 self.setup.open(vault_setup::holds_a_vault(&dirs.vault))
             }
             _ => Task::none(),
@@ -1039,10 +1042,10 @@ impl SessionLock {
                 self.manager_pending = true;
                 ManagerOpening::Unlock(self.dialog.open(self.method, Opened::ByUser))
             }
-            VaultState::Missing => match self.unopened_notice() {
-                Some(notice) => ManagerOpening::Notice(notice),
-                None => ManagerOpening::Setup(self.open_setup()),
-            },
+            VaultState::Unopened => {
+                ManagerOpening::Notice(self.unopened_notice().unwrap_or_default())
+            }
+            VaultState::Missing => ManagerOpening::Setup(self.open_setup()),
         }
     }
 
@@ -1369,7 +1372,8 @@ impl SessionLock {
                 }
                 match (self.state, self.method) {
                     (VaultState::Unlocked, _) => self.hub.answer(true),
-                    (VaultState::Missing, _) | (_, UnlockMethod::Unavailable) => {
+                    (VaultState::Missing | VaultState::Unopened, _)
+                    | (_, UnlockMethod::Unavailable) => {
                         self.hub.answer(false);
                     }
                     (VaultState::Locked, _) => {
@@ -1848,7 +1852,11 @@ impl SessionLock {
     /// The vault's state; `None` while something holds it and no lock is due.
     fn read_state(&self) -> Option<VaultState> {
         let Some(vault) = self.vault.get() else {
-            return Some(VaultState::Missing);
+            return Some(if self.vault.is_unopened() {
+                VaultState::Unopened
+            } else {
+                VaultState::Missing
+            });
         };
         if self.lock_request.pending() {
             return Some(VaultState::Locked);
@@ -1958,7 +1966,7 @@ impl SessionLock {
     /// What [`Self::toolbar`] draws for the vault's state: an icon, its name and its message.
     fn toolbar_buttons(&self) -> Option<&'static [(Icon, &'static str, Message)]> {
         Some(match self.state {
-            VaultState::Missing if self.vault.is_unopened() => &[(
+            VaultState::Unopened => &[(
                 Icon::TriangleAlert,
                 strings::VAULT_UNOPENED_BUTTON,
                 Message::Unopened,

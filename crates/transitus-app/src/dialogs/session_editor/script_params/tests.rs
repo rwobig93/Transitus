@@ -380,8 +380,10 @@ fn a_vault_bound_override_is_removed_on_save_even_when_the_entry_is_gone() {
     let param = row.draft.param("folder").expect("the parameter");
     assert_eq!(param.source(), ParamSource::Vault);
     assert!(param.is_overriding());
-    let line = ScriptParams::vault_line(param.vault(), &[]);
+    let line = ScriptParams::vault_line(param.vault(), &[], false);
     assert!(line.contains("not in the vault"), "{line}");
+    let line = ScriptParams::vault_line(param.vault(), &[], true);
+    assert!(line.contains("vault cannot be opened, kept"), "{line}");
 
     state.edit_scripts(ParamsEdit::Clear(identity(), "folder".into()));
     assert_eq!(state.save(&lab.store), SaveOutcome::Saved);
@@ -399,7 +401,7 @@ fn the_vault_line_names_the_entry_and_the_field() {
     let names = [CredentialName::new(id, Some("Router".into()))];
 
     assert_eq!(
-        ScriptParams::vault_line(&pick, &names),
+        ScriptParams::vault_line(&pick, &names, false),
         strings::editor_script_param_vault("Router", "Host")
     );
 }
@@ -506,8 +508,9 @@ fn the_card_shows_the_header_and_the_use_default_check_for_each_parameter() {
     lab.scoped_count(ScopeTarget::Session(lab.session.id), 5);
     let state = lab.editor();
 
-    let texts =
-        crate::credential_origin::probe::texts(state.scripts().expect("the section").view(&[]));
+    let texts = crate::credential_origin::probe::texts(
+        state.scripts().expect("the section").view(&[], false),
+    );
 
     assert!(texts.iter().any(|text| text == "count"), "{texts:?}");
     assert!(texts.iter().any(|text| text == "whole number, optional"));

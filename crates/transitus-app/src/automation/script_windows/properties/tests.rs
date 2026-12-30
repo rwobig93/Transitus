@@ -1156,6 +1156,10 @@ impl SecretVault for FakeVault {
         *self.state.lock().expect("lock")
     }
 
+    fn is_unopened(&self) -> bool {
+        self.state() == VaultState::Unopened
+    }
+
     fn secrets(&self) -> Result<Vec<SecretEntry>, String> {
         self.name_reads.fetch_add(1, Ordering::SeqCst);
         assert_eq!(
@@ -1644,6 +1648,54 @@ fn allow_is_not_offered_when_locked_forbidden_listed_or_missing() {
         &shown(&bound_window(&store, &missing)),
         &strings::script_props_secret_missing("netbox")
     ));
+}
+
+#[test]
+fn an_unopened_vault_is_named_and_the_bindings_are_kept() {
+    let store = Arc::new(RecordingStore::default());
+    let vault: Arc<dyn SecretVault> = FakeVault::new(VaultState::Unopened, &[]);
+    let id = CredentialRef::random();
+    let mut saved = ScriptEntry::default();
+    saved.parameter_mut("token").secret = Some(secret("netbox"));
+    saved.parameter_mut("folder").vault = Some(VaultRef {
+        entry: id,
+        field: VaultField::Host,
+    });
+    let window = declaring(
+        &store,
+        vec![
+            declared("token", FormFieldType::Secret),
+            declared("folder", FormFieldType::String),
+        ],
+        saved.clone(),
+    )
+    .with_secrets(Some(vault));
+
+    let texts = shown(&window);
+    let hints = texts
+        .iter()
+        .filter(|text| *text == strings::EDITOR_VAULT_UNOPENED)
+        .count();
+    assert_eq!(hints, 2, "{texts:?}");
+    assert!(!has(&texts, strings::SCRIPT_PROPS_NO_VAULT));
+    assert!(!has(&texts, strings::SCRIPT_PROPS_VAULT_NO_VAULT));
+    assert_eq!(entry(&window), saved);
+}
+
+#[test]
+fn the_schedule_of_a_script_that_reads_an_unopened_vault_says_its_runs_cannot_start() {
+    let vault: Arc<dyn SecretVault> = FakeVault::new(VaultState::Unopened, &[]);
+    let mut window = scheduled(CapsDetails {
+        needs_vault: true,
+        ..caps()
+    })
+    .with_secrets(Some(vault));
+    assert!(!mentions(&window, strings::SCHEDULE_VAULT_UNOPENED));
+
+    tick(&mut window, FixedKind::EveryUnlock);
+
+    assert!(mentions(&window, strings::SCHEDULE_VAULT_UNOPENED));
+    assert!(!mentions(&window, strings::SCHEDULE_WAITS_FOR_VAULT));
 }
 
 #[test]

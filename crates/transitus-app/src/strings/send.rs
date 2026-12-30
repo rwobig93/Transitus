@@ -527,6 +527,7 @@ pub fn button_bars_export_error(error: &dyn Display) -> String {
 
 // Button bar credentials
 pub const BUTTON_BARS_VAULT_LOCKED: &str = "The vault is locked or not available";
+pub const BUTTON_BARS_VAULT_UNOPENED: &str = "The vault could not be opened";
 pub const BUTTON_BARS_NO_USERNAME: &str = "A credential the button uses has no username";
 pub const BAR_PLACEHOLDER_CREDENTIAL: &str = "Credential";
 pub const BAR_INSERT_PASSWORD: &str = "Insert password";

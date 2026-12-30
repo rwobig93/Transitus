@@ -642,6 +642,18 @@ impl Mode {
 }
 
 #[test]
+fn export_names_a_vault_that_could_not_be_opened() {
+    let mut mode = Mode::new(VaultState::Unopened);
+    mode.previewed();
+
+    let shown = crate::widgets::test_support::texts::texts(mode.state.view());
+
+    let has = |value: &str| shown.iter().any(|text| text == value);
+    assert!(has(strings::EXPORT_CREDENTIALS_UNOPENED), "{shown:?}");
+    assert!(!has(strings::EXPORT_CREDENTIALS_NO_VAULT), "{shown:?}");
+}
+
+#[test]
 fn export_checks_the_passphrase_before_asking_where_to_save() {
     let mut mode = Mode::new(VaultState::Missing);
     mode.previewed();

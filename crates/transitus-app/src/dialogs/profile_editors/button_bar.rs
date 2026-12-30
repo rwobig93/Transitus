@@ -527,6 +527,8 @@ pub struct ButtonBarEditor {
     script_params: Arc<ScriptParams>,
     /// The vault's credentials the picker offers, by name only.
     credentials: Arc<[CredentialChoice]>,
+    /// The vault could not be opened, so there is nothing to pick.
+    vault_unopened: bool,
     next_uid: u64,
     /// The control that gets focus after the last edit, until [`ProfileEditor::take_focus`].
     focus: Option<Id>,
@@ -643,6 +645,7 @@ impl ProfileEditor for ButtonBarEditor {
             hidden_scripts: Arc::default(),
             script_params: Arc::default(),
             credentials: Arc::default(),
+            vault_unopened: false,
             next_uid: 0,
             focus: None,
             options_request: None,
@@ -666,6 +669,10 @@ impl ProfileEditor for ButtonBarEditor {
 
     fn set_credentials(&mut self, credentials: Arc<[CredentialName]>) {
         self.credentials = credentials.iter().map(CredentialChoice::of).collect();
+    }
+
+    fn set_vault_unopened(&mut self, unopened: bool) {
+        self.vault_unopened = unopened;
     }
 
     fn take_focus(&mut self) -> Option<Id> {
@@ -905,10 +912,13 @@ impl ButtonBarEditor {
     /// Options button; a hint instead of the picker when the vault has nothing to pick.
     fn credential_row<'a>(&'a self, index: usize, draft: &'a ButtonDraft) -> Element<'a, Edit> {
         if self.credentials.is_empty() {
+            let hint = if self.vault_unopened {
+                strings::EDITOR_VAULT_UNOPENED
+            } else {
+                strings::BAR_NO_CREDENTIALS
+            };
             return row![
-                text(strings::BAR_NO_CREDENTIALS)
-                    .size(style::TEXT_SM)
-                    .style(secondary_text),
+                text(hint).size(style::TEXT_SM).style(secondary_text),
                 self.options_button(index, draft),
             ]
             .spacing(8)

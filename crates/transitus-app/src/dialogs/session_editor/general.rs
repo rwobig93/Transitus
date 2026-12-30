@@ -739,28 +739,21 @@ pub(super) fn endpoint(config: &mut ProtocolConfig) -> Endpoint<'_> {
     }
 }
 
-/// The credential choices: none, every vault credential, and the current one when the vault
-/// does not list it (the vault is not open, or the entry was removed), so saving does not drop
-/// the reference. Its label says when the vault could not be opened.
+/// [`credential_choices`] for the credentials of an editor.
 pub fn credential_options(
     context: &EditorContext,
     current: Option<CredentialRef>,
 ) -> Vec<Choice<Option<CredentialRef>>> {
-    let mut options = credential_choices(&context.credentials, current);
-    if context.vault_unopened
-        && let Some(id) = current
-        && let Some(kept) = options.iter_mut().find(|option| option.value == Some(id))
-    {
-        kept.label = strings::credential_unopened_label(id);
-    }
-    options
+    credential_choices(&context.credentials, current, context.vault_unopened)
 }
 
-/// [`credential_options`] for a list of vault credentials, which the settings screen's proxy
-/// picker also offers.
+/// The credential choices: none, every vault credential, and the current one when the vault
+/// does not list it (the vault is not open, or the entry was removed), so saving does not drop
+/// the reference. Its label says when the vault could not be opened (`unopened`).
 pub fn credential_choices(
     credentials: &[CredentialName],
     current: Option<CredentialRef>,
+    unopened: bool,
 ) -> Vec<Choice<Option<CredentialRef>>> {
     let mut options = vec![Choice {
         value: None,
@@ -775,7 +768,11 @@ pub fn credential_choices(
     {
         options.push(Choice {
             value: Some(id),
-            label: strings::credential_unavailable_label(id),
+            label: if unopened {
+                strings::credential_unopened_label(id)
+            } else {
+                strings::credential_unavailable_label(id)
+            },
         });
     }
     options

@@ -41,6 +41,7 @@ fn shown(
         active,
         gate,
         credentials: &[],
+        vault_unopened: false,
     };
     texts(window.view(&context))
 }
@@ -178,6 +179,7 @@ fn forbidden_port_forwarding_shows_the_lock_and_disables_add() {
         active: &[],
         gate,
         credentials: &[],
+        vault_unopened: false,
     };
     let mut ui = Ui::new(window.view(&context));
     assert!(ui.tap(Named::Enter).is_empty(), "Enter adds nothing");
@@ -220,6 +222,7 @@ fn enter_adds_and_escape_and_close_end_the_window() {
         active: &[],
         gate,
         credentials: &[],
+        vault_unopened: false,
     };
     let window = open();
 
@@ -247,6 +250,7 @@ fn a_tab_has_one_window_and_a_closed_window_is_dropped() {
         active: &[],
         gate: SshForwardingGate::default(),
         credentials: &[],
+        vault_unopened: false,
     };
     assert!(texts(windows.view(window::Id::unique(), &context)).is_empty());
 

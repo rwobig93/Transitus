@@ -155,7 +155,8 @@ impl SystemConnector {
             specs: ssh.options.forwards.clone(),
             policy: ssh.forward_policy,
             logins: SocksLogins::new(self.env.auth.vault.get())
-                .with_sources(self.env.auth.vault.sources().clone()),
+                .with_sources(self.env.auth.vault.sources().clone())
+                .with_vault_unopened(self.env.auth.vault.is_unopened()),
         }
     }
 

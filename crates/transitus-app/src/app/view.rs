@@ -289,6 +289,7 @@ impl App {
             active: &active,
             gate: self.settings.effective().ssh_forwarding_gate,
             credentials: &credentials,
+            vault_unopened: self.session_lock.vault_slot().is_unopened(),
         };
         self.live_forward_windows
             .view(window, &context)

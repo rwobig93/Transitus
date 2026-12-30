@@ -221,7 +221,19 @@ impl ButtonBarPanel {
                 ..
             }
         );
-        if locked && self.unlock.is_some() && !plan.asked_unlock && plan.reader == Reader::Attended
+        let unavailable = matches!(
+            err,
+            ResolveError::Secret {
+                source: SecretError::Unavailable,
+                ..
+            }
+        );
+        if unavailable && self.vault_unopened() {
+            SendError::Failed(strings::BUTTON_BARS_VAULT_UNOPENED.to_owned())
+        } else if locked
+            && self.unlock.is_some()
+            && !plan.asked_unlock
+            && plan.reader == Reader::Attended
         {
             SendError::VaultLocked(Box::new(plan.at(chunk)))
         } else {

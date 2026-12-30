@@ -171,6 +171,7 @@ impl ForwardControl {
 pub struct SocksLogins {
     vault: Option<Arc<Mutex<Vault>>>,
     sources: ExternalSources,
+    vault_unopened: bool,
 }
 
 impl fmt::Debug for SocksLogins {
@@ -186,7 +187,14 @@ impl SocksLogins {
         Self {
             vault,
             sources: ExternalSources::default(),
+            vault_unopened: false,
         }
+    }
+
+    /// Says that there is no `vault` because it could not be opened.
+    pub fn with_vault_unopened(mut self, unopened: bool) -> Self {
+        self.vault_unopened = unopened;
+        self
     }
 
     /// Reads link entries by the app's `sources` rules.
@@ -198,10 +206,13 @@ impl SocksLogins {
     /// The user name and password of the vault password entry `credential`, or what is wrong
     /// with it in words for the status bar.
     async fn read(&self, credential: CredentialRef) -> Result<SocksCredentials, String> {
-        let vault = self
-            .vault
-            .clone()
-            .ok_or_else(|| strings::SESSION_SOCKS_LOGIN_NO_VAULT.to_owned())?;
+        let vault = self.vault.clone().ok_or_else(|| {
+            if self.vault_unopened {
+                strings::SESSION_SOCKS_LOGIN_VAULT_UNOPENED.to_owned()
+            } else {
+                strings::SESSION_SOCKS_LOGIN_NO_VAULT.to_owned()
+            }
+        })?;
         let VaultEntry { kind, username, .. } = self
             .sources
             .read_off_thread(vault, credential, Reader::Unattended)
@@ -497,5 +508,24 @@ impl Run {
     async fn send(&self, event: ForwardEvent) {
         // The session may be gone already; its driver is being dropped then.
         let _ = self.events.send(event).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_socks_login_without_a_vault_says_whether_it_could_not_be_opened() {
+        for (unopened, expected) in [
+            (true, strings::SESSION_SOCKS_LOGIN_VAULT_UNOPENED),
+            (false, strings::SESSION_SOCKS_LOGIN_NO_VAULT),
+        ] {
+            let logins = SocksLogins::new(None).with_vault_unopened(unopened);
+
+            let read = logins.read(CredentialRef::random()).await;
+
+            assert_eq!(read.err().as_deref(), Some(expected));
+        }
     }
 }

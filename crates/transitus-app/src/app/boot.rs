@@ -397,6 +397,11 @@ impl App {
         chrome_keys::ConnectBarChordSetting::set_global(settings.effective().connect_bar_chord);
         let mut session_lock = SessionLock::at_start(vault);
         session_lock.apply_settings(settings.effective());
+        // Fixed until the app ends: no vault can be created over one that could not be opened.
+        let vault_unopened = session_lock.vault_slot().is_unopened();
+        settings.set_vault_unopened(vault_unopened);
+        let mut profile_editors = ProfileEditors::default();
+        profile_editors.set_vault_unopened(vault_unopened);
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
         // Debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
@@ -416,7 +421,7 @@ impl App {
             session_editors: SessionEditors::default(),
             bulk_editors: BulkEditors::default(),
             import_export: ImportExportWindow::default(),
-            profile_editors: ProfileEditors::default(),
+            profile_editors,
             theme_editors: ThemeEditors::default(),
             viewers: Viewers::default(),
             failure_details: FailureDetails::default(),

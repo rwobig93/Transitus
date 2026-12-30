@@ -132,6 +132,52 @@ async fn the_form_shows_the_vault_field_and_a_gone_entry_falls_back_to_asking() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_field_of_a_vault_that_cannot_be_read_takes_the_next_default_and_says_why() {
+    let (hub, _asked) = UnlockHub::new();
+    let unopened = VaultSlot::default();
+    unopened.mark_unopened();
+    let cases = [
+        (unopened, "the vault could not be opened"),
+        (VaultSlot::default(), "there is no vault"),
+    ];
+    let mut entry = ScriptEntry::default();
+    bind(
+        &mut entry,
+        "folder",
+        CredentialRef::random(),
+        VaultField::Host,
+    );
+    let source = lua(
+        "",
+        "[[parameter]]\nname = \"folder\"\ntype = \"string\"\nrequired = true\n\
+         default = \"/srv/next\"\n",
+        PRINTS,
+    );
+
+    for (slot, reason) in cases {
+        let declared = Declared::of(Parameters::parse(&source, "--").expect("parameters"))
+            .with_settings(&entry, &RunScope::default());
+        let requests = declared.vault_requests(&BTreeMap::new());
+
+        let read = declared
+            .read_vault(
+                requests,
+                &host(&slot, &hub),
+                &CallOrigin::new("job.lua", true),
+            )
+            .await
+            .expect("the run is not refused");
+
+        let reasons: Vec<_> = read.stale().iter().map(|stale| &stale.reason).collect();
+        assert_eq!(reasons, [reason]);
+        let Decision::Run(args) = read.decide(&BTreeMap::new(), Asking::ByScript) else {
+            panic!("the next default stands in");
+        };
+        assert_eq!(args["folder"], "/srv/next");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_locked_vault_is_unlocked_once_per_run_and_a_skip_fails_the_run_by_name() {
     let mut login = LockedLogin::new(Some("deploy"), PASSWORD);
     let (events, _) = mpsc::unbounded_channel();

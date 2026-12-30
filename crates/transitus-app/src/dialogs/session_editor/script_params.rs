@@ -216,15 +216,20 @@ impl ScriptParams {
 
     /// The section: a card per listed script, then the Add script list.
     ///
-    /// `credentials` name the vault entries a parameter is bound to.
-    pub fn view<'a>(&'a self, credentials: &[CredentialName]) -> Element<'a, Message> {
+    /// `credentials` name the vault entries a parameter is bound to; `vault_unopened` says
+    /// why one is not among them.
+    pub fn view<'a>(
+        &'a self,
+        credentials: &[CredentialName],
+        vault_unopened: bool,
+    ) -> Element<'a, Message> {
         let explained = match self.target {
             ScopeTarget::Session(_) => strings::EDITOR_SCRIPT_PARAMS_SESSION_NOTE,
             ScopeTarget::Profile(_) => strings::EDITOR_SCRIPT_PARAMS_PROFILE_NOTE,
         };
         let mut body = column![note(explained)].spacing(style::SPACE_SM);
         for row in self.rows.iter().filter(|row| row.listed) {
-            body = body.push(Self::card(row, credentials));
+            body = body.push(Self::card(row, credentials, vault_unopened));
         }
         let unlisted: Vec<AddChoice> = self
             .rows
@@ -260,7 +265,7 @@ impl ScriptParams {
 
     /// How the vault field a parameter reads its value from is named, `credentials` naming
     /// the entry.
-    fn vault_line(pick: &VaultPick, credentials: &[CredentialName]) -> String {
+    fn vault_line(pick: &VaultPick, credentials: &[CredentialName], unopened: bool) -> String {
         let (Some(entry), Some(field)) = (pick.entry, &pick.field) else {
             return strings::SCRIPT_PROPS_VAULT_INCOMPLETE.to_owned();
         };
@@ -268,13 +273,23 @@ impl ScriptParams {
             .iter()
             .find(|name| name.id == entry)
             .map_or_else(
-                || strings::credential_unavailable_label(entry),
+                || {
+                    if unopened {
+                        strings::credential_unopened_label(entry)
+                    } else {
+                        strings::credential_unavailable_label(entry)
+                    }
+                },
                 CredentialName::display,
             );
         strings::editor_script_param_vault(&entry, &FieldChoice::label_of(field))
     }
 
-    fn card<'a>(row: &'a Row, credentials: &[CredentialName]) -> Element<'a, Message> {
+    fn card<'a>(
+        row: &'a Row,
+        credentials: &[CredentialName],
+        vault_unopened: bool,
+    ) -> Element<'a, Message> {
         let header = iced::widget::row![
             text(row.script.name.as_str())
                 .size(style::TEXT_BASE)
@@ -323,7 +338,11 @@ impl ScriptParams {
                 continue;
             }
             if param.source() == ParamSource::Vault {
-                entry = entry.push(note(Self::vault_line(param.vault(), credentials)));
+                entry = entry.push(note(Self::vault_line(
+                    param.vault(),
+                    credentials,
+                    vault_unopened,
+                )));
             } else {
                 let on_edit = {
                     let (identity, name) = (identity.clone(), name.clone());

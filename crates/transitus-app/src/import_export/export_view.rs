@@ -487,6 +487,10 @@ impl ExportState {
                 key_check(false).label(label),
                 note(strings::EXPORT_CREDENTIALS_NO_VAULT),
             ],
+            VaultState::Unopened => column![
+                key_check(false).label(label),
+                note(strings::EXPORT_CREDENTIALS_UNOPENED),
+            ],
         }
         .spacing(style::SPACE_XS)
         .into()

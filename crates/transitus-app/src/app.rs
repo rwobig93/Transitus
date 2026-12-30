@@ -2340,6 +2340,7 @@ impl App {
     fn saved_credentials(&self) -> SavedCredentials {
         match self.session_lock.state() {
             session_lock::VaultState::Locked => SavedCredentials::Locked,
+            session_lock::VaultState::Unopened => SavedCredentials::Unopened,
             session_lock::VaultState::Missing | session_lock::VaultState::Unlocked => {
                 SavedCredentials::Available(self.session_lock.credential_names())
             }

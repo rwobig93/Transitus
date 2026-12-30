@@ -62,6 +62,8 @@ pub struct Context<'a> {
     pub active: &'a [ActiveForwardInfo],
     pub gate: SshForwardingGate,
     pub credentials: &'a [CredentialName],
+    /// The vault could not be opened.
+    pub vault_unopened: bool,
 }
 
 /// The window of one tab.
@@ -175,8 +177,13 @@ impl LiveForwards {
         body = body.push(text(strings::LIVE_FORWARDS_ADD_HEADING).size(style::TEXT_BASE));
         let problems: Vec<ForwardProblem> = self.problem.into_iter().collect();
         body = body.push(
-            forward_row_view(context.credentials, &self.row, &problems)
-                .map(|edit| edit.map_or(Message::Ignore, Message::Row)),
+            forward_row_view(
+                context.credentials,
+                context.vault_unopened,
+                &self.row,
+                &problems,
+            )
+            .map(|edit| edit.map_or(Message::Ignore, Message::Row)),
         );
         if let Some(error) = &self.error {
             body = body.push(text(error.clone()).style(text::danger));

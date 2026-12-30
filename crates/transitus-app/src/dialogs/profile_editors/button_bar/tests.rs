@@ -911,6 +911,19 @@ fn an_insert_finds_its_row_by_uid_after_the_rows_moved_and_skips_script_rows() {
 }
 
 #[test]
+fn a_vault_that_could_not_be_opened_replaces_the_no_credentials_hint() {
+    let mut editor = empty_editor();
+    editor.set_vault_unopened(true);
+    add_send(&mut editor, "L", "x");
+
+    let shown = crate::widgets::test_support::texts::texts(editor.view());
+
+    let has = |value: &str| shown.iter().any(|text| text == value);
+    assert!(has(strings::EDITOR_VAULT_UNOPENED), "{shown:?}");
+    assert!(!has(strings::BAR_NO_CREDENTIALS), "{shown:?}");
+}
+
+#[test]
 fn password_plus_enter_needs_a_picked_credential() {
     let mut editor = empty_editor();
     editor.set_credentials(vec![credential("prod")].into());

@@ -39,6 +39,8 @@ pub const EXPORT_CREDENTIALS_NOTE: &str =
     "The passwords and keys the exported sessions and button bars use";
 pub const EXPORT_CREDENTIALS_LOCKED: &str = "The vault is locked. Unlock it to include credentials";
 pub const EXPORT_CREDENTIALS_NO_VAULT: &str = "Unavailable: there is no credential vault";
+pub const EXPORT_CREDENTIALS_UNOPENED: &str = "The vault could not be opened, so credentials, and \
+     the vault entries script parameters read, are left out";
 pub const EXPORT_UNLOCK: &str = "Unlock";
 pub const EXPORT_PREVIEW: &str = "In the file";
 pub const EXPORT_PREVIEW_LOADING: &str = "Reading what will be exported...";
@@ -168,7 +170,10 @@ pub fn import_settings_line(label: &str, names: &[&str]) -> String {
 
 /// One script of an imported script settings section; a script that is not installed here keeps
 /// nothing, and triggers that cannot be used leave the ones here as they are.
-pub fn import_script_change(change: &transitus_import::ScriptChange) -> String {
+pub fn import_script_change(
+    change: &transitus_import::ScriptChange,
+    vault_unopened: bool,
+) -> String {
     use transitus_import::ScriptState;
     let id = change.id.as_str();
     let scoped = match change.scopes_added {
@@ -178,14 +183,19 @@ pub fn import_script_change(change: &transitus_import::ScriptChange) -> String {
     };
     let scoped = match change.vault_unmatched.as_slice() {
         [] => scoped,
-        names => format!(
-            "{scoped}; the vault entry is not found here for {}, which use their next default",
-            names
+        names => {
+            let problem = if vault_unopened {
+                "the vault could not be opened, so the vault entry cannot be looked up"
+            } else {
+                "the vault entry is not found here"
+            };
+            let names = names
                 .iter()
                 .map(|name| format!("`{name}`"))
                 .collect::<Vec<_>>()
-                .join(", ")
-        ),
+                .join(", ");
+            format!("{scoped}; {problem} for {names}, which use their next default")
+        }
     };
     const KEPT: &str =
         "the triggers here stay because the ones of the file or the ones here cannot be used";
@@ -311,6 +321,8 @@ pub const IMPORT_CREDENTIALS_LOCKED: &str =
     "The vault is locked. Unlock it to check and import them, or import without them";
 pub const IMPORT_CREDENTIALS_NO_VAULT: &str =
     "There is no credential vault, so they can only be left out";
+pub const IMPORT_CREDENTIALS_UNOPENED: &str =
+    "The vault could not be opened, so they can only be left out";
 pub const IMPORT_WITHOUT_CREDENTIALS: &str = "Import without credentials";
 pub const IMPORT_BUTTON: &str = "Import";
 pub const IMPORT_BACK: &str = "Back";

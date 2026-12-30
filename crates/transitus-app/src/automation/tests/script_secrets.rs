@@ -199,7 +199,24 @@ async fn without_a_vault_a_read_is_unavailable() {
 
     assert_eq!(
         (err.kind, err.message.as_str()),
-        (ErrorKind::Unavailable, "no vault")
+        (ErrorKind::Unavailable, "there is no vault")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_of_an_unopened_vault_says_it_could_not_be_opened() {
+    let (hub, _asked) = UnlockHub::new();
+    let slot = VaultSlot::default();
+    slot.mark_unopened();
+
+    let err = read(&host(&slot, &hub), run_origin(true), "sync.lua", "netbox")
+        .await
+        .expect("task")
+        .expect_err("unopened");
+
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Unavailable, "the vault could not be opened")
     );
 }
 

@@ -1007,22 +1007,27 @@ fn an_import_keeps_the_unread_triggers_here_and_takes_none_of_the_file() {
 
 #[test]
 fn a_file_with_only_unread_triggers_leaves_the_triggers_here() {
-    let file = file_with_triggers(r#"{"kind":"someday"}"#);
-    let here = with_kept_trigger();
-    let before = here.entry(LIBRARY).triggers;
-    let folder = ScriptConfigFolder::new(&here.config(), &ALL);
-    let changes = file
-        .apply(
-            &folder,
-            &crate::scripts::VaultLabels::default(),
-            &mut Vec::new(),
-        )
-        .expect("apply");
+    for trigger in [
+        r#"{"kind":"someday"}"#,
+        r#"{"kind":"cron","cron":"0 0 5, * *"}"#,
+    ] {
+        let file = file_with_triggers(trigger);
+        let here = with_kept_trigger();
+        let before = here.entry(LIBRARY).triggers;
+        let folder = ScriptConfigFolder::new(&here.config(), &ALL);
+        let changes = file
+            .apply(
+                &folder,
+                &crate::scripts::VaultLabels::default(),
+                &mut Vec::new(),
+            )
+            .expect("apply");
 
-    assert!(changes[0].triggers_dropped);
-    let entry = here.entry(LIBRARY);
-    assert_eq!(entry.ask, Some(AskSetting::Always));
-    assert_eq!(entry.triggers, before);
+        assert!(changes[0].triggers_dropped, "{trigger}");
+        let entry = here.entry(LIBRARY);
+        assert_eq!(entry.ask, Some(AskSetting::Always));
+        assert_eq!(entry.triggers, before, "{trigger}");
+    }
 }
 
 #[test]

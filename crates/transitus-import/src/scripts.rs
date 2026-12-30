@@ -366,7 +366,7 @@ impl PortableScript {
             return (entry, false);
         }
         let triggers = self.triggers.readable();
-        let dropped = (triggers.is_empty() && self.triggers.unread_count() > 0)
+        let dropped = (triggers.is_empty() && !self.triggers.is_empty())
             || triggers.validate().is_err()
             || (triggers.specs() != current.triggers.specs()
                 && current.triggers.validate().is_err());

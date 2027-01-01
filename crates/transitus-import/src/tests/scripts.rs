@@ -610,6 +610,27 @@ fn an_own_export_with_a_cron_trigger_that_cannot_be_read_imports_as_the_same() {
 }
 
 #[test]
+fn an_own_export_over_a_kept_trigger_that_holds_nan_imports_as_the_same() {
+    let mut here = Install::new();
+    let stored = format!(
+        "version = 1\n\n[[script]]\nid = \"{LIBRARY}\"\nask = \"always\"\n\n\
+         [[script.trigger]]\nkind = \"on_full_moon\"\nphase = nan\n"
+    );
+    std::fs::create_dir_all(here.config()).expect("config folder");
+    std::fs::write(here.scripts().file(), &stored).expect("write");
+    assert_eq!(here.entry(LIBRARY).triggers.unread_count(), 1);
+    let file = here.export_scripts(&ALL);
+
+    let Outcome { changes, .. } = here.import_scripts(&file, &ALL, true).expect("import");
+
+    assert_eq!(changes[0].state, ScriptState::Same);
+    assert_eq!(
+        std::fs::read_to_string(here.scripts().file()).expect("read"),
+        stored
+    );
+}
+
+#[test]
 fn an_app_exit_trigger_is_exported_and_applies_on_import() {
     let triggers = ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::AppExit)]);
     let source = Install::new();

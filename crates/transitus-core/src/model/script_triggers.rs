@@ -483,11 +483,18 @@ pub enum TriggersError {
 }
 
 /// The triggers of one script.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct ScriptTriggers {
     specs: Vec<TriggerSpec>,
     /// The values that do not read as a [`TriggerSpec`], as they were loaded.
     unread: Vec<toml::Value>,
+}
+
+/// As derived, but a kept trigger that holds `nan` equals its copy.
+impl PartialEq for ScriptTriggers {
+    fn eq(&self, other: &Self) -> bool {
+        self.specs == other.specs && Self::same_values(&self.unread, &other.unread)
+    }
 }
 
 impl ScriptTriggers {
@@ -518,6 +525,26 @@ impl ScriptTriggers {
             }
         }
         triggers
+    }
+
+    fn same_values(left: &[toml::Value], right: &[toml::Value]) -> bool {
+        left.len() == right.len() && left.iter().zip(right).all(|(a, b)| Self::same_value(a, b))
+    }
+
+    fn same_value(left: &toml::Value, right: &toml::Value) -> bool {
+        use toml::Value::{Array, Float, Table};
+        match (left, right) {
+            (Float(a), Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+            (Array(a), Array(b)) => Self::same_values(a, b),
+            (Table(a), Table(b)) => {
+                a.len() == b.len()
+                    && a.iter().all(|(key, value)| {
+                        b.get(key)
+                            .is_some_and(|other| Self::same_value(value, other))
+                    })
+            }
+            _ => left == right,
+        }
     }
 
     /// Neither a trigger nor a kept one.
@@ -1051,5 +1078,36 @@ cron = \"* * * * *\"
         assert_eq!(holder.trigger.unread_count(), 3);
         assert_eq!(holder.trigger.validate(), Ok(()));
         assert!(holder.trigger.readable().unread_count() == 0);
+    }
+
+    #[test]
+    fn a_kept_trigger_that_holds_nan_equals_its_copy() {
+        let read = |body: &str| {
+            let text = format!("[[trigger]]\nkind = \"on_full_moon\"\n{body}\n");
+            let holder: Holder = toml::from_str(&text).expect("parse");
+            assert_eq!(holder.trigger.unread_count(), 1, "{body}");
+            holder.trigger
+        };
+        for (body, others) in [
+            ("at = nan", ["at = 1.0", "on = nan", "at = nan\nmore = 1"]),
+            (
+                "at = [nan, 1.0]",
+                ["at = [nan, 2.0]", "on = [nan, 1.0]", "at = [nan]"],
+            ),
+            (
+                "at = { in = { x = nan, y = 1 } }",
+                [
+                    "at = { in = { x = nan, y = 2 } }",
+                    "at = { in = { z = nan, y = 1 } }",
+                    "at = { in = { x = nan } }",
+                ],
+            ),
+        ] {
+            let kept = read(body);
+            assert_eq!(kept, kept.clone(), "{body}");
+            for other in others {
+                assert_ne!(kept, read(other), "{body} / {other}");
+            }
+        }
     }
 }

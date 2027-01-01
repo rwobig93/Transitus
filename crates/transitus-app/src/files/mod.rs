@@ -10,6 +10,7 @@
 //!   dialer (same host key verifier, prompts, credentials, algorithms and jump chain);
 //! - [`ftp`] connects FTP and FTPS sessions ([`ftp::FtpFiles`]) with the same prompt dialogs,
 //!   vault and proxy or jump chain, and one FTPS certificate trust for the app;
+//! - `warnings` collects the SSH warnings raised while a tab connects;
 //! - this file is the registry, [`FileSessions`]: it opens the tabs, starts their connections
 //!   and routes what the connection tasks report (one hub, tagged with the tab), like `vnc`.
 //!
@@ -47,6 +48,7 @@ pub mod ssh;
 pub mod tab;
 #[cfg(test)]
 mod tests;
+mod warnings;
 
 use std::any::Any;
 use std::collections::BTreeMap;

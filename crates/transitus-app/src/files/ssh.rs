@@ -24,11 +24,12 @@ use transitus_proto::lifecycle::TaskProbe;
 use transitus_proto::transport::{TransportError, TransportEvent};
 use transitus_ssh::BoxFuture;
 use transitus_ssh::client::{DEFAULT_KEEPALIVE_REPLY_TIMEOUT, SshClient};
-use transitus_ssh::events::NegotiatedAlgorithms;
+use transitus_ssh::events::{NegotiatedAlgorithms, SshWarning};
 use transitus_ssh::profile::legacy_in_use;
 use transitus_ssh::scp::{ScpOptions, TransferSetupError, prepare_transfers};
 use transitus_ssh::transfer::{DestinationProbe, TransferQueue};
 
+use super::warnings::WarningCollector;
 use super::{AttemptReport, FileConnect, Link, LinkEnd};
 use crate::file_browser::RemoteSide;
 use crate::session::Sessions;
@@ -80,14 +81,17 @@ impl FileConnect for SshFiles {
         queue: Option<TransferQueue>,
         report: AttemptReport,
     ) -> BoxFuture<'static, Result<Link, ConnectError>> {
+        let collector = WarningCollector::new(self.dialer.subscribe_events());
         let dial = self.dialer.dial_reporting(report);
         let keepalive = self.dialer.keepalive().cloned();
         let knock_notice = self.dialer.knock_notice.clone();
         let mode = self.mode;
         let limit = self.limit;
         Box::pin(async move {
-            let client = Arc::new(dial.await?);
-            let warnings = connection_warnings(client.negotiated().as_ref(), knock_notice);
+            let (client, ssh_warnings) = collector.run(dial).await;
+            let client = Arc::new(client?);
+            let warnings =
+                connection_warnings(client.negotiated().as_ref(), knock_notice, &ssh_warnings);
             // A reconnect keeps the queue but takes the limit the session has now.
             let queue = queue.unwrap_or_else(TransferQueue::current);
             queue.set_max_concurrent(limit.cap());
@@ -140,10 +144,11 @@ impl FileConnect for SshFiles {
 }
 
 /// The standing warnings of a dialled connection: legacy algorithms only when it negotiated
-/// them, then the port knock notice.
+/// them, then the port knock notice, then what the dial warned about.
 fn connection_warnings(
     negotiated: Option<&NegotiatedAlgorithms>,
     knock_notice: Option<String>,
+    ssh: &[SshWarning],
 ) -> Vec<String> {
     let legacy = negotiated
         .map(legacy_in_use)
@@ -154,7 +159,11 @@ fn connection_warnings(
             }
             .text()
         });
-    legacy.into_iter().chain(knock_notice).collect()
+    legacy
+        .into_iter()
+        .chain(knock_notice)
+        .chain(WarningCollector::lines(ssh))
+        .collect()
 }
 
 pub(super) fn setup_failed(err: &TransferSetupError) -> ConnectError {
@@ -273,14 +282,14 @@ mod tests {
 
     #[test]
     fn a_modern_negotiation_has_no_legacy_warning() {
-        let warnings = connection_warnings(Some(&negotiated("ssh-ed25519")), None);
+        let warnings = connection_warnings(Some(&negotiated("ssh-ed25519")), None, &[]);
 
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
     fn a_legacy_negotiation_warns_before_the_knock_notice() {
-        let warnings = connection_warnings(Some(&negotiated("ssh-rsa")), Some("knock".into()));
+        let warnings = connection_warnings(Some(&negotiated("ssh-rsa")), Some("knock".into()), &[]);
 
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(
@@ -294,8 +303,26 @@ mod tests {
     #[test]
     fn without_a_negotiation_only_the_knock_notice_remains() {
         assert_eq!(
-            connection_warnings(None, Some("knock".into())),
+            connection_warnings(None, Some("knock".into()), &[]),
             ["knock".to_owned()]
         );
+    }
+
+    #[test]
+    fn ssh_warnings_follow_the_other_lines_once_each() {
+        let hosts = SshWarning::KnownHostsUnreadable("hosts".into());
+        let revocation = SshWarning::RevocationUnreadable("revoked".into());
+
+        let warnings = connection_warnings(
+            Some(&negotiated("ssh-rsa")),
+            Some("knock".into()),
+            &[hosts.clone(), revocation.clone(), hosts.clone()],
+        );
+
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert!(warnings[0].contains("ssh-rsa"), "{warnings:?}");
+        assert_eq!(warnings[1], "knock");
+        assert_eq!(warnings[2], Warning::Ssh(hosts).text());
+        assert_eq!(warnings[3], Warning::Ssh(revocation).text());
     }
 }

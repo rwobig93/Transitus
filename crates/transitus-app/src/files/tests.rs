@@ -8,20 +8,23 @@ mod scp_shell;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 use transitus_core::model::{
-    FolderId, ProtocolConfig, Session, SessionId, SshAuthMethod, SshSessionConfig, TerminalSettings,
+    FolderId, ProtocolConfig, ProxyRef, Session, SessionId, SshAuthMethod, SshSessionConfig,
+    TerminalSettings,
 };
 use transitus_core::settings::ProxyMode;
 use transitus_core::storage::TypedStore;
 use transitus_serial::fake::FakeBackend;
+use transitus_ssh::events::SshWarning;
 use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::transfer::{
     EnqueueError, TransferJob, TransferProtocol, TransferRequest, TransferState,
 };
-use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
+use transitus_ssh::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, PinnedHostKeys};
 use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
 use transitus_update::{Activity, LinkState, SessionProtocol};
 
@@ -35,7 +38,7 @@ use crate::rdp_session::RdpSessions;
 use crate::session::prompt::PromptHub;
 use crate::session::spec::{FileProtocol, SessionKey};
 use crate::session::test_support::{
-    ClosedPort, Harness, SSH_PASSWORD, SftpFiles, SshServer, bounded, wait_until,
+    ClosedPort, Harness, SSH_PASSWORD, SftpFiles, SshServer, WarningVerifier, bounded, wait_until,
 };
 use crate::session::transports::{
     AlgorithmRules, AuthFactory, AuthSources, ConnectEnv, SerialPorts, Shared, SystemConnector,
@@ -54,9 +57,17 @@ fn harness(server: &SshServer) -> Harness {
 /// [`harness`] whose connections read credentials from `vault` and ask `unlock` while it is
 /// locked.
 fn harness_over(server: &SshServer, vault: VaultSlot, unlock: Option<UnlockHub>) -> Harness {
+    let verifier = Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
+    harness_verifying(verifier, vault, unlock)
+}
+
+/// [`harness_over`] that checks host keys with `verifier`.
+fn harness_verifying(
+    verifier: Arc<dyn HostKeyVerifier>,
+    vault: VaultSlot,
+    unlock: Option<UnlockHub>,
+) -> Harness {
     let (hub, rx) = PromptHub::new();
-    let verifier: Arc<dyn HostKeyVerifier> =
-        Arc::new(PinnedHostKeys::new(Some(server.host_key.clone())));
     let connector = SystemConnector {
         env: ConnectEnv {
             data_dir: None,
@@ -1256,4 +1267,126 @@ async fn a_reconnect_applies_a_changed_limit() {
     rig.until(tab, |status| *status == Status::Connected).await;
 
     assert_eq!(transfers_at_once(&rig, tab), Some(7));
+}
+
+/// [`WarningVerifier`]'s warning for the keys of one port only (of every port without one),
+/// while it is switched on.
+struct SwitchedWarning {
+    port: Option<u16>,
+    on: AtomicBool,
+}
+
+impl SwitchedWarning {
+    fn on(port: Option<u16>) -> Arc<Self> {
+        Arc::new(Self {
+            port,
+            on: AtomicBool::new(true),
+        })
+    }
+}
+
+impl HostKeyVerifier for SwitchedWarning {
+    fn verify<'a>(
+        &'a self,
+        context: &'a HostKeyContext,
+        key: &'a transitus_ssh::russh::keys::PublicKeyOrCertificate,
+    ) -> BoxFuture<'a, HostKeyDecision> {
+        WarningVerifier.verify(context, key)
+    }
+
+    fn verify_noted<'a>(
+        &'a self,
+        context: &'a HostKeyContext,
+        key: &'a transitus_ssh::russh::keys::PublicKeyOrCertificate,
+    ) -> BoxFuture<'a, (HostKeyDecision, Vec<SshWarning>)> {
+        let warns =
+            self.on.load(Ordering::SeqCst) && self.port.is_none_or(|port| port == context.port);
+        Box::pin(async move {
+            let decision = WarningVerifier.verify(context, key).await;
+            let warnings = warns.then(WarningVerifier::warning).into_iter().collect();
+            (decision, warnings)
+        })
+    }
+}
+
+fn warning_line() -> String {
+    crate::session::status_bar::Warning::Ssh(WarningVerifier::warning()).text()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_tab_shows_the_host_key_warning_until_a_reconnect_without_it() {
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let verifier = SwitchedWarning::on(None);
+    let h = harness_verifying(verifier.clone(), VaultSlot::default(), None);
+    let mut rig = Rig::with(h);
+    let tab = rig.open(sftp_spec(&server), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert_eq!(rig.tab(tab).expect("tab").warnings(), [warning_line()]);
+
+    verifier.on.store(false, Ordering::SeqCst);
+    rig.files.disconnect(tab, &mut rig.h.windows);
+    let _ = rig.files.reconnect(
+        tab,
+        &mut rig.h.sessions,
+        &rig.h.effective,
+        &rig.h.locked,
+        &mut rig.h.windows,
+    );
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert!(rig.tab(tab).expect("tab").warnings().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_tab_shows_the_host_key_warning_of_its_jump_host() {
+    let bastion = SshServer::start().await;
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let config = |port, proxy: Option<ProxyRef>| SshSessionConfig {
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        auth_method: Some(SshAuthMethod::Password),
+        proxy: proxy.map(Into::into),
+        ..Default::default()
+    };
+    let session = |name: &str, protocol| Session {
+        accent: None,
+        id: SessionId::random(),
+        name: name.into(),
+        folder: None,
+        tags: Vec::new(),
+        protocol,
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+        terminal: TerminalSettings::default(),
+        order: None,
+    };
+    let jump = session(
+        "bastion",
+        ProtocolConfig::Ssh(config(bastion.addr.port(), None)),
+    );
+    let target = session(
+        "files",
+        ProtocolConfig::Sftp(config(server.addr.port(), Some(ProxyRef::Session(jump.id)))),
+    );
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (target.id, target.clone())].into();
+    let spec = ConnectSpec::from_session(
+        &target,
+        &crate::session::spec::no_profiles(),
+        &store,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("chain")
+    .with_username("alice");
+    let verifier = SwitchedWarning::on(Some(bastion.addr.port()));
+    let mut rig = Rig::with(harness_verifying(verifier, VaultSlot::default(), None));
+
+    let tab = rig.open(spec, None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert_eq!(rig.tab(tab).expect("tab").warnings(), [warning_line()]);
 }

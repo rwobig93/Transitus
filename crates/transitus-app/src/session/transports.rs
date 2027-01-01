@@ -392,6 +392,11 @@ impl SshDialer {
         self.config.keepalive.as_ref()
     }
 
+    /// What the connections report from now on, those of the jump hosts included.
+    pub fn subscribe_events(&self) -> broadcast::Receiver<SshEvent> {
+        self.config.events.subscribe()
+    }
+
     /// Connects and authenticates (see [`dial_reporting`](Self::dial_reporting)).
     pub fn dial(&self) -> BoxFuture<'static, Result<SshClient, String>> {
         let dialing = self.dial_reporting(|_| {});

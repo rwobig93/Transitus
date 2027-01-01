@@ -693,7 +693,9 @@ impl russh::server::Handler for ServerHandler {
         let handle = session.handle();
         let scp = self.scp.clone();
         tokio::spawn(async move {
-            let run = scp.serve(stream.into_stream(), &command).await;
+            // Dropping the stream closes the channel, which could overtake the exit status.
+            let mut stream = stream.into_stream();
+            let run = scp.serve(&mut stream, &command).await;
             if let Some(text) = run.stderr {
                 let _ = handle.extended_data(channel, 1, text.into_bytes()).await;
             }

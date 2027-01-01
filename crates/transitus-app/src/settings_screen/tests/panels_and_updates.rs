@@ -1286,7 +1286,6 @@ fn the_last_check_row_shows_when_and_what_it_found() {
 
 #[test]
 fn the_last_check_row_shows_the_time_in_the_given_zone_not_utc() {
-    use chrono::FixedOffset;
     // 1_709_164_800 is 2024-02-29 00:00:00 UTC.
     let info = UpdateInfo::new(
         "1.0.0".to_owned(),
@@ -1297,7 +1296,9 @@ fn the_last_check_row_shows_the_time_in_the_given_zone_not_utc() {
         }),
         &UpdateStatus::UpToDate,
     );
-    let india = FixedOffset::east_opt(5 * 3600 + 1800).expect("offset");
+    let india = jiff::tz::Offset::from_seconds(5 * 3600 + 1800)
+        .expect("offset")
+        .to_time_zone();
     let text = info.last_check_text_with(|at| LocalTime::format_in(at, &india));
     assert!(text.starts_with("2024-02-29 05:30 - "), "{text}");
     assert!(!text.contains("00:00") && !text.contains("UTC"), "{text}");

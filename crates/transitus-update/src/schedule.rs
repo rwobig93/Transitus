@@ -5,6 +5,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use transitus_core::settings::{TimeWindow, UpdateMode, Weekday};
 
 use crate::check::{UpdateCheckResult, UpdateChecker};
@@ -249,14 +251,90 @@ pub trait LocalClock: Send + Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemLocalClock;
 
+impl SystemLocalClock {
+    /// The time zone of this machine; UTC when it cannot be found.
+    pub fn zone() -> TimeZone {
+        #[cfg(windows)]
+        let zone = {
+            // jiff reads the `TZ` variable on every system, but a Windows program goes by the time
+            // zone setting. `None` leaves the variable out.
+            let named = TimeZone::try_system_with_tz_env(None).ok();
+            windows_zone::WindowsZone::read().zone(named)
+        };
+        #[cfg(not(windows))]
+        let zone = TimeZone::system();
+        zone
+    }
+
+    /// The current time in [`Self::zone`].
+    pub fn zoned_now() -> ZonedDateTime {
+        Timestamp::now().to_zoned_datetime(Self::zone())
+    }
+}
+
 impl LocalClock for SystemLocalClock {
     fn now(&self) -> WallClock {
-        use chrono::{Datelike, Timelike};
-        let now = chrono::Local::now();
+        let now = Self::zoned_now();
         WallClock {
-            weekday: Weekday::ALL[now.weekday().num_days_from_monday() as usize],
+            weekday: Weekday::ALL[now.weekday().to_monday_zero_offset() as usize],
             hour: now.hour() as u8,
             minute: now.minute() as u8,
+        }
+    }
+}
+
+/// What jiff leaves out of the Windows time zone setting: it maps only the zone's name, so it
+/// applies daylight saving the user turned off and has nothing for a zone without an IANA name.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows_zone {
+    use jiff::tz::{Offset, TimeZone};
+    use windows_sys::Win32::System::Time::{
+        DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID,
+    };
+
+    // windows-sys has these in `Win32_System_SystemServices`, a large feature for two numbers.
+    pub(super) const TIME_ZONE_ID_STANDARD: u32 = 1;
+    pub(super) const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+
+    /// What one `GetDynamicTimeZoneInformation` call returned.
+    pub(super) struct WindowsZone {
+        pub(super) code: u32,
+        pub(super) info: DYNAMIC_TIME_ZONE_INFORMATION,
+    }
+
+    impl WindowsZone {
+        pub(super) fn read() -> Self {
+            let mut info = DYNAMIC_TIME_ZONE_INFORMATION::default();
+            // SAFETY: `info` is a valid, writable struct of the type the call fills.
+            let code = unsafe { GetDynamicTimeZoneInformation(&mut info) };
+            Self { code, info }
+        }
+
+        /// The zone to use, given the one jiff found by name.
+        pub(super) fn zone(&self, named: Option<TimeZone>) -> TimeZone {
+            if self.code == TIME_ZONE_ID_INVALID {
+                return named.unwrap_or_else(TimeZone::unknown);
+            }
+            // Turning daylight saving off sets the flag and clears the dates. The flag alone only
+            // means that the dates do not follow yearly rule changes.
+            if self.info.DynamicDaylightTimeDisabled && self.info.DaylightDate.wMonth == 0 {
+                return self.fixed(0);
+            }
+            named.unwrap_or_else(|| {
+                self.fixed(match self.code {
+                    TIME_ZONE_ID_STANDARD => self.info.StandardBias,
+                    TIME_ZONE_ID_DAYLIGHT => self.info.DaylightBias,
+                    _ => 0,
+                })
+            })
+        }
+
+        /// The zone that is always `Bias + extra` minutes behind UTC.
+        fn fixed(&self, extra: i32) -> TimeZone {
+            // Windows counts `UTC = local + bias` in minutes, jiff `local = UTC + offset`.
+            let seconds = self.info.Bias.saturating_add(extra).saturating_mul(-60);
+            Offset::from_seconds(seconds).map_or_else(|_| TimeZone::unknown(), TimeZone::fixed)
         }
     }
 }
@@ -565,12 +643,23 @@ mod gate_tests {
 
     #[test]
     fn the_system_clock_reports_the_local_weekday() {
-        use chrono::Datelike;
-        let before = chrono::Local::now().weekday().num_days_from_monday();
+        let weekday = || {
+            SystemLocalClock::zoned_now()
+                .weekday()
+                .to_monday_zero_offset()
+        };
+        let before = weekday();
         let now = SystemLocalClock.now();
-        let after = chrono::Local::now().weekday().num_days_from_monday();
-        let reported = now.weekday as u32;
+        let after = weekday();
+        let reported = now.weekday as i8;
         assert!(reported == before || reported == after, "{now:?}");
+    }
+
+    /// Needs the time zone database in the program, and fails when `TZ` holds a rule.
+    #[cfg(windows)]
+    #[test]
+    fn the_zone_on_windows_is_the_named_zone_of_the_system_setting() {
+        assert!(SystemLocalClock::zone().iana_name().is_some());
     }
 
     #[test]
@@ -883,5 +972,101 @@ mod tests {
 
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(server.request_count(), 0);
+    }
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+mod windows_zone_tests {
+    use windows_sys::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, TIME_ZONE_ID_INVALID};
+
+    use super::windows_zone::{TIME_ZONE_ID_DAYLIGHT, TIME_ZONE_ID_STANDARD, WindowsZone};
+    use super::*;
+
+    const TIME_ZONE_ID_UNKNOWN: u32 = 0;
+
+    fn setting(code: u32, bias: i32, standard: i32, daylight: i32) -> WindowsZone {
+        let mut info = DYNAMIC_TIME_ZONE_INFORMATION {
+            Bias: bias,
+            StandardBias: standard,
+            DaylightBias: daylight,
+            ..Default::default()
+        };
+        info.StandardDate.wMonth = 11;
+        info.DaylightDate.wMonth = 3;
+        WindowsZone { code, info }
+    }
+
+    fn chicago() -> Option<TimeZone> {
+        Some(TimeZone::get("America/Chicago").expect("bundled zone"))
+    }
+
+    /// The offsets in seconds in the middle of January and of July 2026.
+    fn offsets(zone: &TimeZone) -> (i32, i32) {
+        let at = |text: &str| {
+            let time: Timestamp = text.parse().expect("timestamp");
+            zone.to_offset(time).seconds()
+        };
+        (at("2026-01-15T12:00:00Z"), at("2026-07-15T12:00:00Z"))
+    }
+
+    #[test]
+    fn daylight_saving_turned_off_keeps_the_standard_offset() {
+        let mut central = setting(TIME_ZONE_ID_UNKNOWN, 360, 0, -60);
+        central.info.DynamicDaylightTimeDisabled = true;
+        central.info.StandardDate.wMonth = 0;
+        central.info.DaylightDate.wMonth = 0;
+        assert_eq!(offsets(&central.zone(chicago())), (-21_600, -21_600));
+    }
+
+    #[test]
+    fn the_flag_alone_keeps_daylight_saving() {
+        let mut central = setting(TIME_ZONE_ID_STANDARD, 360, 0, -60);
+        central.info.DynamicDaylightTimeDisabled = true;
+        assert_eq!(offsets(&central.zone(chicago())), (-21_600, -18_000));
+    }
+
+    #[test]
+    fn daylight_saving_turned_on_uses_the_named_zone() {
+        let central = setting(TIME_ZONE_ID_STANDARD, 360, 0, -60);
+        assert_eq!(offsets(&central.zone(chicago())), (-21_600, -18_000));
+    }
+
+    #[test]
+    fn a_zone_without_a_name_takes_the_bias_in_force() {
+        let offset = |code| offsets(&setting(code, 360, 15, -60).zone(None)).0;
+        assert_eq!(offset(TIME_ZONE_ID_UNKNOWN), -21_600);
+        assert_eq!(offset(TIME_ZONE_ID_STANDARD), -22_500);
+        assert_eq!(offset(TIME_ZONE_ID_DAYLIGHT), -18_000);
+    }
+
+    #[test]
+    fn a_half_hour_zone_east_of_utc_has_a_positive_offset() {
+        let india = setting(TIME_ZONE_ID_UNKNOWN, -330, 0, -60);
+        assert_eq!(offsets(&india.zone(None)), (19_800, 19_800));
+    }
+
+    #[test]
+    fn a_failed_call_leaves_the_named_zone_or_utc() {
+        let failed = setting(TIME_ZONE_ID_INVALID, 360, 0, -60);
+        assert_eq!(offsets(&failed.zone(chicago())), (-21_600, -18_000));
+        assert_eq!(offsets(&failed.zone(None)), (0, 0));
+    }
+
+    #[test]
+    fn the_system_zone_has_the_offset_windows_reports_now() {
+        let read = WindowsZone::read();
+        let extra = match read.code {
+            TIME_ZONE_ID_STANDARD => read.info.StandardBias,
+            TIME_ZONE_ID_DAYLIGHT => read.info.DaylightBias,
+            TIME_ZONE_ID_UNKNOWN => 0,
+            code => panic!("GetDynamicTimeZoneInformation returned {code}"),
+        };
+        assert_eq!(
+            SystemLocalClock::zone()
+                .to_offset(Timestamp::now())
+                .seconds(),
+            (read.info.Bias + extra) * -60
+        );
     }
 }

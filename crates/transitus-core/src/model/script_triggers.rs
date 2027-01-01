@@ -218,10 +218,7 @@ impl CronSchedule {
     }
 
     /// The first matching time after `after`, `None` when there is none in the supported range.
-    pub fn next_after<Tz: chrono::TimeZone>(
-        &self,
-        after: &chrono::DateTime<Tz>,
-    ) -> Option<chrono::DateTime<Tz>> {
+    pub fn next_after(&self, after: &jiff::ZonedDateTime) -> Option<jiff::ZonedDateTime> {
         self.0.find_next_occurrence(after, false).ok()
     }
 

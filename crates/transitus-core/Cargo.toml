@@ -14,12 +14,13 @@ workspace = true
 
 [dependencies]
 bitflags = { version = "2.13.2", features = ["serde"] }
-# The time type of cron evaluation (script_triggers.rs); no clock is read here.
-chrono = { version = "0.4.45", default-features = false }
-# 5-field cron expressions of the cron script trigger (MIT).
-croner = "5.1.3"
+# 5-field cron expressions of the cron script trigger (MIT). Without `std`: it changes
+# nothing in the crate, and its weak features keep an unused, unmaintained time crate in Cargo.lock.
+croner = { version = "5.1.3", default-features = false, features = ["jiff"] }
 # Colon-hex certificate fingerprints (storage/pins.rs).
 hex = "0.4.3"
+# The time type of cron evaluation (script_triggers.rs); no clock is read here.
+jiff = { version = "1.2.0", default-features = false, features = ["std"] }
 schemars = { version = "1.2.2", optional = true, features = ["uuid1"] }
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }

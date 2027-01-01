@@ -40,9 +40,12 @@ required-features = ["e2e-test-hooks"]
 # signer and the release-key refusal in e2e.rs); the same versions as the dev-dependencies below.
 base64 = { version = "0.22.1", optional = true }
 blake2 = { version = "0.11.0", optional = true }
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 ed25519-dalek = { version = "3.0.0", optional = true }
 flate2 = "1.1.10"
+# The local time zone of the install window and of every time the app shows. Windows has no zone
+# files, so `tzdb-bundle-platform` puts the time zone database in the program there; Linux reads
+# the one of the system (`tzdb-zoneinfo`).
+jiff = { version = "1.2.0", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 minisign-verify = "0.3.0"
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 self-replace = "1.5.0"
@@ -76,7 +79,7 @@ tempfile = "3.27.0"
 # path would be ambiguous between that module and the crate.
 [target."cfg(windows)".dependencies]
 windows-com = { package = "windows", version = "0.62.2", features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Shell"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # statvfs for the free-space pre-flight check before a download (install/preflight.rs);
 # `process` for `setsid` and the effective uid of the unelevated relaunch (relaunch/unix.rs).

@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, Timelike};
+use jiff::ZonedDateTime;
 use transitus_core::model::{
     CronSchedule, FolderId, ProtocolProfileId, RunScope, ScriptIdentity, ScriptTriggers, SessionId,
     TriggerKind, TriggerKindId, TriggerSpec,
@@ -22,6 +22,7 @@ use transitus_core::model::{
 use super::jitter::{Jitter, SeededJitter};
 use super::next::NextRun;
 use super::state::{LocalDay, Outcome, TriggerKey, TriggerRecord, TriggerStateStore};
+use crate::local_time::LocalTime;
 use crate::session_lock::VaultState;
 
 /// Unlocks (and locks) closer together than this count as one, to guard lock/unlock loops.
@@ -29,7 +30,7 @@ pub const UNLOCK_DEBOUNCE: Duration = Duration::from_secs(60);
 /// A start that failed is retried on the next unlock this many times a day at most.
 pub const MAX_DAILY_ATTEMPTS: u8 = 3;
 /// Without catch-up a daily time still runs within this many minutes after it.
-pub const DAILY_GRACE_MINUTES: u32 = 15;
+pub const DAILY_GRACE_MINUTES: i64 = 15;
 
 /// A saved session a connection event is about, with the folder it is saved in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,17 +76,17 @@ pub enum TriggerEvent {
 }
 
 /// The time of an event: the monotonic clock times intervals, the local clock times days.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Now {
     pub monotonic: Instant,
-    pub local: DateTime<Local>,
+    pub local: ZonedDateTime,
 }
 
 impl Now {
     pub fn system() -> Self {
         Self {
             monotonic: Instant::now(),
-            local: Local::now(),
+            local: LocalTime::now(),
         }
     }
 }
@@ -139,7 +140,7 @@ pub struct TriggerPlanner {
     /// before the launcher has started it.
     daily_handed_out: BTreeMap<TriggerKey, LocalDay>,
     /// When each cron trigger was last looked at; a cron time between then and a tick is due.
-    cron_checked: BTreeMap<TriggerKey, DateTime<Local>>,
+    cron_checked: BTreeMap<TriggerKey, ZonedDateTime>,
     pending: Vec<DueRun>,
     jitter: Box<dyn Jitter>,
 }
@@ -274,7 +275,7 @@ impl TriggerPlanner {
         for (identity, specs) in &self.config {
             for spec in specs {
                 let key = TriggerKey::new(identity.clone(), spec.kind.id());
-                if self.is_due(event, spec, &key, now, history) {
+                if self.is_due(event, spec, &key, &now, history) {
                     found.push((key, spec.clone()));
                 }
             }
@@ -283,12 +284,12 @@ impl TriggerPlanner {
             for (identity, specs) in &self.config {
                 for spec in specs.iter().filter(|spec| spec.kind == TriggerKind::Cron) {
                     let key = TriggerKey::new(identity.clone(), spec.kind.id());
-                    self.cron_checked.insert(key, now.local);
+                    self.cron_checked.insert(key, now.local.clone());
                 }
             }
         }
         for (key, spec) in found {
-            self.mark_handed_out(&spec, &key, now);
+            self.mark_handed_out(&spec, &key, &now);
             let run = DueRun {
                 needs_vault: (self.needs_vault)(&key.identity),
                 cause: spec.kind,
@@ -324,10 +325,10 @@ impl TriggerPlanner {
         event: TriggerEvent,
         spec: &TriggerSpec,
         key: &TriggerKey,
-        now: Now,
+        now: &Now,
         history: &dyn TriggerHistory,
     ) -> bool {
-        let today = LocalDay::of(now.local);
+        let today = LocalDay::of(&now.local);
         match (spec.kind, event) {
             (TriggerKind::AppStart, TriggerEvent::AppStarted) => !self.app_start_done,
             (TriggerKind::EveryUnlock, TriggerEvent::VaultUnlocked)
@@ -357,14 +358,11 @@ impl TriggerPlanner {
                 if history.record(key).is_some_and(|last| last.day == today) {
                     return false;
                 }
-                if !spec
-                    .days
-                    .contains(NextRun::weekday_of(now.local.date_naive()))
-                {
+                if !spec.days.contains(NextRun::weekday_of(now.local.date())) {
                     return false;
                 }
-                let at = u32::from(hour) * 60 + u32::from(minute);
-                let minutes = now.local.hour() * 60 + now.local.minute();
+                let at = i64::from(hour) * 60 + i64::from(minute);
+                let minutes = i64::from(now.local.hour()) * 60 + i64::from(now.local.minute());
                 minutes >= at && (spec.catch_up || minutes - at < DAILY_GRACE_MINUTES)
             }
             (TriggerKind::SessionConnected, TriggerEvent::SessionConnected(at))
@@ -380,13 +378,13 @@ impl TriggerPlanner {
         }
     }
 
-    fn past_debounce(&self, key: &TriggerKey, now: Now) -> bool {
+    fn past_debounce(&self, key: &TriggerKey, now: &Now) -> bool {
         self.edge_ran
             .get(key)
             .is_none_or(|last| now.monotonic.saturating_duration_since(*last) >= UNLOCK_DEBOUNCE)
     }
 
-    fn mark_handed_out(&mut self, spec: &TriggerSpec, key: &TriggerKey, now: Now) {
+    fn mark_handed_out(&mut self, spec: &TriggerSpec, key: &TriggerKey, now: &Now) {
         match spec.kind {
             TriggerKind::EveryUnlock | TriggerKind::OnVaultLock => {
                 self.edge_ran.insert(key.clone(), now.monotonic);
@@ -396,7 +394,7 @@ impl TriggerPlanner {
             }
             TriggerKind::DailyAt { .. } => {
                 self.daily_handed_out
-                    .insert(key.clone(), LocalDay::of(now.local));
+                    .insert(key.clone(), LocalDay::of(&now.local));
             }
             TriggerKind::AppStart
             | TriggerKind::FirstUnlockOfDay
@@ -462,7 +460,7 @@ mod trigger_planner {
 
         fn advance(&mut self, by: Duration) {
             self.elapsed += by;
-            let local = self.clock.now() + chrono::Duration::from_std(by).expect("duration");
+            let local = self.clock.now() + by;
             self.clock.set_exact(local);
         }
 
@@ -485,14 +483,14 @@ mod trigger_planner {
             let same_day = self
                 .history
                 .get(&key)
-                .filter(|last| last.day == LocalDay::of(now));
+                .filter(|last| last.day == LocalDay::of(&now));
             let attempts = same_day.map_or(1, |last| last.attempts + 1);
             self.history.insert(
                 key,
                 TriggerRecord {
-                    day: LocalDay::of(now),
+                    day: LocalDay::of(&now),
                     attempts,
-                    started_at: now.into(),
+                    started_at: TriggerRecord::start_time(&now),
                     outcome,
                 },
             );

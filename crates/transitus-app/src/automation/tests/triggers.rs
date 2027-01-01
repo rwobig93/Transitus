@@ -2,9 +2,10 @@
 //! the unattended run starts and its outcome lands in the history, the state and the failure
 //! list, with the clock moved by the test.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{DateTime, Local};
+use jiff::civil::time;
+use jiff::{SignedDuration, ZonedDateTime};
 use transitus_core::model::{
     FolderId, ScriptSettings, ScriptTriggers, SessionId, SessionScope, TriggerKind, TriggerSpec,
 };
@@ -21,26 +22,26 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// A point in time: the monotonic and the local clock moved together.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Clock {
     monotonic: Instant,
-    local: DateTime<Local>,
+    local: ZonedDateTime,
 }
 
 impl Clock {
     fn start() -> Self {
         Self {
             monotonic: Instant::now(),
-            local: Local::now(),
+            local: LocalTime::now(),
         }
     }
 
     /// Eight in the morning of today, so a test that moves the clock by hours stays on one day.
     fn morning() -> Self {
-        let eight = Local::now()
-            .date_naive()
-            .and_hms_opt(8, 0, 0)
-            .and_then(|at| at.and_local_timezone(Local).earliest())
+        let eight = LocalTime::now()
+            .date()
+            .to_datetime(time(8, 0, 0, 0))
+            .to_zoned_datetime(LocalTime::zone())
             .expect("eight in the morning exists");
         Self {
             monotonic: Instant::now(),
@@ -48,24 +49,24 @@ impl Clock {
         }
     }
 
-    fn after(self, by: Duration) -> Self {
+    fn after(&self, by: Duration) -> Self {
         Self {
             monotonic: self.monotonic + by,
-            local: self.local + chrono::Duration::from_std(by).expect("duration"),
+            local: &self.local + by,
         }
     }
 
-    fn now(self) -> Now {
+    fn now(&self) -> Now {
         Now {
             monotonic: self.monotonic,
-            local: self.local,
+            local: self.local.clone(),
         }
     }
 }
 
 impl Rig {
     /// Sends `event` at `at`, lets the launcher act, and delivers what it asks the app to read.
-    fn happens(&mut self, event: TriggerEvent, at: Clock) {
+    fn happens(&mut self, event: TriggerEvent, at: &Clock) {
         self.automation.trigger_event_at(event, at.now());
         // The first pump queues the runs, the second starts the ones delayed behind a stagger.
         for later in [Duration::ZERO, Duration::from_secs(60)] {
@@ -86,7 +87,7 @@ async fn the_first_unlock_of_a_day_runs_a_bound_script_once_and_the_next_day_aga
     let morning = Clock::morning();
 
     unlock(&slot);
-    rig.happens(TriggerEvent::VaultUnlocked, morning);
+    rig.happens(TriggerEvent::VaultUnlocked, &morning);
     let (succeeded, lines) = rig.finished().await;
     assert!(succeeded, "{lines:?}");
     assert!(
@@ -96,12 +97,12 @@ async fn the_first_unlock_of_a_day_runs_a_bound_script_once_and_the_next_day_aga
     assert_eq!(rig.history(), ["login.lua"]);
 
     lock(&slot);
-    rig.happens(TriggerEvent::VaultLocked, morning.after(MINUTE * 120));
+    rig.happens(TriggerEvent::VaultLocked, &morning.after(MINUTE * 120));
     unlock(&slot);
-    rig.happens(TriggerEvent::VaultUnlocked, morning.after(MINUTE * 121));
+    rig.happens(TriggerEvent::VaultUnlocked, &morning.after(MINUTE * 121));
     assert_eq!(rig.history(), ["login.lua"], "the same day runs it once");
 
-    rig.happens(TriggerEvent::VaultUnlocked, morning.after(DAY));
+    rig.happens(TriggerEvent::VaultUnlocked, &morning.after(DAY));
     let (succeeded, _) = rig.finished().await;
     assert!(succeeded);
     assert_eq!(
@@ -120,13 +121,13 @@ async fn an_app_start_run_that_needs_the_vault_waits_for_the_unlock_without_aski
     rig.with_triggers(&["login.lua"], TriggerKind::AppStart);
     let start = Clock::start();
 
-    rig.happens(TriggerEvent::AppStarted, start);
+    rig.happens(TriggerEvent::AppStarted, &start);
     assert!(rig.nothing_started(), "the vault is locked");
     assert!(asked.try_recv().is_err(), "no unlock dialog");
     assert!(!rig.automation.has_prompt());
 
     unlock(&slot);
-    rig.happens(TriggerEvent::VaultUnlocked, start.after(MINUTE * 5));
+    rig.happens(TriggerEvent::VaultUnlocked, &start.after(MINUTE * 5));
     let (succeeded, lines) = rig.finished().await;
     assert!(succeeded, "{lines:?}");
     assert_eq!(rig.history(), ["login.lua"]);
@@ -140,9 +141,9 @@ async fn every_failed_triggered_run_is_reported_without_merging_into_one() {
     rig.with_triggers(&["bad.lua"], TriggerKind::EveryUnlock);
     let start = Clock::start();
 
-    rig.happens(TriggerEvent::VaultUnlocked, start);
+    rig.happens(TriggerEvent::VaultUnlocked, &start);
     let (first, _) = rig.finished().await;
-    rig.happens(TriggerEvent::VaultUnlocked, start.after(MINUTE * 10));
+    rig.happens(TriggerEvent::VaultUnlocked, &start.after(MINUTE * 10));
     let (second, _) = rig.finished().await;
 
     assert!(!first && !second);
@@ -167,14 +168,14 @@ async fn an_interval_run_comes_once_after_a_long_sleep_and_not_again_at_once() {
         .expect("triggers");
     let start = Clock::start();
 
-    rig.happens(TriggerEvent::Tick, start.after(MINUTE));
+    rig.happens(TriggerEvent::Tick, &start.after(MINUTE));
     assert!(rig.nothing_started(), "five minutes have not passed");
 
     let woke = start.after(MINUTE * 180);
-    rig.happens(TriggerEvent::Resumed, woke);
+    rig.happens(TriggerEvent::Resumed, &woke);
     let (succeeded, lines) = rig.finished().await;
     assert!(succeeded && lines == ["polled"], "{lines:?}");
-    rig.happens(TriggerEvent::Tick, woke.after(MINUTE));
+    rig.happens(TriggerEvent::Tick, &woke.after(MINUTE));
     assert_eq!(rig.history(), ["poll.lua"], "no burst of missed intervals");
 }
 
@@ -191,31 +192,34 @@ async fn the_next_run_comes_from_the_schedule_and_a_pause_or_a_script_without_on
         },
     );
     let morning = Clock::morning().local;
-    let expected = morning + chrono::Duration::minutes(90);
+    let expected = &morning + SignedDuration::from_mins(90);
     let daily = identity("daily.lua");
 
-    assert_eq!(rig.automation.next_run(&daily, morning), Some(expected));
     assert_eq!(
-        rig.automation
-            .schedule_context_at(Some(&daily), morning)
-            .next,
-        Some(expected.into())
+        rig.automation.next_run(&daily, &morning),
+        Some(expected.clone())
     );
     assert_eq!(
-        rig.automation.next_run(&identity("plain.lua"), morning),
+        rig.automation
+            .schedule_context_at(Some(&daily), &morning)
+            .next,
+        Some(SystemTime::try_from(&expected).expect("time"))
+    );
+    assert_eq!(
+        rig.automation.next_run(&identity("plain.lua"), &morning),
         None
     );
 
     rig.automation.set_triggers_paused(true);
-    assert_eq!(rig.automation.next_run(&daily, morning), None, "paused");
+    assert_eq!(rig.automation.next_run(&daily, &morning), None, "paused");
     rig.automation.set_triggers_paused(false);
-    assert_eq!(rig.automation.next_run(&daily, morning), Some(expected));
+    assert_eq!(rig.automation.next_run(&daily, &morning), Some(expected));
 }
 
 impl Rig {
     /// Shows the triggers the open tabs `links` at `at`, lets the launcher act and delivers
     /// what it asks the app to read.
-    fn tabs_seen(&mut self, links: &[TabLink], folder: Option<FolderId>, at: Clock) {
+    fn tabs_seen(&mut self, links: &[TabLink], folder: Option<FolderId>, at: &Clock) {
         self.automation
             .feed_session_links(links, |_| (folder, None));
         for later in [Duration::ZERO, Duration::from_secs(60)] {
@@ -255,7 +259,7 @@ async fn a_session_connect_runs_the_script_once_and_a_reconnect_does_not_run_it_
         .expect("triggers");
     let start = Clock::start();
 
-    rig.tabs_seen(&[tab_link(1, session, LinkPhase::Connecting)], None, start);
+    rig.tabs_seen(&[tab_link(1, session, LinkPhase::Connecting)], None, &start);
     assert!(rig.nothing_started(), "connecting is not connected");
 
     rig.tabs_seen(
@@ -264,7 +268,7 @@ async fn a_session_connect_runs_the_script_once_and_a_reconnect_does_not_run_it_
             tab_link(2, other, LinkPhase::Connected),
         ],
         None,
-        start.after(MINUTE),
+        &start.after(MINUTE),
     );
     let (succeeded, lines) = rig.finished().await;
     assert!(succeeded && lines == ["hello"], "{lines:?}");
@@ -285,7 +289,7 @@ async fn a_session_connect_runs_the_script_once_and_a_reconnect_does_not_run_it_
                 tab_link(2, other, LinkPhase::Connected),
             ],
             None,
-            start.after(MINUTE * minutes),
+            &start.after(MINUTE * minutes),
         );
     }
     assert!(
@@ -297,7 +301,7 @@ async fn a_session_connect_runs_the_script_once_and_a_reconnect_does_not_run_it_
     rig.tabs_seen(
         &[tab_link(2, other, LinkPhase::Connected)],
         None,
-        start.after(MINUTE * 5),
+        &start.after(MINUTE * 5),
     );
     assert_eq!(
         rig.automation.take_seen_triggers(),

@@ -73,8 +73,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{DateTime, Local};
 use iced::Task;
+use jiff::ZonedDateTime;
 use tokio::sync::mpsc;
 use transitus_cli::ScriptExport;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
@@ -118,6 +118,7 @@ use self::triggers::{
     TriggeredFailure, VaultNeeds,
 };
 use crate::dialogs::home::DialogOwner;
+use crate::local_time::LocalTime;
 use crate::panels::Panels;
 use crate::panels::button_bar_panel::{self, ButtonBarPanel};
 use crate::panels::send_sink::SendTabs;
@@ -463,8 +464,8 @@ impl Automation {
     pub fn next_run(
         &self,
         identity: &ScriptIdentity,
-        now: DateTime<Local>,
-    ) -> Option<DateTime<Local>> {
+        now: &ZonedDateTime,
+    ) -> Option<ZonedDateTime> {
         if self.triggers_forbidden.load(Ordering::Relaxed) || self.triggers_paused() {
             return None;
         }
@@ -476,8 +477,8 @@ impl Automation {
     /// Gives the Scripts drawer the next run time of every script with a trigger, once per
     /// minute or when a change cleared the last pass.
     fn refresh_next_runs(&mut self, panel: &mut ScriptsPanel) {
-        let now = Local::now();
-        let minute = now.timestamp().div_euclid(60);
+        let now = LocalTime::now();
+        let minute = now.timestamp().as_second().div_euclid(60);
         if self.next_runs_minute == Some(minute) {
             return;
         }
@@ -490,8 +491,8 @@ impl Automation {
                     .load()
                     .all_triggered()
                     .filter_map(|(identity, _)| {
-                        let at = self.next_run(identity, now)?;
-                        Some((identity.as_str().to_owned(), SystemTime::from(at)))
+                        let at = self.next_run(identity, &now)?;
+                        Some((identity.as_str().to_owned(), SystemTime::try_from(at).ok()?))
                     })
                     .collect()
             })
@@ -508,14 +509,14 @@ impl Automation {
     /// What a script's Properties window shows of the triggers: the switches that decide
     /// whether they run and when each last did.
     pub fn schedule_context(&self, identity: Option<&ScriptIdentity>) -> ScheduleContext {
-        self.schedule_context_at(identity, Local::now())
+        self.schedule_context_at(identity, &LocalTime::now())
     }
 
     /// [`Self::schedule_context`] as of `now`.
     fn schedule_context_at(
         &self,
         identity: Option<&ScriptIdentity>,
-        now: DateTime<Local>,
+        now: &ZonedDateTime,
     ) -> ScheduleContext {
         let last = identity
             .zip(self.settings.as_ref())
@@ -546,7 +547,7 @@ impl Automation {
             last,
             next: identity
                 .and_then(|identity| self.next_run(identity, now))
-                .map(SystemTime::from),
+                .and_then(|at| SystemTime::try_from(at).ok()),
             ..ScheduleContext::default()
         }
     }

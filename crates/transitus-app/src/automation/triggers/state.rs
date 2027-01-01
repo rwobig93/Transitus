@@ -16,7 +16,8 @@ use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Local, NaiveDate};
+use jiff::ZonedDateTime;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{ScriptIdentity, TriggerKindId};
 use transitus_core::storage::{LoadError, SingletonStore, StoreError, Versioned};
@@ -31,28 +32,28 @@ const NO_BACKUPS: usize = 0;
 
 /// A calendar day of the machine's local time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct LocalDay(NaiveDate);
+pub struct LocalDay(Date);
 
 impl LocalDay {
-    pub fn of(time: DateTime<Local>) -> Self {
-        Self(time.date_naive())
+    pub fn of(time: &ZonedDateTime) -> Self {
+        Self(time.date())
     }
 
     fn parse(text: &str) -> Option<Self> {
-        NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().map(Self)
+        Date::strptime("%Y-%m-%d", text).ok().map(Self)
     }
 }
 
 impl fmt::Display for LocalDay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0.format("%Y-%m-%d"))
+        write!(f, "{}", self.0.strftime("%Y-%m-%d"))
     }
 }
 
 /// The local time, which tests set.
 #[cfg(test)]
 pub trait DayClock {
-    fn now(&self) -> DateTime<Local>;
+    fn now(&self) -> ZonedDateTime;
 }
 
 /// How a started trigger run ended.
@@ -109,6 +110,13 @@ pub struct TriggerRecord {
     pub outcome: Option<Outcome>,
 }
 
+impl TriggerRecord {
+    /// `time` as a record keeps it.
+    pub fn start_time(time: &ZonedDateTime) -> SystemTime {
+        SystemTime::try_from(time).unwrap_or(UNIX_EPOCH)
+    }
+}
+
 /// Reads and writes the records, keeping them in memory between writes.
 pub struct TriggerStateStore {
     store: SingletonStore<StateFile>,
@@ -137,7 +145,7 @@ impl TriggerStateStore {
 
     /// Notes a start at `now`: another start on the same local day counts up, a new day starts
     /// again at 1. The outcome is open until [`Self::record_outcome`].
-    pub fn record_start(&mut self, key: &TriggerKey, now: DateTime<Local>) {
+    pub fn record_start(&mut self, key: &TriggerKey, now: &ZonedDateTime) {
         let day = LocalDay::of(now);
         let attempts = match self.records.get(key) {
             Some(last) if last.day == day => last.attempts.saturating_add(1),
@@ -148,7 +156,7 @@ impl TriggerStateStore {
             TriggerRecord {
                 day,
                 attempts,
-                started_at: now.into(),
+                started_at: TriggerRecord::start_time(now),
                 outcome: None,
             },
         );
@@ -157,7 +165,7 @@ impl TriggerStateStore {
 
     /// Notes that `key` came due at `now` and was skipped for `outcome`: the day is the day of
     /// `now`, but no start is counted (a new day counts 0 starts).
-    pub fn record_skip(&mut self, key: &TriggerKey, now: DateTime<Local>, outcome: Outcome) {
+    pub fn record_skip(&mut self, key: &TriggerKey, now: &ZonedDateTime, outcome: Outcome) {
         let day = LocalDay::of(now);
         let attempts = match self.records.get(key) {
             Some(last) if last.day == day => last.attempts,
@@ -168,7 +176,7 @@ impl TriggerStateStore {
             TriggerRecord {
                 day,
                 attempts,
-                started_at: now.into(),
+                started_at: TriggerRecord::start_time(now),
                 outcome: Some(outcome),
             },
         );
@@ -357,45 +365,40 @@ impl RecordFile {
 
 #[cfg(test)]
 pub(crate) mod trigger_state {
-    use std::cell::Cell;
+    use std::cell::RefCell;
 
-    use chrono::TimeZone;
+    use jiff::civil::date;
 
     use super::*;
+    use crate::local_time::LocalTime;
 
     /// A clock that stands where a test puts it.
-    pub(crate) struct FixedDayClock(Cell<DateTime<Local>>);
+    pub(crate) struct FixedDayClock(RefCell<ZonedDateTime>);
 
     impl FixedDayClock {
-        pub(crate) fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Self {
-            Self(Cell::new(local(year, month, day, hour, minute)))
+        pub(crate) fn at(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Self {
+            Self(RefCell::new(local(year, month, day, hour, minute)))
         }
 
-        pub(crate) fn set_exact(&self, time: DateTime<Local>) {
-            self.0.set(time);
+        pub(crate) fn set_exact(&self, time: ZonedDateTime) {
+            self.0.replace(time);
         }
 
-        pub(crate) fn set(&self, year: i32, month: u32, day: u32, hour: u32, minute: u32) {
-            self.0.set(local(year, month, day, hour, minute));
+        pub(crate) fn set(&self, year: i16, month: i8, day: i8, hour: i8, minute: i8) {
+            self.0.replace(local(year, month, day, hour, minute));
         }
     }
 
     impl DayClock for FixedDayClock {
-        fn now(&self) -> DateTime<Local> {
-            self.0.get()
+        fn now(&self) -> ZonedDateTime {
+            self.0.borrow().clone()
         }
     }
 
-    pub(crate) fn local(
-        year: i32,
-        month: u32,
-        day: u32,
-        hour: u32,
-        minute: u32,
-    ) -> DateTime<Local> {
-        Local
-            .with_ymd_and_hms(year, month, day, hour, minute, 0)
-            .earliest()
+    pub(crate) fn local(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> ZonedDateTime {
+        date(year, month, day)
+            .at(hour, minute, 0, 0)
+            .to_zoned_datetime(LocalTime::zone())
             .expect("a local time")
     }
 
@@ -417,12 +420,12 @@ pub(crate) mod trigger_state {
         let first = key("a.lua", "first_unlock_of_day");
         let clock = FixedDayClock::at(2026, 11, 5, 9, 0);
 
-        state.record_start(&first, clock.now());
-        state.record_start(&first, clock.now());
+        state.record_start(&first, &clock.now());
+        state.record_start(&first, &clock.now());
         assert_eq!(state.get(&first).map(|r| r.attempts), Some(2));
 
         clock.set(2026, 11, 6, 0, 5);
-        state.record_start(&first, clock.now());
+        state.record_start(&first, &clock.now());
         let record = state.get(&first).expect("record");
         assert_eq!(record.attempts, 1);
         assert_eq!(record.day.to_string(), "2026-11-06");
@@ -435,7 +438,7 @@ pub(crate) mod trigger_state {
         let clock = FixedDayClock::at(2026, 11, 5, 9, 0);
         let morning = key("a.lua", "daily_at:08:30");
         let evening = key("a.lua", "daily_at:18:00");
-        state.record_start(&morning, clock.now());
+        state.record_start(&morning, &clock.now());
         assert!(state.get(&evening).is_none());
     }
 
@@ -447,9 +450,9 @@ pub(crate) mod trigger_state {
         let skipped = key("builtin:b.lua", "on_vault_lock");
         {
             let mut state = store(dir.path());
-            state.record_start(&failing, clock.now());
+            state.record_start(&failing, &clock.now());
             state.record_outcome(&failing, Outcome::failed("the script stopped"));
-            state.record_start(&skipped, clock.now());
+            state.record_start(&skipped, &clock.now());
             state.record_outcome(&skipped, Outcome::skipped("vault locked"));
         }
         let state = store(dir.path());
@@ -481,7 +484,7 @@ pub(crate) mod trigger_state {
         assert!(state.get(&key("a.lua", "every_unlock")).is_none());
         state.record_start(
             &key("a.lua", "every_unlock"),
-            FixedDayClock::at(2026, 11, 5, 9, 0).now(),
+            &FixedDayClock::at(2026, 11, 5, 9, 0).now(),
         );
         assert!(
             store(dir.path())
@@ -505,7 +508,7 @@ pub(crate) mod trigger_state {
         let key = key("a.lua", "every_unlock");
         assert!(state.get(&key).is_none());
 
-        state.record_start(&key, Local::now());
+        state.record_start(&key, &LocalTime::now());
 
         assert!(store(dir.path()).get(&key).is_some());
     }
@@ -529,11 +532,54 @@ pub(crate) mod trigger_state {
     }
 
     #[test]
+    fn a_state_file_of_an_earlier_version_loads_its_days() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = TriggerStateStore::path_in(&dir.path().join("automation"));
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        let days = [
+            ("plain.lua", "2026-11-05"),
+            ("leap.lua", "2024-02-29"),
+            ("no_leap.lua", "2026-02-29"),
+            ("no_day.lua", "2026-11-31"),
+            ("time.lua", "2026-11-05T09:00:00"),
+            ("empty.lua", ""),
+        ];
+        let records: String = days
+            .iter()
+            .map(|(script, day)| {
+                format!(
+                    "[[record]]\nscript = \"{script}\"\ntrigger = \"every_unlock\"\n\
+                     day = \"{day}\"\nattempts = 2\nstarted_at = 1793869200\n"
+                )
+            })
+            .collect();
+        fs::write(&path, format!("schema_version = 1\n{records}")).expect("write");
+
+        let state = store(dir.path());
+        let day = |script: &str| state.get(&key(script, "every_unlock")).map(|r| r.day);
+        assert_eq!(
+            day("plain.lua"),
+            Some(LocalDay::of(&local(2026, 11, 5, 23, 59)))
+        );
+        assert_eq!(
+            day("plain.lua").map(|day| day.to_string()).as_deref(),
+            Some("2026-11-05")
+        );
+        assert_eq!(
+            day("leap.lua"),
+            Some(LocalDay::of(&local(2024, 2, 29, 0, 0)))
+        );
+        for bad in ["no_leap.lua", "no_day.lua", "time.lua", "empty.lua"] {
+            assert_eq!(day(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn a_stored_day_in_the_future_is_kept() {
         let dir = tempfile::tempdir().expect("dir");
         let mut state = store(dir.path());
         let first = key("a.lua", "first_unlock_of_day");
-        state.record_start(&first, FixedDayClock::at(2026, 11, 9, 9, 0).now());
+        state.record_start(&first, &FixedDayClock::at(2026, 11, 9, 9, 0).now());
         let reopened = store(dir.path());
         assert_eq!(
             reopened.get(&first).map(|r| r.day.to_string()).as_deref(),
@@ -550,7 +596,7 @@ pub(crate) mod trigger_state {
         let kept_too = key("kept.lua", "on_vault_lock");
         let gone = key("gone.lua", "every_unlock");
         for trigger in [&kept, &kept_too, &gone] {
-            state.record_start(trigger, clock.now());
+            state.record_start(trigger, &clock.now());
         }
 
         state.prune([&kept.identity]);
@@ -560,8 +606,8 @@ pub(crate) mod trigger_state {
 
         let builtin = key("builtin:backup.py", "every_unlock");
         let external = key("file:/srv/scripts/run.py", "every_unlock");
-        state.record_start(&builtin, clock.now());
-        state.record_start(&external, clock.now());
+        state.record_start(&builtin, &clock.now());
+        state.record_start(&external, &clock.now());
         state.prune([&kept.identity]);
         assert!(
             state.get(&builtin).is_some() && state.get(&external).is_some(),
@@ -575,7 +621,7 @@ pub(crate) mod trigger_state {
         let clock = FixedDayClock::at(2026, 11, 5, 9, 0);
         let mut state = store(dir.path());
         let old = key("old.lua", "every_unlock");
-        state.record_start(&old, clock.now());
+        state.record_start(&old, &clock.now());
 
         let renamed = key("new.lua", "every_unlock");
         state.prune([&renamed.identity]);
@@ -605,17 +651,17 @@ pub(crate) mod trigger_state {
             let mut state = store(dir.path());
             state.record_skip(
                 &on_lock,
-                clock.now(),
+                &clock.now(),
                 Outcome::skipped("vault_locked_at_run"),
             );
             let record = state.get(&on_lock).expect("record");
             assert_eq!(record.attempts, 0, "nothing started");
             assert_eq!(record.day.to_string(), "2026-11-05");
 
-            state.record_start(&on_lock, clock.now());
+            state.record_start(&on_lock, &clock.now());
             state.record_skip(
                 &on_lock,
-                clock.now(),
+                &clock.now(),
                 Outcome::skipped("vault_locked_at_run"),
             );
             assert_eq!(

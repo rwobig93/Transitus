@@ -1355,7 +1355,9 @@ fn log_stem(session: &str) -> String {
 }
 
 fn local_date() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    crate::local_time::LocalTime::now()
+        .strftime("%Y-%m-%d")
+        .to_string()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

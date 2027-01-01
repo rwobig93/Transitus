@@ -4,7 +4,6 @@
 
 use std::time::{Duration, Instant};
 
-use chrono::Local;
 use transitus_core::model::TriggerKind;
 
 use super::parameters::{Rig, no_tab};
@@ -27,7 +26,7 @@ impl Rig {
             start,
             Now {
                 monotonic: start,
-                local: Local::now(),
+                local: crate::local_time::LocalTime::now(),
             },
         );
         self.pump_exit(start);

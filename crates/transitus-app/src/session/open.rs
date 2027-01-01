@@ -31,6 +31,7 @@ use super::{
     Effects, Entry, FileOpen, Live, LogSettings, Message, Resolution, Sessions, clamp_u16,
     default_username, forward_policy, receiver_stream, spec,
 };
+use crate::local_time::LocalTime;
 use crate::panels::session_tree::QuickConnect;
 use crate::session_lock::UnlockHub;
 use crate::strings;
@@ -717,7 +718,7 @@ impl Sessions {
             folder: context.folder.unwrap_or_default(),
             user: context.user.unwrap_or_default(),
             port: context.port,
-            utc_offset_seconds: chrono::Local::now().offset().local_minus_utc(),
+            utc_offset_seconds: LocalTime::utc_offset_seconds(),
         };
         if let Some(format) = &self.log.name_format {
             match resolve_file_name(format, &meta, SystemTime::now()) {

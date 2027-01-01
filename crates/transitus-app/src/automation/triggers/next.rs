@@ -2,7 +2,9 @@
 
 use std::time::SystemTime;
 
-use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, TimeZone, Utc};
+use jiff::civil::{Date, Time};
+use jiff::tz::AmbiguousOffset;
+use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use transitus_core::model::{CronSchedule, TriggerKind, TriggerSpec};
 use transitus_core::settings::Weekday;
 
@@ -21,32 +23,35 @@ impl NextRun {
     /// The next time `spec` starts its script as seen from `now`; `now` itself when it is due
     /// at the next tick. `None` when the trigger is off or only fires on an event (app start,
     /// unlock, lock), which has no time.
-    pub fn of<Tz: TimeZone>(&self, spec: &TriggerSpec, now: &DateTime<Tz>) -> Option<DateTime<Tz>> {
+    pub fn of(&self, spec: &TriggerSpec, now: &ZonedDateTime) -> Option<ZonedDateTime> {
         if !spec.enabled {
             return None;
         }
         match spec.kind {
             TriggerKind::DailyAt { hour, minute } => {
                 let today = Self::at(now, hour, minute, 0)?;
-                if !self.ran_today && spec.days.contains(Self::weekday_of(now.date_naive())) {
+                if !self.ran_today && spec.days.contains(Self::weekday_of(now.date())) {
                     if *now < today {
                         return Some(today);
                     }
-                    let late = now.clone().signed_duration_since(today).num_minutes();
-                    if spec.catch_up || late < i64::from(DAILY_GRACE_MINUTES) {
+                    let late = now.duration_since(&today).as_mins();
+                    if spec.catch_up || late < DAILY_GRACE_MINUTES {
                         return Some(now.clone());
                     }
                 }
                 let ahead = (1..=7).find(|&days| {
-                    now.date_naive()
-                        .checked_add_days(Days::new(days))
-                        .is_some_and(|day| spec.days.contains(Self::weekday_of(day)))
+                    now.date()
+                        .checked_add(days.days())
+                        .is_ok_and(|day| spec.days.contains(Self::weekday_of(day)))
                 })?;
                 Self::at(now, hour, minute, ahead)
             }
             TriggerKind::Every { minutes } => {
-                let due = DateTime::<Utc>::from(self.since) + Duration::minutes(i64::from(minutes));
-                Some(due.with_timezone(&now.timezone()).max(now.clone()))
+                let due = Timestamp::try_from(self.since)
+                    .and_then(|since| since.checked_add(SignedDuration::from_mins(minutes.into())))
+                    .ok()?
+                    .to_zoned_datetime(now.time_zone().clone());
+                Some(due.max(now.clone()))
             }
             TriggerKind::Cron => CronSchedule::parse(&spec.cron).ok()?.next_after(now),
             TriggerKind::AppStart
@@ -61,50 +66,51 @@ impl NextRun {
     }
 
     /// Whether a time of the cron `expression` lies after `since` and not after `now`. An
-    /// expression that cannot be read is never due.
-    pub fn cron_due<Tz: TimeZone>(
-        expression: &str,
-        since: &DateTime<Tz>,
-        now: &DateTime<Tz>,
-    ) -> bool {
+    /// expression that cannot be read is never due. The times are those of the zone of `now`, also
+    /// when the time zone changed after `since`.
+    pub fn cron_due(expression: &str, since: &ZonedDateTime, now: &ZonedDateTime) -> bool {
+        let since = since.with_time_zone(now.time_zone().clone());
         CronSchedule::parse(expression)
             .ok()
-            .and_then(|schedule| schedule.next_after(since))
+            .and_then(|schedule| schedule.next_after(&since))
             .is_some_and(|next| next <= *now)
     }
 
     /// The day of the week of a local calendar day.
-    pub fn weekday_of(day: NaiveDate) -> Weekday {
-        Weekday::ALL[day.weekday().num_days_from_monday() as usize]
+    pub fn weekday_of(day: Date) -> Weekday {
+        Weekday::ALL[day.weekday().to_monday_zero_offset() as usize]
     }
 
-    /// `hour:minute` on the day `days` after the day of `now`.
-    fn at<Tz: TimeZone>(
-        now: &DateTime<Tz>,
-        hour: u8,
-        minute: u8,
-        days: u64,
-    ) -> Option<DateTime<Tz>> {
-        let day = now.date_naive().checked_add_days(Days::new(days))?;
-        let naive = day.and_hms_opt(u32::from(hour), u32::from(minute), 0)?;
-        now.timezone().from_local_datetime(&naive).earliest()
+    /// `hour:minute` on the day `days` after the day of `now`: the first of the two when the clock
+    /// goes back over it, `None` when the clock skips it.
+    fn at(now: &ZonedDateTime, hour: u8, minute: u8, days: i64) -> Option<ZonedDateTime> {
+        let time = Time::new(hour.try_into().ok()?, minute.try_into().ok()?, 0, 0).ok()?;
+        let day = now.date().checked_add(days.days()).ok()?;
+        let local = now
+            .time_zone()
+            .to_ambiguous_zoned_datetime(day.to_datetime(time));
+        match local.offset() {
+            AmbiguousOffset::Gap { .. } => None,
+            AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => {
+                local.earlier().ok()
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod next_run {
-    use chrono::FixedOffset;
+    use jiff::civil::date;
+    use jiff::tz::{Offset, offset};
 
     use super::*;
 
-    fn zone() -> FixedOffset {
-        FixedOffset::east_opt(2 * 3600).expect("offset")
-    }
+    const ZONE: Offset = offset(2);
 
-    fn at(day: u32, hour: u32, minute: u32) -> DateTime<FixedOffset> {
-        zone()
-            .with_ymd_and_hms(2026, 3, day, hour, minute, 0)
-            .single()
+    fn at(day: i8, hour: i8, minute: i8) -> ZonedDateTime {
+        date(2026, 3, day)
+            .at(hour, minute, 0, 0)
+            .to_zoned_datetime(ZONE.to_time_zone())
             .expect("time")
     }
 
@@ -206,11 +212,11 @@ mod next_run {
         let every = TriggerSpec::new(TriggerKind::Every { minutes: 30 });
         let run = NextRun {
             ran_today: true,
-            since: at(5, 9, 0).into(),
+            since: at(5, 9, 0).try_into().expect("time"),
         };
         let next = run.of(&every, &at(5, 9, 10)).expect("next");
         assert_eq!(next, at(5, 9, 30));
-        assert_eq!(next.offset(), &zone(), "in the zone of now");
+        assert_eq!(next.offset(), ZONE, "in the zone of now");
         let late = at(5, 11, 0);
         assert_eq!(run.of(&every, &late), Some(late), "overdue is due now");
     }
@@ -238,93 +244,29 @@ mod next_run {
 
 #[cfg(test)]
 mod cron_next_run {
-    use std::fmt;
-
-    use chrono::{FixedOffset, LocalResult, NaiveDate, NaiveDateTime, Offset};
+    use jiff::civil::date;
+    use jiff::tz::{Offset, TimeZone, offset};
 
     use super::*;
 
-    const STANDARD: i32 = 3600;
-    const SUMMER: i32 = 7200;
+    const STANDARD: Offset = offset(1);
+    const SUMMER: Offset = offset(2);
 
-    /// A zone one hour ahead of UTC that moves forward an hour at 2026-03-29 01:00 UTC and back
-    /// at 2026-10-25 01:00 UTC, like central Europe: the same rules whatever the test machine's
-    /// own zone is.
-    #[derive(Clone, Copy, Debug)]
-    struct Europe;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct Shift(i32);
-
-    impl fmt::Display for Shift {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(f, "+{:02}:00", self.0 / 3600)
-        }
+    /// The rules of central Europe, whatever the test machine's own zone is: one hour ahead of
+    /// UTC, forward an hour at 2026-03-29 01:00 UTC and back at 2026-10-25 01:00 UTC.
+    fn europe() -> TimeZone {
+        TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("zone")
     }
 
-    impl Offset for Shift {
-        fn fix(&self) -> FixedOffset {
-            FixedOffset::east_opt(self.0).expect("offset")
-        }
-    }
-
-    impl Europe {
-        fn shift_at(utc: &NaiveDateTime) -> Shift {
-            let day = |month, day| {
-                NaiveDate::from_ymd_opt(2026, month, day)
-                    .and_then(|date| date.and_hms_opt(1, 0, 0))
-                    .expect("date")
-            };
-            let summer = *utc >= day(3, 29) && *utc < day(10, 25);
-            Shift(if summer { SUMMER } else { STANDARD })
-        }
-    }
-
-    impl TimeZone for Europe {
-        type Offset = Shift;
-
-        fn from_offset(_: &Shift) -> Self {
-            Self
-        }
-
-        fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<Shift> {
-            self.offset_from_local_datetime(&local.and_hms_opt(12, 0, 0).expect("noon"))
-        }
-
-        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<Shift> {
-            let fits: Vec<Shift> = [SUMMER, STANDARD]
-                .into_iter()
-                .map(Shift)
-                .filter(|shift| {
-                    let utc = *local - Duration::seconds(i64::from(shift.0));
-                    Self::shift_at(&utc) == *shift
-                })
-                .collect();
-            match fits.as_slice() {
-                [] => LocalResult::None,
-                [only] => LocalResult::Single(*only),
-                [first, second] => LocalResult::Ambiguous(*first, *second),
-                _ => LocalResult::None,
-            }
-        }
-
-        fn offset_from_utc_date(&self, utc: &NaiveDate) -> Shift {
-            self.offset_from_utc_datetime(&utc.and_hms_opt(12, 0, 0).expect("noon"))
-        }
-
-        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> Shift {
-            Self::shift_at(utc)
-        }
-    }
-
-    fn at(month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Europe> {
-        Europe
-            .with_ymd_and_hms(2026, month, day, hour, minute, 0)
-            .earliest()
+    /// A wall clock time of 2026, the first of the two when it occurs twice.
+    fn at(month: i8, day: i8, hour: i8, minute: i8) -> ZonedDateTime {
+        europe()
+            .to_ambiguous_zoned_datetime(date(2026, month, day).at(hour, minute, 0, 0))
+            .earlier()
             .expect("time")
     }
 
-    fn next(expression: &str, after: &DateTime<Europe>) -> Option<DateTime<Europe>> {
+    fn next(expression: &str, after: &ZonedDateTime) -> Option<ZonedDateTime> {
         let spec = TriggerSpec {
             cron: expression.to_owned(),
             ..TriggerSpec::new(TriggerKind::Cron)
@@ -341,9 +283,9 @@ mod cron_next_run {
         let before = at(3, 28, 12, 30);
         let found = next("0 12 * * *", &before).expect("next");
         assert_eq!(found, at(3, 29, 12, 0));
-        assert_eq!(found.offset(), &Shift(SUMMER));
+        assert_eq!(found.offset(), SUMMER);
         assert_eq!(
-            found.signed_duration_since(before).num_minutes(),
+            found.duration_since(&before).as_mins(),
             23 * 60 + 30 - 60,
             "the day is an hour shorter"
         );
@@ -353,11 +295,9 @@ mod cron_next_run {
     fn a_wall_clock_time_keeps_its_hour_across_the_change_back_to_winter_time() {
         let found = next("0 12 * * *", &at(10, 24, 12, 30)).expect("next");
         assert_eq!(found, at(10, 25, 12, 0));
-        assert_eq!(found.offset(), &Shift(STANDARD));
+        assert_eq!(found.offset(), STANDARD);
         assert_eq!(
-            found
-                .signed_duration_since(at(10, 24, 12, 30))
-                .num_minutes(),
+            found.duration_since(&at(10, 24, 12, 30)).as_mins(),
             24 * 60 - 30 + 60,
             "the day is an hour longer"
         );
@@ -377,7 +317,7 @@ mod cron_next_run {
         // 02:30 happens twice on 2026-10-25; the first one counts.
         let first = next("30 2 * * *", &at(10, 24, 12, 0)).expect("next");
         assert_eq!(first, at(10, 25, 2, 30));
-        assert_eq!(first.offset(), &Shift(SUMMER));
+        assert_eq!(first.offset(), SUMMER);
         let after = next("30 2 * * *", &first).expect("next");
         assert_eq!(after, at(10, 26, 2, 30), "not the second 02:30");
     }
@@ -388,14 +328,14 @@ mod cron_next_run {
         let mut hours = Vec::new();
         for _ in 0..4 {
             time = next("0 * * * *", &time).expect("next");
-            hours.push(time.signed_duration_since(at(10, 24, 23, 0)).num_minutes());
+            hours.push(time.duration_since(&at(10, 24, 23, 0)).as_mins());
         }
         assert_eq!(hours.windows(2).map(|w| w[1] - w[0]).max(), Some(60));
     }
 
     #[test]
     fn a_tick_window_that_spans_a_cron_time_is_due_once_and_a_later_one_is_not() {
-        let due = |since: &DateTime<Europe>, now: &DateTime<Europe>| {
+        let due = |since: &ZonedDateTime, now: &ZonedDateTime| {
             NextRun::cron_due("0 12 * * *", since, now)
         };
         assert!(due(&at(3, 29, 11, 59), &at(3, 29, 12, 0)));
@@ -409,5 +349,93 @@ mod cron_next_run {
             &at(3, 28, 0, 0),
             &at(3, 30, 0, 0)
         ));
+    }
+
+    #[test]
+    fn a_cron_time_is_read_in_the_zone_of_now_after_the_zone_changed() {
+        // 20:00 UTC in Europe, then 12:00 UTC five hours behind UTC, where it is 07:00.
+        let since = at(1, 10, 21, 0);
+        let now = date(2026, 1, 11)
+            .at(7, 0, 0, 0)
+            .to_zoned_datetime(offset(-5).to_time_zone())
+            .expect("time");
+        assert!(NextRun::cron_due("0 7 * * *", &since, &now));
+        assert!(
+            !NextRun::cron_due("0 10 * * *", &since, &now),
+            "10:00 passed in the old zone only"
+        );
+    }
+
+    fn daily(hour: u8, minute: u8, catch_up: bool, now: &ZonedDateTime) -> Option<ZonedDateTime> {
+        let spec = TriggerSpec {
+            catch_up,
+            ..TriggerSpec::new(TriggerKind::DailyAt { hour, minute })
+        };
+        NextRun {
+            ran_today: false,
+            since: SystemTime::UNIX_EPOCH,
+        }
+        .of(&spec, now)
+    }
+
+    #[test]
+    fn a_daily_time_inside_the_skipped_hour_has_no_run_on_that_day() {
+        assert_eq!(
+            daily(2, 30, true, &at(3, 28, 1, 0)),
+            Some(at(3, 28, 2, 30)),
+            "the day before has it"
+        );
+        for now in [at(3, 28, 12, 0), at(3, 29, 0, 30), at(3, 29, 12, 0)] {
+            assert_eq!(daily(2, 30, false, &now), None, "{now:?}");
+        }
+        assert_eq!(
+            daily(3, 0, true, &at(3, 29, 0, 30)),
+            Some(at(3, 29, 3, 0)),
+            "the hour after the gap exists"
+        );
+    }
+
+    #[test]
+    fn a_daily_time_inside_the_repeated_hour_is_the_first_of_the_two() {
+        let found = daily(2, 30, false, &at(10, 24, 12, 0)).expect("next");
+        assert_eq!(found, at(10, 25, 2, 30));
+        assert_eq!(found.offset(), SUMMER);
+        assert_eq!(
+            found.duration_since(&at(10, 24, 12, 0)).as_mins(),
+            14 * 60 + 30
+        );
+    }
+
+    #[test]
+    fn the_grace_after_a_daily_time_is_real_time_across_the_change() {
+        // 03:04 is 14 minutes after 01:50 on the day without 02:00 to 03:00.
+        let within = at(3, 29, 3, 4);
+        assert_eq!(daily(1, 50, false, &within), Some(within));
+        assert_eq!(
+            daily(1, 50, false, &at(3, 29, 3, 5)),
+            Some(at(3, 30, 1, 50)),
+            "past the grace"
+        );
+    }
+
+    #[test]
+    fn an_interval_is_real_time_across_both_changes() {
+        let every = TriggerSpec::new(TriggerKind::Every { minutes: 60 });
+        let after = |since: &ZonedDateTime| {
+            let run = NextRun {
+                ran_today: true,
+                since: since.try_into().expect("time"),
+            };
+            run.of(&every, since).expect("next")
+        };
+        let spring = after(&at(3, 29, 1, 30));
+        assert_eq!(spring, at(3, 29, 3, 30));
+        assert_eq!(spring.offset(), SUMMER);
+
+        let first = at(10, 25, 2, 30);
+        let autumn = after(&first);
+        assert_eq!(autumn.duration_since(&first).as_mins(), 60);
+        assert_eq!(autumn.strftime("%H:%M").to_string(), "02:30");
+        assert_eq!(autumn.offset(), STANDARD);
     }
 }

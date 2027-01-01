@@ -16,9 +16,10 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Instant, SystemTime};
 
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp, TriggerSpec};
 
+use crate::local_time::LocalTime;
 use crate::session_lock::VaultState;
 
 pub mod events;
@@ -197,7 +198,7 @@ impl TriggerHub {
     /// Notes that the trigger `key` started a run now.
     pub fn record_start(&mut self, key: &TriggerKey) {
         if let Some(state) = &mut self.state {
-            state.record_start(key, Local::now());
+            state.record_start(key, &LocalTime::now());
         }
     }
 
@@ -211,7 +212,7 @@ impl TriggerHub {
     /// Notes that the trigger `key` came due now and was skipped for `reason`.
     pub fn record_skip(&mut self, key: &TriggerKey, reason: SkipReason) {
         if let Some(state) = &mut self.state {
-            state.record_skip(key, Local::now(), reason.outcome());
+            state.record_skip(key, &LocalTime::now(), reason.outcome());
         }
     }
 
@@ -225,8 +226,8 @@ impl TriggerHub {
         &self,
         identity: &ScriptIdentity,
         specs: &[TriggerSpec],
-        now: DateTime<Local>,
-    ) -> Option<DateTime<Local>> {
+        now: &ZonedDateTime,
+    ) -> Option<ZonedDateTime> {
         specs
             .iter()
             .filter_map(|spec| {
@@ -237,7 +238,7 @@ impl TriggerHub {
                     since: record
                         .map_or(self.opened_at, |last| last.started_at.max(self.opened_at)),
                 }
-                .of(spec, &now)
+                .of(spec, now)
             })
             .min()
     }
@@ -404,7 +405,7 @@ mod trigger_events_hub {
         assert!(run_all(&mut hub, vec![TriggerEvent::Tick; 2]).is_empty());
         let script = id("old-schedule.lua");
         let specs = settings.load().triggers(&script).specs().to_vec();
-        assert_eq!(hub.next_run(&script, &specs, Local::now()), None);
+        assert_eq!(hub.next_run(&script, &specs, &LocalTime::now()), None);
         assert!(capture.logged().lines().any(|line| {
             line.contains("old-schedule.lua") && line.contains("the cron expression cannot be read")
         }));

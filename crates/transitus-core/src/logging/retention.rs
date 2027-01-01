@@ -3,7 +3,7 @@ use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 
 use super::init::{LOG_FILE_EXTENSION, LOG_FILE_PREFIX};
 
@@ -16,8 +16,7 @@ pub struct AppLogRetention {
 }
 
 impl AppLogRetention {
-    /// Days from 0001-01-01 (the `chrono` day count) to the Unix epoch.
-    const EPOCH_DAY_FROM_CE: i64 = 719_163;
+    const UNIX_EPOCH_DAY: Date = Date::constant(1970, 1, 1);
     const SECONDS_PER_DAY: u64 = 86_400;
 
     /// Keeps the logs of the last `max_age_days` days; `0` keeps every log.
@@ -70,18 +69,19 @@ impl AppLogRetention {
         let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
         let digits = |text: &str, len: usize| {
             (text.len() == len && text.bytes().all(|byte| byte.is_ascii_digit()))
-                .then(|| text.parse::<u32>().ok())
+                .then(|| text.parse::<i16>().ok())
                 .flatten()
         };
         if parts.next().is_some() {
             return None;
         }
-        let date = NaiveDate::from_ymd_opt(
-            i32::try_from(digits(year, 4)?).ok()?,
-            digits(month, 2)?,
-            digits(day, 2)?,
-        )?;
-        Some(i64::from(date.num_days_from_ce()) - Self::EPOCH_DAY_FROM_CE)
+        let date = Date::new(
+            digits(year, 4)?,
+            i8::try_from(digits(month, 2)?).ok()?,
+            i8::try_from(digits(day, 2)?).ok()?,
+        )
+        .ok()?;
+        Some(date.duration_since(Self::UNIX_EPOCH_DAY).as_hours() / 24)
     }
 }
 
@@ -121,6 +121,27 @@ mod tests {
             AppLogRetention::file_day("transitus.2026-03-15.log"),
             Some(i64::try_from(NOW / 86_400).unwrap())
         );
+    }
+
+    #[test]
+    fn a_file_name_gives_its_days_since_the_unix_epoch() {
+        for (stamp, days) in [
+            ("1970-01-01", Some(0)),
+            ("1970-01-02", Some(1)),
+            ("1969-12-31", Some(-1)),
+            ("2000-02-29", Some(11_016)),
+            ("0001-01-01", Some(-719_162)),
+            ("9999-12-31", Some(2_932_896)),
+            ("2026-02-29", None),
+            ("2026-00-10", None),
+            ("2026-10-00", None),
+        ] {
+            assert_eq!(
+                AppLogRetention::file_day(&format!("transitus.{stamp}.log")),
+                days,
+                "{stamp}"
+            );
+        }
     }
 
     #[test]

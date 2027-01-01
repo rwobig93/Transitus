@@ -4,11 +4,10 @@
 //! [`Pane::finish_load`], which drops results from loads that have been superseded.
 
 use std::collections::HashSet;
-use std::fmt::Display;
 use std::path::Path;
 use std::time::SystemTime;
 
-use chrono::{Local, TimeZone};
+use jiff::tz::TimeZone;
 use transitus_ssh::sftp::{EntryKind, FileEntry};
 use transitus_ssh::transfer::paths::{remote_join, remote_parent};
 
@@ -510,14 +509,10 @@ pub const LOCAL_HAS_POSIX_MODES: bool = cfg!(unix);
 
 /// `2026-09-29 14:03` in the local time zone; `-` when unknown.
 pub fn format_mtime(time: Option<SystemTime>) -> String {
-    format_mtime_in(time, &Local)
+    format_mtime_in(time, &LocalTime::zone())
 }
 
-fn format_mtime_in<Tz>(time: Option<SystemTime>, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: Display,
-{
+fn format_mtime_in(time: Option<SystemTime>, zone: &TimeZone) -> String {
     time.map_or_else(|| "-".to_owned(), |at| LocalTime::format_in(at, zone))
 }
 

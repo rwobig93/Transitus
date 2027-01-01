@@ -92,8 +92,6 @@ assets = [
 ]
 
 [dependencies]
-# The Last check time in the local zone (settings_screen); same spec as transitus-update.
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # Terminal glyph shaping (+ swash rasterization via its default `swash` feature). Pinned to the
 # 0.15 line iced 0.14 already uses so the tree carries one cosmic-text/fontdb/swash; crates.io
 # latest is 0.19.0 (checked 2026-09-28) - move with the iced migration.
@@ -108,6 +106,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
 # `image-without-codecs`: the app icon in the custom title bar, from pixels decoded with `png`.
 iced = { version = "0.14.0", features = ["advanced", "image-without-codecs", "tokio"] }
+# Local times and the script trigger schedules; same spec as transitus-update.
+jiff = { version = "1.2.0", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 # Markdown parser of `widgets::markdown` (MIT): the parser only, no HTML writer or command line.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 # PNG decode of the window icon (windows.rs); same version transitus-rfb uses.

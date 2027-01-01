@@ -132,7 +132,7 @@ impl ResultWindowSetting {
     }
 }
 
-/// A day of the week, Monday first. Chrono-free so the settings model carries no time crate; the
+/// A day of the week, Monday first. Our own type, so the settings model carries no time crate; the
 /// serialized names (`mon` to `sun`) are part of the settings file and admin policy formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Weekday {

@@ -127,7 +127,7 @@
     "unsafe-usage": {
       "disposition": "accept",
       "informational": true,
-      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the Snap Layouts window subclass, the session lock and suspend message window, the Open with dialog and the IAttachmentExecute attachment policy, the protected owner-only DACLs and token user SID of the data folders, the DLL search order hardening, the network change notification and AC power query of the automation triggers, the local shell ConPTY, the watchdog debugger check) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
+      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the Snap Layouts window subclass, the session lock and suspend message window, the Open with dialog and the IAttachmentExecute attachment policy, the protected owner-only DACLs and token user SID of the data folders, the DLL search order hardening, the network change notification and AC power query of the automation triggers, the local shell ConPTY, the watchdog debugger check, the Windows time zone query) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
       "files": {
         "crates/transitus-app/src/automation/triggers/network/windows.rs": 4,
         "crates/transitus-app/src/automation/triggers/power.rs": 1,
@@ -159,7 +159,8 @@
         "crates/transitus-update/src/install/preflight.rs": 1,
         "crates/transitus-update/src/relaunch/unix.rs": 1,
         "crates/transitus-update/src/relaunch/win.rs": 20,
-        "crates/transitus-update/src/rollback_prompt.rs": 6
+        "crates/transitus-update/src/rollback_prompt.rs": 6,
+        "crates/transitus-update/src/schedule.rs": 1
       }
     }
   }

@@ -1,4 +1,4 @@
-use chrono::FixedOffset;
+use jiff::tz::Offset;
 
 use super::*;
 
@@ -482,8 +482,12 @@ fn listing_a_missing_folder_is_a_readable_error() {
 
 #[test]
 fn times_are_shown_in_the_given_zone_and_unknown_times_as_a_dash() {
-    let ahead = FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("offset in range");
-    let behind = FixedOffset::west_opt(8 * 3600).expect("offset in range");
+    let ahead = Offset::from_seconds(5 * 3600 + 30 * 60)
+        .expect("offset in range")
+        .to_time_zone();
+    let behind = Offset::from_seconds(-8 * 3600)
+        .expect("offset in range")
+        .to_time_zone();
     let cases = [
         (0, "1970-01-01 05:30", "1969-12-31 16:00"),
         (1_700_000_000, "2023-11-15 03:43", "2023-11-14 14:13"),

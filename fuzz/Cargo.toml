@@ -84,7 +84,10 @@ zeroize = "1.9.0"
 # dev-dependencies they use in their own crates (not built for the fuzz binaries).
 [dev-dependencies]
 # Writes the KDBX4 seed databases of `keepass_open`.
-keepass = { version = "0.18.14", default-features = false, features = ["save_kdbx4"] }
+keepass = { version = "0.20.0", default-features = false, features = [
+    "parallel-argon2",
+    "save_kdbx4",
+] }
 rand = "0.10.3"
 tempfile = "3.27.0"
 transitus-vault = { path = "../crates/transitus-vault", features = ["test-util"] }

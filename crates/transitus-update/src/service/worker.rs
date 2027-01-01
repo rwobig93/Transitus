@@ -270,11 +270,20 @@ impl Worker {
         ));
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
         if let Some(store) = &self.store
-            && let Err(err) = store.save(&self.state)
+            && let Err(err) = store.save_merging(&mut self.state)
         {
             tracing::warn!(error = %err, "could not save the update state");
+        }
+    }
+
+    /// Takes over the versions another process recorded as failed since the state was read.
+    fn refresh_failed_versions(&mut self) {
+        if let Some(store) = &self.store {
+            for version in store.load().failed_versions {
+                self.state.add_failed_version(version);
+            }
         }
     }
 
@@ -333,6 +342,7 @@ impl Worker {
         }
         let result = self.engine.checker.check_now();
         let now = self.clock.now();
+        self.refresh_failed_versions();
 
         let shared = Arc::clone(&self.shared);
         let mut core = shared.lock();
@@ -787,6 +797,7 @@ impl Worker {
     }
 
     fn sessions_changed(&mut self) {
+        self.refresh_failed_versions();
         let shared = Arc::clone(&self.shared);
         let mut core = shared.lock();
         let UpdateStatus::Deferred {
@@ -800,6 +811,19 @@ impl Worker {
             return;
         };
         if core.refusal().is_some() || self.shared.sessions.any_session_active() {
+            return;
+        }
+        if !self.may_install_unattended(Some(&update.version)) {
+            tracing::info!(version = %update.version, "the waiting install is no longer allowed; cleared");
+            self.forget_intents_for(&update.version);
+            core.offered_unattended = false;
+            let info = Box::new(self.info(&update));
+            core.emit(UpdateStatus::Available {
+                info,
+                decision: InstallDecision::NotifyOnly,
+            });
+            drop(core);
+            self.save();
             return;
         }
         let unattended = if self.state.install_on_next_start.as_ref() == Some(&update.version) {

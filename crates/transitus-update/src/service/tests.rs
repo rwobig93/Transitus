@@ -1530,6 +1530,61 @@ fn a_failed_version_is_offered_but_never_installed_by_itself() {
 }
 
 #[test]
+fn shutting_down_keeps_a_failed_version_another_process_recorded() {
+    let fx = Fixture::new(Kind::Portable);
+    let (service, _events) = fx.start(settings(), UpdateMode::Notify);
+    fx.store().record_failed_version(&v(NEW)).expect("record");
+
+    service.shutdown();
+
+    assert_eq!(fx.state().failed_versions, [v(NEW)]);
+}
+
+#[test]
+fn a_version_another_process_saw_fail_is_not_installed_by_itself() {
+    let fx = Fixture::new(Kind::Portable);
+    fx.release.publish(NEW);
+    let (service, events) = fx.start(settings(), auto_all_day());
+    assert!(matches!(events.next(), UpdateStatus::Idle { .. }));
+    fx.store().record_failed_version(&v(NEW)).expect("record");
+
+    assert_eq!(service.check_now(), CommandOutcome::Accepted);
+    let statuses = events.until(is_available);
+
+    assert_eq!(
+        decision_of(statuses.last().unwrap()),
+        InstallDecision::NotifyOnly
+    );
+    service.shutdown();
+    assert_eq!(fx.release.asset_requests(), 0);
+    assert_eq!(fx.state().failed_versions, [v(NEW)]);
+}
+
+#[test]
+fn a_waiting_install_is_dropped_when_its_version_failed_in_another_process() {
+    let fx = Fixture::new(Kind::Portable);
+    fx.release.publish(NEW);
+    fx.open_one_session();
+    let (service, events) = fx.start(settings(), auto_all_day());
+    assert!(matches!(events.next(), UpdateStatus::Idle { .. }));
+    assert_eq!(service.check_now(), CommandOutcome::Accepted);
+    events.until(|status| matches!(status, UpdateStatus::Deferred { .. }));
+    fx.store().record_failed_version(&v(NEW)).expect("record");
+
+    fx.close_sessions();
+    service.sessions_changed();
+
+    assert_eq!(decision_of(&events.next()), InstallDecision::NotifyOnly);
+    assert_eq!(
+        service.install_on_next_start(),
+        CommandOutcome::Refused(Refusal::NotAutomatic)
+    );
+    service.shutdown();
+    assert_eq!(fx.release.asset_requests(), 0);
+    assert!(!fx.state().deferred_install);
+}
+
+#[test]
 fn a_skipped_version_stays_hidden_until_a_newer_one_appears() {
     let fx = Fixture::new(Kind::Portable);
     fx.release.publish(NEW);

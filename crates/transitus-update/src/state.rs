@@ -285,14 +285,9 @@ impl UpdateStateStore {
 
     /// The saved state; the defaults when there is none or it cannot be used (logged).
     pub fn load(&self) -> UpdateState {
-        let path = self.store.path();
-        match fs::metadata(path) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return UpdateState::default(),
-            Ok(metadata) if metadata.len() > MAX_STATE_BYTES => {
-                tracing::warn!(state = %path.display(), "the update state file is too large; using defaults");
-                return UpdateState::default();
-            }
-            _ => {}
+        if self.is_oversized() {
+            tracing::warn!(state = %self.path().display(), "the update state file is too large; using defaults");
+            return UpdateState::default();
         }
         match self.store.load() {
             Ok(loaded) => loaded.into_value().into_state(),
@@ -311,10 +306,58 @@ impl UpdateStateStore {
 
     /// Adds `version` to the failed versions in the saved state (before the service runs).
     pub fn record_failed_version(&self, version: &Version) -> Result<(), StoreError> {
-        let mut state = self.load();
-        state.add_failed_version(version.clone());
-        self.save(&state)
+        self.rewrite(|mut saved| {
+            saved.add_failed_version(version.clone());
+            saved
+        })
     }
+
+    /// [`Self::save`] that first takes the failed versions in the file over into `state`, so
+    /// that one recorded by another process is not lost. Everything else is `state`'s.
+    pub(crate) fn save_merging(&self, state: &mut UpdateState) -> Result<(), StoreError> {
+        self.rewrite(|saved| {
+            // The file's are added last, so the list's bound never drops a newly recorded one.
+            for version in saved.failed_versions {
+                state.add_failed_version(version);
+            }
+            state.clone()
+        })
+    }
+
+    /// Writes what `next` makes of the saved state, reading and writing under one lock. A file
+    /// that cannot be used counts as the defaults and is replaced.
+    fn rewrite(&self, mut next: impl FnMut(UpdateState) -> UpdateState) -> Result<(), StoreError> {
+        // The store itself has no size limit, so an oversized file must not reach it.
+        if !self.is_oversized() {
+            let updated = self.store.update(|current| {
+                let saved = current
+                    .map(|loaded| loaded.into_value().into_state())
+                    .unwrap_or_default();
+                Ok::<_, RewriteError>((StateFile::from_state(&next(saved)), ()))
+            });
+            match updated {
+                Ok(()) => return Ok(()),
+                // Not retried: a second wait for the lock would delay shutdown.
+                Err(RewriteError::Store(err)) => return Err(err),
+                Err(RewriteError::Load(err)) => {
+                    tracing::warn!(error = %err, "the update state file is unusable; replacing it");
+                }
+            }
+        }
+        self.save(&next(UpdateState::default()))
+    }
+
+    fn is_oversized(&self) -> bool {
+        fs::metadata(self.path()).is_ok_and(|metadata| metadata.len() > MAX_STATE_BYTES)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RewriteError {
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 impl std::fmt::Debug for UpdateStateStore {
@@ -678,6 +721,81 @@ mod tests {
         fs::write(store.path(), text).expect("write");
 
         assert_eq!(store.load(), UpdateState::default());
+    }
+
+    fn second_store(first: &UpdateStateStore) -> UpdateStateStore {
+        let dir = first.path().parent().expect("state dir");
+        UpdateStateStore::open(dir).expect("open")
+    }
+
+    #[test]
+    fn a_merging_save_keeps_a_version_recorded_through_another_store() {
+        let (_temp, store) = store();
+        let mut state = full_state();
+        store.save(&state).expect("save");
+        second_store(&store)
+            .record_failed_version(&v("1.2.0"))
+            .expect("record");
+        state.skipped_version = Some(v("1.3.0"));
+
+        store.save_merging(&mut state).expect("merge");
+
+        assert_eq!(state.failed_versions, [v("0.9.0"), v("1.1.5"), v("1.2.0")]);
+        assert_eq!(store.load(), state);
+    }
+
+    #[test]
+    fn two_stores_recording_different_versions_keep_both() {
+        let (_temp, store) = store();
+        let other = second_store(&store);
+        let mut first = UpdateState::default();
+        let mut second = UpdateState::default();
+        first.add_failed_version(v("1.1.0"));
+        second.add_failed_version(v("1.2.0"));
+
+        store.save_merging(&mut first).expect("first");
+        other.save_merging(&mut second).expect("second");
+
+        let mut kept = store.load().failed_versions;
+        kept.sort();
+        assert_eq!(kept, [v("1.1.0"), v("1.2.0")]);
+    }
+
+    #[test]
+    fn a_full_list_keeps_the_version_another_store_just_recorded() {
+        let (_temp, store) = store();
+        let mut state = UpdateState::default();
+        for patch in 0..MAX_FAILED_VERSIONS {
+            state.add_failed_version(Version::new(1, 0, patch as u64));
+        }
+        store.save(&state).expect("save");
+        second_store(&store)
+            .record_failed_version(&v("2.0.0"))
+            .expect("record");
+
+        store.save_merging(&mut state).expect("merge");
+
+        let kept = store.load().failed_versions;
+        assert_eq!(kept.len(), MAX_FAILED_VERSIONS);
+        assert_eq!(kept.first(), Some(&v("1.0.1")));
+        assert_eq!(kept.last(), Some(&v("2.0.0")));
+    }
+
+    #[test]
+    fn a_merging_save_replaces_an_unusable_or_oversized_file() {
+        let (_temp, store) = store();
+        let mut oversized = String::from("schema_version = 1\nfailed_versions = [\"9.9.9\"]\n");
+        oversized.push_str(&"# padding\n".repeat(10_000));
+
+        for text in ["corrupt = = =", oversized.as_str()] {
+            fs::write(store.path(), text).expect("write");
+            let mut state = full_state();
+
+            store.save_merging(&mut state).expect("merge");
+
+            assert_eq!(state, full_state());
+            assert_eq!(store.load(), state);
+        }
     }
 
     #[test]

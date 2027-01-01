@@ -35,7 +35,7 @@
 - crates/transitus-app/src/{chrome_keys,keymap}.rs - window chrome chord subscription; generated shortcut list with a drift test; chords act only on what status_bar::offered_actions lists
 - crates/transitus-app/src/{failure_detail,session_details_window,session_warnings}.rs - per-tab failure, details and warnings windows
 - crates/transitus-app/src/{gpu_relaunch,render_health,watchdog,update_timing}.rs - renderer health, relaunch after GPU loss or UI stall (never twice within 2 min), slow update log; relaunch flags must be listed in transitus-update without_internal_flags; App::update beats the watchdog and skips Settings syncs on pointer moves
-- crates/transitus-app/src/{hub,sync,local_time}.rs - one event channel per integration, shared Slot<T>; use LocalTime for any local time display
+- crates/transitus-app/src/{hub,sync,local_time}.rs - one event channel per integration, shared Slot<T>; use LocalTime for any local time and zone, never the system zone of jiff directly
 - crates/transitus-app/src/{opener.rs,opener} - open links, files and folders without a shell; ProjectLink is the single source of project URLs
 - crates/transitus-app/src/{settings_screen.rs,settings_screen} - Settings window: rows, sections (settings_sections!), search, proxy form, requests handed to panels
 - crates/transitus-app/src/{snap_layouts.rs,title_bar.rs} - custom title bar and Windows 11 Snap Layouts; app-name click starts an update check after a delay

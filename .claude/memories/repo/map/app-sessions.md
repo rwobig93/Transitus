@@ -2,7 +2,7 @@
 
 - crates/transitus-app/src/credential_origin.rs - inherited credential safety: identity checked first, cleartext opt-in
 - crates/transitus-app/src/file_browser - reusable dual-pane browser (SFTP, or SCP over ScpShellFs), local fs seam, open/view, download cache, Mark of the Web, split layout; server files need a confirm before opening; remote changes are gated by RemoteFs abilities
-- crates/transitus-app/src/files - file manager tabs: registry, hub, tab state kept across reconnects
+- crates/transitus-app/src/files - file manager tabs: registry, hub, tab state kept across reconnects; WarningCollector (warnings.rs) hears SSH warnings while a tab connects, as file tabs have no terminal event subscriber
 - crates/transitus-app/src/rdp_session - RDP tab: target, account, launch, events, channels (policy gate, clipboard paste barrier), gateway, resume, WebAuthn prompts, monitor picker
 - crates/transitus-app/src/rdp_session.rs - RdpSessions registry and dialogs; redirects go through the same hops; refused-account digests decide retry or prompt
 - crates/transitus-app/src/rdp_session/{retry,vault_read}.rs - reread the saved session before auto-reconnect; vault read once per connect, links off the UI thread
@@ -12,7 +12,7 @@
 - crates/transitus-app/src/session/tests - reconnect vs locked vault, policy tightening, keepalive, forward policy
 - crates/transitus-app/src/session/{forwards,forward_policy,colors,highlight,key_mappings,default_choices}.rs - per-tab forwards and profile application at open and reapply
 - crates/transitus-app/src/session/{open,update}.rs - connect flow and message handling
-- crates/transitus-app/src/session/{prompt.rs,prompt} - auth and host key dialogs carry the asking tab; sign-in method, key file history, shared CredentialEntry
+- crates/transitus-app/src/session/{prompt.rs,prompt} - auth and host key dialogs carry the asking tab; TunnelWarnings (origin.rs) keeps host key warnings by tab and hop for the details of every tab kind; sign-in method, key file history, shared CredentialEntry
 - crates/transitus-app/src/session/{spec.rs,spec} - ConnectSpec; SavedSession is the one reread for every reconnect; app-wide and chain resolution; one-time tabs are never persisted
 - crates/transitus-app/src/session/{transports.rs,transports} - Connector seam, SSH dialer and chains, auth factory; Shared<T> cells are refreshed by Sessions::refresh_policy; only terminal sessions end on keepalive misses, file sessions keep the stored count
 - crates/transitus-app/src/viewer - read-only file viewer windows: capped loading, hex, find

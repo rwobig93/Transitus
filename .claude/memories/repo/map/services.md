@@ -20,7 +20,8 @@
 - crates/transitus-update/src/{health,relaunch,rollback_prompt}.rs - failed-start rollback and unelevated relaunch
 - crates/transitus-update/src/{install,verify.rs,rollback.rs} - two-key minisign + SHA-256, per install kind; apply lock and interrupted portable update or rollback undo (install/swap_recovery.rs); install/durable.rs flushes a portable update to disk; Flatpak never self-updates
 - crates/transitus-update/src/{manifest,proxy,schedule,socks4}.rs - manifest mirrors xtask release_manifest; system proxy; one check per launch, window past midnight counts to its start day
-- crates/transitus-update/src/{service.rs,service,state.rs} - service commands and persisted state
+- crates/transitus-update/src/{service.rs,service,state.rs} - service commands and persisted state; failed_versions is merged with the file on every save, the other fields are last writer wins
+- crates/transitus-update/src/schedule.rs - install window and SystemLocalClock::zone, the one place that reads the system time zone (Windows daylight saving switch, no TZ there)
 - crates/transitus-vault - vault: DEK/KEK slots, Argon2id, XChaCha20-Poly1305, keyring and password KEKs, headless provider, external source trait and link entries
 - crates/transitus-vault-bitwarden - read-only bw CLI source: cleared env, session only in env, isolated appdata, caps; background `bw lock` runs are awaited
 - crates/transitus-vault-keepass - read-only KDBX source; header KDF cost is bounded before parsing

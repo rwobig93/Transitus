@@ -564,6 +564,16 @@ impl SessionDetails {
         self
     }
 
+    /// Adds `lines` to the warnings, leaving out those already listed.
+    pub fn add_warnings(mut self, lines: impl IntoIterator<Item = String>) -> Self {
+        for line in lines {
+            if !self.warnings.contains(&line) {
+                self.warnings.push(line);
+            }
+        }
+        self
+    }
+
     /// The standing warnings, in full; the status bar shows them as a pill and a window.
     pub fn warning_lines(&self) -> &[String] {
         &self.warnings

@@ -100,7 +100,7 @@ use self::connect::{ConnectionState, SessionConnection};
 use self::forwards::{
     ActiveForwardInfo, ForwardControl, ForwardDriver, ForwardEvent, ForwardKey, ForwardReply,
 };
-use self::prompt::{Asker, FrontOwner, HubEvent, PromptHub, PromptQueue};
+use self::prompt::{Asker, FrontOwner, HubEvent, PromptHub, PromptQueue, TunnelWarnings};
 use self::pump::{InputQueue, Pump, PumpEvent};
 use self::spec::{ConnectSpec, Target};
 use self::status_bar::{BarAction, SessionDetails, SessionStatus, SftpButton, Warning};
@@ -360,6 +360,8 @@ pub struct Sessions {
     prompt_hub: Option<PromptHub>,
     prompts: PromptQueue,
     entries: BTreeMap<TabId, Entry>,
+    /// Host key warnings by tab, RDP and VNC tabs included.
+    tunnel_warnings: TunnelWarnings,
     /// Usernames entered this run, by session key (the model has no username); a credential's
     /// username beats them.
     usernames: HashMap<String, String>,
@@ -416,6 +418,7 @@ impl Sessions {
             prompt_hub: None,
             prompts: PromptQueue::default(),
             entries: BTreeMap::new(),
+            tunnel_warnings: TunnelWarnings::default(),
             usernames: HashMap::new(),
             vault: VaultSlot::default(),
             unlock: None,
@@ -533,6 +536,7 @@ impl Sessions {
             rules: rules.clone(),
             knock_forbidden: knock_forbidden.clone(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
+            tunnel_warnings: self.tunnel_warnings.clone(),
         };
         self.chains = Some(Arc::new({
             let env = env.clone();
@@ -963,11 +967,18 @@ impl Sessions {
     /// has on its own thread, which reports a failure in the application log
     /// (`SessionLogger::finish_all` waits for it when the app ends).
     pub fn close(&mut self, tab: TabId) {
+        self.tunnel_warnings.forget(tab);
         if let Some(mut entry) = self.entries.remove(&tab) {
             entry.connection.disconnect_by_user();
             entry.stop();
             entry.note_unlogged();
         }
+    }
+
+    /// What the host key checks of the connections made for each tab warned about, tunnels of
+    /// tabs that are not in this registry included.
+    pub fn tunnel_warnings(&self) -> &TunnelWarnings {
+        &self.tunnel_warnings
     }
 
     /// The status bar segment of the active session tab of `window`, if its active tab is one.

@@ -44,6 +44,7 @@ fn ftp_harness(password: Option<&str>) -> Harness {
             rules: AlgorithmRules::default().into(),
             knock_forbidden: Shared::default(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
+            tunnel_warnings: Default::default(),
         },
     };
     let mut h = Harness::new(connector).answering(rx, password);

@@ -74,7 +74,7 @@ pub use self::credential_entry::{
 };
 pub use self::key_history::KeyFileHistory;
 use self::origin::PromptOrigin;
-pub use self::origin::{TabPrompter, TabVerifier};
+pub use self::origin::{TabPrompter, TabVerifier, TunnelWarnings};
 pub use self::sign_in::NotedVerifier;
 use self::sign_in::SignInNote;
 use super::spec::ConnectSpec;

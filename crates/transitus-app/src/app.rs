@@ -2128,7 +2128,8 @@ impl App {
     /// What the session behind `tab` says about itself: SSH, Telnet, Serial, local shell, RDP,
     /// VNC or a file tab.
     fn session_details_of(&self, tab: TabId) -> Option<status_bar::SessionDetails> {
-        self.sessions
+        let details = self
+            .sessions
             .details(tab)
             .or_else(|| self.rdp.details(tab))
             .or_else(|| {
@@ -2137,7 +2138,8 @@ impl App {
                     Some(vnc) => Some(vnc.details()),
                     None => found.content().files().map(crate::files::FilesTab::details),
                 }
-            })
+            })?;
+        Some(details.add_warnings(self.sessions.tunnel_warnings().lines(tab)))
     }
 
     /// Whether keyboard focus is on any toolbar control: the connect bar's own or an icon button.

@@ -262,3 +262,149 @@ async fn a_detached_window_shows_the_pill_and_opens_the_same_window_kind() {
     let _ = app.update(Message::OpenSessionWarnings(tab));
     assert_eq!(warnings_windows(&app).len(), 1);
 }
+
+/// Verifies a host key for `tab` as its tunnel does, with one warning.
+async fn warn_tunnel(app: &App, tab: TabId) -> String {
+    use crate::session::prompt::TabVerifier;
+    use crate::session::test_support::WarningVerifier;
+    use transitus_ssh::russh::keys::ssh_key::Algorithm;
+    use transitus_ssh::russh::keys::{PrivateKey, PublicKeyOrCertificate};
+    use transitus_ssh::verifier::{HostKeyContext, HostKeyVerifier};
+
+    let verifier = TabVerifier::new(
+        tab,
+        std::sync::Arc::new(WarningVerifier),
+        app.sessions.tunnel_warnings().clone(),
+    );
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+    let presented = PublicKeyOrCertificate::from(key.public_key().clone());
+    let context = HostKeyContext {
+        host: "bastion".into(),
+        port: 22,
+    };
+    let _ = verifier.verify_noted(&context, &presented).await;
+    crate::session::status_bar::Warning::Ssh(WarningVerifier::warning()).text()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_rdp_and_a_vnc_tab_show_a_tunnel_warning_until_they_close() {
+    use crate::credential_origin::probe::texts;
+    use session_tree::QuickProtocol;
+
+    for protocol in [QuickProtocol::Rdp, QuickProtocol::Vnc] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let main = app.windows.main_window();
+        let closed = crate::session::test_support::ClosedPort::reserve();
+        let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol,
+                username: Some("alice".into()),
+                host: "127.0.0.1".into(),
+                port: closed.port(),
+                port_typed: true,
+            },
+        ));
+        // RDP asks for the password before it opens a tab.
+        if app.rdp.has_prompt() {
+            use crate::rdp_session::prompt::Message as Prompt;
+            use crate::session::prompt::EntryMessage;
+            for answer in [
+                Prompt::Entry(EntryMessage::Password("pw".into())),
+                Prompt::Submit,
+            ] {
+                let _ = app.update(Message::Rdp(crate::rdp_session::Message::Prompt(answer)));
+            }
+        }
+        let tab = app
+            .windows
+            .workspace(main)
+            .and_then(|workspace| workspace.active_tab())
+            .map(workspace::Tab::id)
+            .expect("the remote desktop tab");
+        assert!(app.session_details_of(tab).is_some(), "{protocol:?}");
+        assert!(app.session_warnings_of(tab).is_empty(), "{protocol:?}");
+
+        let line = warn_tunnel(&app, tab).await;
+
+        assert_eq!(
+            app.session_warnings_of(tab),
+            std::slice::from_ref(&line),
+            "{protocol:?}"
+        );
+        assert_eq!(pill_texts(&app, main).len(), 1, "{protocol:?}");
+        let _ = app.update(Message::OpenSessionWarnings(tab));
+        let window = warnings_windows(&app)[0];
+        assert!(texts(app.view(window)).contains(&line), "{protocol:?}");
+
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            workspace::Message::CloseTab(tab),
+        )));
+        assert!(app.windows.find_tab(tab).is_none(), "{protocol:?}");
+        assert!(
+            app.sessions.tunnel_warnings().lines(tab).is_empty(),
+            "{protocol:?}: closing the tab forgets its warnings"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_telnet_tunnel_tab_shows_the_tunnel_warning_once_beside_its_own() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_links(&dir);
+    let tab = quick_telnet(&mut app, 23);
+    let own = app.session_warnings_of(tab);
+
+    let line = warn_tunnel(&app, tab).await;
+    let _ = warn_tunnel(&app, tab).await;
+
+    assert_eq!(app.session_warnings_of(tab), [own, vec![line]].concat());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_ssh_tab_shows_a_warning_it_also_heard_only_once() {
+    use crate::session::pump::PumpEvent;
+    use crate::session::test_support::WarningVerifier;
+    use transitus_ssh::events::SshEvent;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_links(&dir);
+    let before: Vec<_> = app.sessions.tabs().collect();
+    let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+        session_tree::QuickConnect {
+            protocol: session_tree::QuickProtocol::Ssh,
+            username: Some("alice".into()),
+            host: "router".into(),
+            port: 22,
+            port_typed: true,
+        },
+    ));
+    let tab = app
+        .sessions
+        .tabs()
+        .find(|tab| !before.contains(tab))
+        .expect("a session tab opened");
+    let generation = crate::session::test_support::bounded(async {
+        loop {
+            for message in app.sessions.take_ready_pump_events() {
+                if let crate::session::Message::Pump { generation, .. } = &message {
+                    return *generation;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let _ = app.update(Message::Session(crate::session::Message::Pump {
+        tab,
+        generation,
+        event: PumpEvent::Ssh(SshEvent::Warning(WarningVerifier::warning())),
+    }));
+    let heard = app.session_warnings_of(tab);
+
+    let line = warn_tunnel(&app, tab).await;
+
+    assert_eq!(heard, std::slice::from_ref(&line));
+    assert_eq!(app.session_warnings_of(tab), [line]);
+}

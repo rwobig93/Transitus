@@ -1,6 +1,6 @@
 use super::telnet_login::ChosenLogin;
 use super::*;
-use crate::session::prompt::EnteredCredential;
+use crate::session::prompt::{EnteredCredential, TunnelWarnings};
 
 /// Where serial ports come from.
 #[derive(Clone)]
@@ -39,6 +39,8 @@ pub struct ConnectEnv {
     pub knock_forbidden: Shared<bool>,
     /// How long a trusted X11 question waits for an answer before it counts as a refusal.
     pub x11_prompt_timeout: Duration,
+    /// What the host key checks of each tab's connections warned about.
+    pub tunnel_warnings: TunnelWarnings,
 }
 
 /// Builds the real transports. See the module docs.
@@ -79,7 +81,11 @@ impl SystemConnector {
     ) -> SshShared {
         let (verifier, prompter): (Arc<dyn HostKeyVerifier>, Arc<dyn AuthPrompter>) = match tab {
             Some(tab) => (
-                Arc::new(TabVerifier::new(tab, self.env.verifier.clone())),
+                Arc::new(TabVerifier::new(
+                    tab,
+                    self.env.verifier.clone(),
+                    self.env.tunnel_warnings.clone(),
+                )),
                 Arc::new(TabPrompter::new(tab, self.env.prompter.clone())),
             ),
             None => (self.env.verifier.clone(), self.env.prompter.clone()),

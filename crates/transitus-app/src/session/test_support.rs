@@ -1278,6 +1278,7 @@ impl Harness {
                 rules: super::transports::AlgorithmRules::default().into(),
                 knock_forbidden: Shared::default(),
                 x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,
+                tunnel_warnings: Default::default(),
             },
         };
         Self::new(connector).answering(rx, Some(SSH_PASSWORD))

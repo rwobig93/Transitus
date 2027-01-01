@@ -86,6 +86,7 @@ fn harness_verifying(
             rules: AlgorithmRules::default().into(),
             knock_forbidden: Shared::default(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
+            tunnel_warnings: Default::default(),
         },
     };
     Harness::new(connector).answering(rx, Some(SSH_PASSWORD))

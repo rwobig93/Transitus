@@ -400,6 +400,7 @@ fn connector(kerberos: bool, profiles: AlgorithmPolicy) -> SystemConnector {
             .into(),
             knock_forbidden: Shared::default(),
             x11_prompt_timeout: transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT,
+            tunnel_warnings: Default::default(),
         },
     }
 }
@@ -2093,4 +2094,76 @@ fn a_keepalive_profiles_miss_limit_wins_over_the_settings_value() {
         3,
         "the limit is 3 until someone sets another"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_telnet_tunnel_records_the_host_key_warning_of_its_jump_host_for_the_tab() {
+    use crate::session::connect::ConnectionState;
+    use crate::session::test_support::{
+        Harness, SSH_PASSWORD, SshServer, TelnetServer, WarningVerifier,
+    };
+
+    let bastion = SshServer::start().await;
+    let server = TelnetServer::start().await;
+    let jump = Session {
+        accent: None,
+        id: SessionId::random(),
+        name: "bastion".into(),
+        folder: None,
+        tags: Vec::new(),
+        protocol: ProtocolConfig::Ssh(SshSessionConfig {
+            host: "127.0.0.1".into(),
+            port: Some(bastion.addr.port()),
+            auth_method: Some(SshAuthMethod::Password),
+            ..SshSessionConfig::default()
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+        terminal: TerminalSettings::default(),
+        order: None,
+    };
+    let target = Session {
+        id: SessionId::random(),
+        protocol: ProtocolConfig::Telnet(transitus_core::model::TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
+            host: "127.0.0.1".into(),
+            port: Some(server.addr.port()),
+            terminal_type: None,
+            credential: None,
+            proxy: Some(transitus_core::model::ProxyRef::Session(jump.id).into()),
+            allow_cleartext_credential: None,
+        }),
+        ..jump.clone()
+    };
+    let store: std::collections::HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (target.id, target.clone())].into();
+    let spec = ConnectSpec::from_session(
+        &target,
+        &crate::session::spec::no_profiles(),
+        &store,
+        &transitus_core::settings::ProxyMode::System,
+        false,
+    )
+    .expect("chain")
+    .with_username("alice");
+    let (hub, rx) = PromptHub::new();
+    let mut connector = connector(false, AlgorithmPolicy::default());
+    connector.env.verifier = Arc::new(WarningVerifier);
+    connector.env.prompter = Arc::new(hub);
+    connector.env.auth = factory(AuthSources::prompts_only());
+    let warnings = connector.env.tunnel_warnings.clone();
+    let mut h = Harness::new(connector).answering(rx, Some(SSH_PASSWORD));
+
+    let _ = h
+        .sessions
+        .connect_spec(spec, None, &h.effective, &h.locked, &mut h.windows);
+    let tab = h.sessions.tabs().next().expect("a session tab opened");
+    h.pump_until(|h| h.sessions.state(tab) == Some(&ConnectionState::Connected))
+        .await;
+
+    let expected = crate::session::status_bar::Warning::Ssh(WarningVerifier::warning()).text();
+    assert_eq!(warnings.lines(tab), [expected]);
 }

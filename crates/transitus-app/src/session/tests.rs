@@ -109,6 +109,7 @@ fn system_with(
             rules: rules.into(),
             knock_forbidden: Shared::default(),
             x11_prompt_timeout: TRUSTED_PROMPT_TIMEOUT,
+            tunnel_warnings: Default::default(),
         },
     }
 }

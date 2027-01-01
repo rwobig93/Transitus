@@ -361,6 +361,16 @@ pub trait Connector {
         None
     }
 
+    /// [`chain_connector`](Self::chain_connector) with the sender every hop of its chains
+    /// reports SSH events to, for an owner that has no terminal session to hear them.
+    fn chain_connector_with_events(
+        &self,
+        _username: &str,
+        _tab: Option<TabId>,
+    ) -> Option<(ChainConnector, broadcast::Sender<SshEvent>)> {
+        None
+    }
+
     /// Dials the shell-less SSH connections of file session `spec` (`files`). An `Err` is a
     /// configuration problem shown as the reason.
     fn dialer(&self, _spec: &ConnectSpec) -> Result<SshDialer, String> {

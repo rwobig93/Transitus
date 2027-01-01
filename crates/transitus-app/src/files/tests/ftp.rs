@@ -25,11 +25,16 @@ pub(super) mod server;
 /// A harness that asks FTP questions through the dialogs it answers: `password` for a password
 /// prompt (cancel without one), the certificate as `certificate_answer` says.
 fn ftp_harness(password: Option<&str>) -> Harness {
+    ftp_harness_verifying(password, Arc::new(PinnedHostKeys::new(None)))
+}
+
+/// [`ftp_harness`] that checks the host keys of jump hosts with `verifier`.
+fn ftp_harness_verifying(password: Option<&str>, verifier: Arc<dyn HostKeyVerifier>) -> Harness {
     let (hub, rx) = PromptHub::new();
     let connector = SystemConnector {
         env: ConnectEnv {
             data_dir: None,
-            verifier: Arc::new(PinnedHostKeys::new(None)),
+            verifier,
             prompter: Arc::new(hub.clone()),
             auth: AuthFactory {
                 sources: AuthSources::prompts_only(),
@@ -837,4 +842,104 @@ async fn a_saved_anonymous_session_is_not_asked() {
             "only the refusal is asked about"
         );
     }
+}
+
+/// A saved plain FTP session of `server` for [`USER`] that goes through the SSH jump host
+/// `bastion`.
+fn saved_through(server: &FtpServer, bastion: &SshServer) -> ConnectSpec {
+    let session = |name: &str, protocol| Session {
+        accent: None,
+        id: SessionId::random(),
+        name: name.into(),
+        folder: None,
+        tags: Vec::new(),
+        protocol,
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+        terminal: TerminalSettings::default(),
+        order: None,
+    };
+    let jump = session(
+        "bastion",
+        ProtocolConfig::Ssh(SshSessionConfig {
+            host: "127.0.0.1".into(),
+            port: Some(bastion.addr.port()),
+            auth_method: Some(SshAuthMethod::Password),
+            ..Default::default()
+        }),
+    );
+    let mut config = saved_config(server, FtpSecurity::Plain, Some(USER), None);
+    config.proxy = Some(ProxyRef::Session(jump.id).into());
+    let target = session("files", ProtocolConfig::Ftp(config));
+    let store: HashMap<SessionId, Session> =
+        [(jump.id, jump.clone()), (target.id, target.clone())].into();
+    ConnectSpec::from_session(
+        &target,
+        &crate::session::spec::no_profiles(),
+        &store,
+        &ProxyMode::System,
+        false,
+    )
+    .expect("chain")
+}
+
+/// Opens an FTP tab through a jump host whose host key check warns, answering the sign-in
+/// prompts with `answers` and every later prompt with the jump host's password.
+async fn open_through_jump_host(answers: &[&[&str]]) -> (Rig, TabId, FtpServer, SshServer) {
+    let bastion = SshServer::start().await;
+    let server = FtpServer::start(Options::plain()).await;
+    let mut h = ftp_harness_verifying(Some(SSH_PASSWORD), Arc::new(WarningVerifier));
+    h.auth_answers = answers
+        .iter()
+        .map(|fields| fields.iter().map(|field| (*field).to_owned()).collect())
+        .collect();
+    let mut rig = Rig::with(h);
+    let tab = rig.open(saved_through(&server, &bastion), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    (rig, tab, server, bastion)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ftp_tab_through_a_jump_host_shows_its_warning_once_after_the_ftp_warning() {
+    let (rig, tab, _server, _bastion) = open_through_jump_host(&[&[USER, PASSWORD]]).await;
+
+    assert_eq!(
+        rig.tab(tab).expect("tab").warnings(),
+        [UNENCRYPTED_WARNING.message.to_owned(), warning_line()]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_ftp_sign_in_does_not_repeat_the_jump_host_warning() {
+    let (rig, tab, _server, _bastion) =
+        open_through_jump_host(&[&[USER, "wrong"], &[SSH_PASSWORD], &[USER, PASSWORD]]).await;
+
+    assert!(
+        rig.h
+            .auth_asked
+            .iter()
+            .any(|asked| asked.name == strings::FTP_RETRY_TITLE),
+        "the first password was refused"
+    );
+    assert_eq!(
+        rig.tab(tab).expect("tab").warnings(),
+        [UNENCRYPTED_WARNING.message.to_owned(), warning_line()]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_ftp_tab_shows_no_ssh_warning() {
+    let server = FtpServer::start(Options::plain()).await;
+    let h = ftp_harness_verifying(Some(PASSWORD), Arc::new(WarningVerifier));
+    let mut rig = Rig::with(h);
+
+    let tab = rig.open(saved(&server, FtpSecurity::Plain, Some(USER), None), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert_eq!(
+        rig.tab(tab).expect("tab").warnings(),
+        [UNENCRYPTED_WARNING.message.to_owned()]
+    );
 }

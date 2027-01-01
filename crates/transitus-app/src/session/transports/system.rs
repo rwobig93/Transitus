@@ -493,6 +493,15 @@ fn serial_again<B: PortBackend>(
 
 impl Connector for SystemConnector {
     fn chain_connector(&self, username: &str, tab: Option<TabId>) -> Option<ChainConnector> {
+        self.chain_connector_with_events(username, tab)
+            .map(|(connector, _)| connector)
+    }
+
+    fn chain_connector_with_events(
+        &self,
+        username: &str,
+        tab: Option<TabId>,
+    ) -> Option<(ChainConnector, broadcast::Sender<SshEvent>)> {
         let dir = self.env.data_dir.as_deref();
         let profiles = self.profiles(
             dir.and_then(ProfileSet::default_keepalive),
@@ -504,7 +513,8 @@ impl Connector for SystemConnector {
             tab,
             transitus_ssh::client::DEFAULT_CONNECT_TIMEOUT,
         );
-        Some(self.chain_connector(shared))
+        let events = shared.events.clone();
+        Some((self.chain_connector(shared), events))
     }
 
     fn dialer(&self, spec: &ConnectSpec) -> Result<SshDialer, String> {

@@ -76,13 +76,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use iced::{Element, Task, window};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use transitus_core::model::{PortForwardSpec, SessionId, SessionLogging, X11Mode};
 use transitus_core::settings::{EffectiveSettings, MouseSettings, SshHostKeySettings, Tightened};
 use transitus_local::ShellExit;
 use transitus_serial::SerialControl;
 use transitus_ssh::client::SshClient;
-use transitus_ssh::events::SshWarning;
+use transitus_ssh::events::{SshEvent, SshWarning};
 use transitus_ssh::fido::FileCounterStore;
 use transitus_ssh::hostkey::{HostKeyPolicy, HostKeyPolicyOverlay, KnownHostsVerifier};
 use transitus_ssh::known_hosts::{KnownHostsStore, OpenSshKnownHosts};
@@ -859,6 +859,20 @@ impl Sessions {
         tab: Option<TabId>,
     ) -> Option<transitus_ssh::jump::ChainConnector> {
         self.connector.as_ref()?.chain_connector(username, tab)
+    }
+
+    /// [`chain_connector`](Self::chain_connector) with the sender its hops report SSH events to.
+    pub fn chain_connector_with_events(
+        &self,
+        username: &str,
+        tab: Option<TabId>,
+    ) -> Option<(
+        transitus_ssh::jump::ChainConnector,
+        broadcast::Sender<SshEvent>,
+    )> {
+        self.connector
+            .as_ref()?
+            .chain_connector_with_events(username, tab)
     }
 
     /// The same chain connectors as [`chain_connector`](Self::chain_connector), for an owner that

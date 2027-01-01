@@ -36,6 +36,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use tokio::sync::broadcast;
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialChoice, CredentialRef, FtpSessionConfig};
 use transitus_ftp::config::ANONYMOUS;
@@ -46,10 +47,12 @@ use transitus_ftp::{
 };
 use transitus_proto::attempts::ConnectAttempts;
 use transitus_ssh::BoxFuture;
+use transitus_ssh::events::SshEvent;
 use transitus_ssh::prompt::{AuthPrompter, PromptField, PromptKind, PromptRequest, PromptResponse};
 use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
 use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
 
+use super::warnings::WarningCollector;
 use super::{AttemptReport, FileConnect, FileSessions, Link, LinkEnd};
 use crate::credential_origin::InheritedUse;
 use crate::file_browser::RemoteSide;
@@ -165,6 +168,8 @@ struct Inner {
     config: FtpSessionConfig,
     attempts: ConnectAttempts,
     dialer: Arc<dyn Dialer>,
+    /// What the jump hosts of the session's chain report; `None` without a chain.
+    ssh_events: Option<broadcast::Sender<SshEvent>>,
     trust: Arc<CertificateTrust>,
     hub: Option<PromptHub>,
     vault: Option<Arc<Mutex<Vault>>>,
@@ -193,14 +198,15 @@ impl FtpFiles {
             return Err(strings::FILES_NOT_A_FILE_SESSION.to_owned());
         };
         let connect = target.config.connect_settings();
-        let dialer: Arc<dyn Dialer> = match &target.chain {
-            None => Arc::new(TcpDialer),
+        let (dialer, ssh_events): (Arc<dyn Dialer>, _) = match &target.chain {
+            None => (Arc::new(TcpDialer), None),
             Some(chain) => {
-                let connector = sessions
-                    .chain_connector(&local_username(), None)
-                    .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?
-                    .with_attempt_timeout(connect.per_attempt());
-                Arc::new(ChainDialer::for_chain(connector, chain))
+                let (connector, events) = sessions
+                    .chain_connector_with_events(&local_username(), None)
+                    .ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
+                let connector = connector.with_attempt_timeout(connect.per_attempt());
+                let dialer = Arc::new(ChainDialer::for_chain(connector, chain));
+                (dialer, Some(events))
             }
         };
         let (vault, unlock) = sessions.vault_access(spec);
@@ -209,6 +215,7 @@ impl FtpFiles {
                 config: target.config.clone(),
                 attempts: ConnectAttempts::from(&connect),
                 dialer,
+                ssh_events,
                 trust,
                 hub: sessions.prompt_hub(),
                 vault,
@@ -262,18 +269,27 @@ impl Inner {
         if let (Some(hub), Some(notice)) = (&self.hub, &self.notice) {
             hub.notice(notice.clone());
         }
-        let fs = self.sign_in(report).await?;
+        // Subscribed before the sign-in opens the first connection through the chain.
+        let (signed_in, ssh_warnings) = match &self.ssh_events {
+            Some(events) => {
+                let collector = WarningCollector::new(events.subscribe());
+                collector.run(self.sign_in(report)).await
+            }
+            None => (self.sign_in(report).await, Vec::new()),
+        };
+        let fs = signed_in?;
         let limit = self.config.transfer_overrides().effective().transfer_limit;
         // A reconnect keeps the queue but takes the limit the session has now.
         let queue = queue.unwrap_or_else(TransferQueue::current);
         queue.set_max_concurrent(limit.cap());
         fs.register_transfers(&queue);
         let lost = fs.lost();
-        let warnings = fs
+        let mut warnings: Vec<String> = fs
             .security_warning()
             .map(|warning| warning.message.to_owned())
             .into_iter()
             .collect();
+        warnings.extend(WarningCollector::lines(&ssh_warnings));
         Ok(Link {
             queue,
             remote: RemoteSide::Browse {
